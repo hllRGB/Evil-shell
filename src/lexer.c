@@ -13,7 +13,7 @@ static int is_meta(char c)
 	       c == '|' || c == '(' || c == ')' || c == '<' || c == '>';
 }
 
-static const char *scan_word_end(const char *p, const char *end)
+static const char *scan_word_end(lexer *lx, const char *p, const char *end)
 {
 	while (p < end) {
 		char c = *p;
@@ -35,6 +35,15 @@ static const char *scan_word_end(const char *p, const char *end)
 		} else if (c == '`') {
 			p = scan_skip_bt(p, end);
 		} else if (c == '$') {
+			if (p + 1 < end && p[1] == '(' && !(p + 2 < end && p[2] == '(') &&
+			    lx->scan_cmdsub) {
+				size_t start = (size_t)(p - lx->input);
+				size_t r = lx->scan_cmdsub(lx->owner, start);
+				if (r > start && r <= lx->len) {
+					p = lx->input + r;
+					continue;
+				}
+			}
 			p = scan_skip_dollar(p, end);
 		} else {
 			p++;
@@ -303,7 +312,7 @@ token lexer_next(lexer *lx)
 
 		/* word */
 		const char *wp = lx->input + lx->pos;
-		const char *we = scan_word_end(wp, lx->input + lx->len);
+		const char *we = scan_word_end(lx, wp, lx->input + lx->len);
 		size_t wlen = (size_t)(we - wp);
 		if (wlen == 0) {
 			/* stray byte we don't understand: consume it */

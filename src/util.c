@@ -401,3 +401,141 @@ size_t mb_byte_off(const char *s, size_t char_idx)
 		off += mb_char_bytes(s + off);
 	return off;
 }
+
+/* ---- escape decoding ---- */
+
+char *decode_escapes(const char *s)
+{
+	strbuf b;
+	sb_init(&b);
+	while (*s) {
+		if (*s != '\\') {
+			sb_putc(&b, *s++);
+			continue;
+		}
+		s++;
+		char c = *s;
+		if (!c) {
+			sb_putc(&b, '\\');
+			break;
+		}
+		s++;
+		switch (c) {
+		case 'n': sb_putc(&b, '\n'); break;
+		case 't': sb_putc(&b, '\t'); break;
+		case 'r': sb_putc(&b, '\r'); break;
+		case 'a': sb_putc(&b, '\a'); break;
+		case 'b': sb_putc(&b, '\b'); break;
+		case 'e':
+		case 'E': sb_putc(&b, 27); break;
+		case 'f': sb_putc(&b, '\f'); break;
+		case 'v': sb_putc(&b, '\v'); break;
+		case '\\': sb_putc(&b, '\\'); break;
+		case '\'': sb_putc(&b, '\''); break;
+		case '"': sb_putc(&b, '"'); break;
+		case '?': sb_putc(&b, '?'); break;
+		case 'x': {
+			int v = 0, k = 0;
+			while (k < 2 && isxdigit((unsigned char)*s)) {
+				v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
+				s++;
+				k++;
+			}
+			sb_putc(&b, v);
+			break;
+		}
+		case 'u':
+		case 'U': {
+			int max = c == 'u' ? 4 : 8;
+			long v = 0;
+			int k = 0;
+			while (k < max && isxdigit((unsigned char)*s)) {
+				v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
+				s++;
+				k++;
+			}
+			/* utf-8 encode */
+			if (v < 0x80) {
+				sb_putc(&b, (int)v);
+			} else if (v < 0x800) {
+				sb_putc(&b, 0xC0 | (int)(v >> 6));
+				sb_putc(&b, 0x80 | (int)(v & 0x3F));
+			} else if (v < 0x10000) {
+				sb_putc(&b, 0xE0 | (int)(v >> 12));
+				sb_putc(&b, 0x80 | (int)((v >> 6) & 0x3F));
+				sb_putc(&b, 0x80 | (int)(v & 0x3F));
+			} else {
+				sb_putc(&b, 0xF0 | (int)(v >> 18));
+				sb_putc(&b, 0x80 | (int)((v >> 12) & 0x3F));
+				sb_putc(&b, 0x80 | (int)((v >> 6) & 0x3F));
+				sb_putc(&b, 0x80 | (int)(v & 0x3F));
+			}
+			break;
+		}
+		default:
+			if (c >= '0' && c <= '7') {
+				int v = c - '0';
+				int k = 1;
+				while (k < 3 && *s >= '0' && *s <= '7') {
+					v = v * 8 + (*s - '0');
+					s++;
+					k++;
+				}
+				sb_putc(&b, v);
+			} else {
+				sb_putc(&b, '\\');
+				sb_putc(&b, c);
+			}
+		}
+	}
+	return sb_finish(&b);
+}
+
+char *ansi_c_decode(const char *p, const char *end, const char **out_end)
+{
+	strbuf b;
+	sb_init(&b);
+	while (p < end) {
+		if (*p == '\\' && p + 1 < end) {
+			char tmp[8] = { '\\', p[1], 0, 0, 0, 0, 0, 0 };
+			p += 2;
+			/* let decode_escapes handle it, including octal/x/u digits */
+			const char *q = p;
+			if (tmp[1] == 'x') {
+				int k = 0;
+				while (k < 2 && q < end && isxdigit((unsigned char)*q)) {
+					tmp[2 + k] = *q;
+					q++;
+					k++;
+				}
+			} else if (tmp[1] == 'u' || tmp[1] == 'U') {
+				int max = tmp[1] == 'u' ? 4 : 8;
+				int k = 0;
+				while (k < max && q < end && isxdigit((unsigned char)*q)) {
+					tmp[2 + k] = *q;
+					q++;
+					k++;
+				}
+			} else if (tmp[1] >= '0' && tmp[1] <= '7') {
+				int k = 0;
+				while (k < 2 && q < end && *q >= '0' && *q <= '7') {
+					tmp[2 + k] = *q;
+					q++;
+					k++;
+				}
+			}
+			char *dec = decode_escapes(tmp);
+			sb_puts(&b, dec);
+			free(dec);
+			p = q;
+			continue;
+		}
+		if (*p == '\'') {
+			p++;
+			break;
+		}
+		sb_putc(&b, *p++);
+	}
+	*out_end = p;
+	return sb_finish(&b);
+}

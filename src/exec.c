@@ -420,7 +420,7 @@ static char *expand_redirect_target(shell *sh, word *w, int split)
 	if (split)
 		flags |= XF_SPLIT | XF_GLOB;
 	for (word *alt = w; alt; alt = alt->alt_next)
-		expand_word(sh, alt->text, flags, &v);
+		expand_word_ir(sh, alt, flags, &v);
 	if (v.len > 1) {
 		sv_free(&v);
 		warnx_("%s: ambiguous redirect", w->text);
@@ -586,7 +586,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 		case REDIR_HERESTR: {
 			strvec v;
 			sv_init(&v);
-			expand_word(sh, r->target->text, XF_TILDE, &v);
+			expand_word_ir(sh, r->target, XF_TILDE, &v);
 			strbuf b;
 			sb_init(&b);
 			for (size_t i = 0; i < v.len; i++) {
@@ -661,8 +661,9 @@ static const char *assignment_eq(const char *s)
 	return NULL;
 }
 
-static assign_item *make_assign_item(shell *sh, const char *text)
+static assign_item *make_assign_item(shell *sh, word *w)
 {
+	const char *text = w->text;
 	assign_item *ai = xcalloc(1, sizeof(*ai));
 	const char *eq = assignment_eq(text);
 	if (!eq) {
@@ -685,7 +686,10 @@ static assign_item *make_assign_item(shell *sh, const char *text)
 		}
 	}
 	ai->name = lhs;
-	ai->value = expand_assignment_value(sh, eq + 1);
+	if (w->assign_rhs)
+		ai->value = expand_word_to_string_ir(sh, w->assign_rhs);
+	else
+		ai->value = expand_assignment_value(sh, eq + 1);
 	return ai;
 }
 
@@ -844,7 +848,7 @@ static void apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 	strvec vals;
 	sv_init(&vals);
 	for (word_list *w = ai->values; w; w = w->next)
-		expand_word(sh, w->w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
+		expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
 
 	if (!ai->append) {
 		/* compound assignment replaces the whole value */
@@ -1355,7 +1359,7 @@ static int exec_for(shell *sh, command *c)
 	sv_init(&words);
 	if (c->u.for_cmd.has_in) {
 		for (word_list *w = c->u.for_cmd.words; w; w = w->next)
-			expand_word(sh, w->w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
+			expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
 	} else {
 		for (int i = 0; i < sh->argc; i++)
 			sv_push(&words, xstrdup(sh->argv[i]));
@@ -1380,7 +1384,7 @@ static int exec_case(shell *sh, command *c)
 {
 	strvec wv;
 	sv_init(&wv);
-	expand_word(sh, c->u.case_cmd.word->text, XF_TILDE, &wv);
+	expand_word_ir(sh, c->u.case_cmd.word, XF_TILDE, &wv);
 	const char *subject = wv.len ? wv.v[0] : "";
 	int st = 0;
 	int executing = 0;
@@ -1389,7 +1393,7 @@ static int exec_case(shell *sh, command *c)
 		if (!matched) {
 			for (word_list *pw = cl->patterns; pw; pw = pw->next) {
 				unsigned char *q = NULL;
-				char *pat = expand_pattern(sh, pw->w->text, &q);
+				char *pat = expand_pattern_word(sh, pw->w, &q);
 				int m = sh->shopt_extglob ? sh_match_extglob(pat, q, subject)
 							 : sh_match(pat, q, subject);
 				free(pat);
@@ -1772,7 +1776,7 @@ static int exec_simple(shell *sh, command *c)
 		}
 		for (word *w = e->u.w; w; w = w->alt_next) {
 			if (!cmd_seen && assignment_eq(w->text)) {
-				assign_item *ai = make_assign_item(sh, w->text);
+				assign_item *ai = make_assign_item(sh, w);
 				*atail = ai;
 				atail = &ai->next;
 				continue;
@@ -1792,7 +1796,7 @@ static int exec_simple(shell *sh, command *c)
 				continue;
 			}
 			cmd_seen = 1;
-			expand_word(sh, w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
+			expand_word_ir(sh, w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
 		}
 	}
 
@@ -1875,7 +1879,7 @@ static int exec_simple(shell *sh, command *c)
 
 static int exec_text_core(shell *sh, const char *text);
 
-static char *cmd_substitute(shell *sh, const char *text)
+static char *capture_output(shell *sh, const char *text, command *ast)
 {
 	int fds[2];
 	if (pipe(fds) < 0)
@@ -1893,10 +1897,11 @@ static char *cmd_substitute(shell *sh, const char *text)
 		reset_child_signals(sh);
 		exn_frame f;
 		f.prev = NULL;
+		f.redir_depth = 0;
 		sh->exn = &f;
 		int st = 0;
 		if (setjmp(f.jb) == 0)
-			st = exec_text_core(sh, text);
+			st = ast ? exec_command(sh, ast) : exec_text_core(sh, text);
 		else
 			st = exn_status(sh);
 		child_exit_trap(sh, st);
@@ -1926,7 +1931,17 @@ static char *cmd_substitute(shell *sh, const char *text)
 	return r;
 }
 
-static pid_t spawn_text_subshell(shell *sh, const char *text, int in_fd, int out_fd)
+static char *cmd_substitute(shell *sh, const char *text)
+{
+	return capture_output(sh, text, NULL);
+}
+
+static char *cmd_substitute_ast(shell *sh, command *ast)
+{
+	return capture_output(sh, NULL, ast);
+}
+
+static pid_t spawn_subshell(shell *sh, const char *text, command *ast, int in_fd, int out_fd)
 {
 	fflush(NULL);
 	pid_t pid = fork();
@@ -1944,10 +1959,11 @@ static pid_t spawn_text_subshell(shell *sh, const char *text, int in_fd, int out
 		reset_child_signals(sh);
 		exn_frame f;
 		f.prev = NULL;
+		f.redir_depth = 0;
 		sh->exn = &f;
 		int st = 0;
 		if (setjmp(f.jb) == 0)
-			st = exec_text_core(sh, text);
+			st = ast ? exec_command(sh, ast) : exec_text_core(sh, text);
 		else
 			st = exn_status(sh);
 		child_exit_trap(sh, st);
@@ -1959,6 +1975,16 @@ static pid_t spawn_text_subshell(shell *sh, const char *text, int in_fd, int out
 	if (out_fd >= 0)
 		close(out_fd);
 	return pid;
+}
+
+static pid_t spawn_text_subshell(shell *sh, const char *text, int in_fd, int out_fd)
+{
+	return spawn_subshell(sh, text, NULL, in_fd, out_fd);
+}
+
+static pid_t spawn_ast_subshell(shell *sh, command *ast, int in_fd, int out_fd)
+{
+	return spawn_subshell(sh, NULL, ast, in_fd, out_fd);
 }
 
 static int run_text_current(shell *sh, const char *text)
@@ -2108,6 +2134,8 @@ void shell_init(shell *sh, char **envp)
 	sh->cmdsub = cmd_substitute;
 	sh->spawn_text = spawn_text_subshell;
 	sh->run_text = run_text_current;
+	sh->cmdsub_ast = cmd_substitute_ast;
+	sh->spawn_ast = spawn_ast_subshell;
 	sh->subst_status = -1;
 	for (char **e = envp; e && *e; e++) {
 		const char *eq = strchr(*e, '=');

@@ -60,4 +60,9 @@ size_t mb_char_bytes(const char *s);
 size_t mb_str_len(const char *s);
 size_t mb_byte_off(const char *s, size_t char_idx);
 
+/* ---- escape decoding ---- */
+char *decode_escapes(const char *s);
+/* decode a $'...' body; p points after the opening quote, out_end after close */
+char *ansi_c_decode(const char *p, const char *end, const char **out_end);
+
 #endif

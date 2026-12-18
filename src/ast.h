@@ -6,7 +6,61 @@
 typedef struct word {
 	char *text;	       /* raw text, quotes preserved */
 	struct word *alt_next; /* brace-expanded alternatives (parse time) */
+	struct word_part *parts; /* compiled word IR */
+	struct word *assign_rhs; /* compiled RHS for a prefix assignment */
+	unsigned explicit_empty : 1; /* "" / '' produced an empty field */
 } word;
+
+/* ---- word IR (compiled at parse time) ---- */
+
+typedef enum {
+	WE_LITERAL, /* literal text (quoted bit carries provenance) */
+	WE_PARAM,   /* ${...} / $name: inner text between the braces */
+	WE_ARITH,   /* $((...)): inner text */
+	WE_CMDSUB,  /* $(...): child AST */
+	WE_BACKTICK,/* `...`: child AST */
+	WE_PROCSUB, /* <(...) / >(...): child AST */
+	WE_ANSI_C,  /* $'...': decoded text, always quoted */
+	WE_TILDE,   /* ~ / ~user */
+	WE_RAW,     /* fallback: raw text expanded by the runtime scanner */
+} we_type;
+
+typedef struct word_part {
+	struct word_part *next;
+	we_type type;
+	unsigned quoted : 1; /* produced inside double quotes */
+	union {
+		struct {
+			char *text;
+			size_t len;
+		} lit;
+		struct {
+			char *text; /* ${...} inner text (or name for $x) */
+			size_t len;
+		} param;
+		struct {
+			char *text; /* $((...)) inner text */
+			size_t len;
+		} arith;
+		struct {
+			struct command *ast;
+		} cmdsub;
+		struct {
+			int direction; /* 0 = <  1 = > */
+			struct command *ast;
+		} procsub;
+		struct {
+			char *text; /* already decoded */
+		} ansi_c;
+		struct {
+			char *text; /* "~" or "~user" */
+		} tilde;
+		struct {
+			char *text;
+			size_t len;
+		} raw;
+	} u;
+} word_part;
 
 typedef struct word_list {
 	word *w;

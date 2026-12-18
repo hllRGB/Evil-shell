@@ -1028,93 +1028,6 @@ static char *shell_quote(const char *s)
 	return sb_finish(&b);
 }
 
-static char *decode_escapes(const char *s)
-{
-	strbuf b;
-	sb_init(&b);
-	while (*s) {
-		if (*s != '\\') {
-			sb_putc(&b, *s++);
-			continue;
-		}
-		s++;
-		char c = *s;
-		if (!c) {
-			sb_putc(&b, '\\');
-			break;
-		}
-		s++;
-		switch (c) {
-		case 'n': sb_putc(&b, '\n'); break;
-		case 't': sb_putc(&b, '\t'); break;
-		case 'r': sb_putc(&b, '\r'); break;
-		case 'a': sb_putc(&b, '\a'); break;
-		case 'b': sb_putc(&b, '\b'); break;
-		case 'e':
-		case 'E': sb_putc(&b, 27); break;
-		case 'f': sb_putc(&b, '\f'); break;
-		case 'v': sb_putc(&b, '\v'); break;
-		case '\\': sb_putc(&b, '\\'); break;
-		case '\'': sb_putc(&b, '\''); break;
-		case '"': sb_putc(&b, '"'); break;
-		case '?': sb_putc(&b, '?'); break;
-		case 'x': {
-			int v = 0, k = 0;
-			while (k < 2 && isxdigit((unsigned char)*s)) {
-				v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
-				s++;
-				k++;
-			}
-			sb_putc(&b, v);
-			break;
-		}
-		case 'u':
-		case 'U': {
-			int max = c == 'u' ? 4 : 8;
-			long v = 0;
-			int k = 0;
-			while (k < max && isxdigit((unsigned char)*s)) {
-				v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
-				s++;
-				k++;
-			}
-			/* utf-8 encode */
-			if (v < 0x80) {
-				sb_putc(&b, (int)v);
-			} else if (v < 0x800) {
-				sb_putc(&b, 0xC0 | (v >> 6));
-				sb_putc(&b, 0x80 | (v & 0x3F));
-			} else if (v < 0x10000) {
-				sb_putc(&b, 0xE0 | (v >> 12));
-				sb_putc(&b, 0x80 | ((v >> 6) & 0x3F));
-				sb_putc(&b, 0x80 | (v & 0x3F));
-			} else {
-				sb_putc(&b, 0xF0 | (v >> 18));
-				sb_putc(&b, 0x80 | ((v >> 12) & 0x3F));
-				sb_putc(&b, 0x80 | ((v >> 6) & 0x3F));
-				sb_putc(&b, 0x80 | (v & 0x3F));
-			}
-			break;
-		}
-		default:
-			if (c >= '0' && c <= '7') {
-				int v = c - '0';
-				int k = 1;
-				while (k < 3 && *s >= '0' && *s <= '7') {
-					v = v * 8 + (*s - '0');
-					s++;
-					k++;
-				}
-				sb_putc(&b, v);
-			} else {
-				sb_putc(&b, '\\');
-				sb_putc(&b, c);
-			}
-		}
-	}
-	return sb_finish(&b);
-}
-
 static char *attr_letters(var *v)
 {
 	char buf[16];
@@ -1649,55 +1562,6 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 
 /* ================= dollar expansions ================= */
 
-static char *ansi_c_decode(const char *p, const char *end, const char **out_end)
-{
-	strbuf b;
-	sb_init(&b);
-	while (p < end) {
-		if (*p == '\\' && p + 1 < end) {
-			char tmp[8] = { '\\', p[1], 0, 0, 0, 0, 0, 0 };
-			p += 2;
-			/* let decode_escapes handle it, including octal/x/u digits */
-			const char *q = p;
-			if (tmp[1] == 'x') {
-				int k = 0;
-				while (k < 2 && q < end && isxdigit((unsigned char)*q)) {
-					tmp[2 + k] = *q;
-					q++;
-					k++;
-				}
-			} else if (tmp[1] == 'u' || tmp[1] == 'U') {
-				int max = tmp[1] == 'u' ? 4 : 8;
-				int k = 0;
-				while (k < max && q < end && isxdigit((unsigned char)*q)) {
-					tmp[2 + k] = *q;
-					q++;
-					k++;
-				}
-			} else if (tmp[1] >= '0' && tmp[1] <= '7') {
-				int k = 0;
-				while (k < 2 && q < end && *q >= '0' && *q <= '7') {
-					tmp[2 + k] = *q;
-					q++;
-					k++;
-				}
-			}
-			char *dec = decode_escapes(tmp);
-			sb_puts(&b, dec);
-			free(dec);
-			p = q;
-			continue;
-		}
-		if (*p == '\'') {
-			p++;
-			break;
-		}
-		sb_putc(&b, *p++);
-	}
-	*out_end = p;
-	return sb_finish(&b);
-}
-
 /* $(<file) reads the file without forking a subshell (bash optimization).
  * Returns NULL if the text is not a pure input redirection. */
 static char *try_read_file_subst(shell *sh, const char *text)
@@ -1766,6 +1630,24 @@ static char *try_read_file_subst(shell *sh, const char *text)
 	return r;
 }
 
+static void expand_arith_part(expctx *e, const char *text, size_t len)
+{
+	shell *sh = e->sh;
+	char *raw = xstrndup(text, len);
+	char *exp = expand_to_string(sh, raw);
+	free(raw);
+	int err = 0;
+	intmax_t val = arith_eval(sh, exp, &err);
+	if (err)
+		sh_cmd_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+	free(exp);
+	char *s = itoa_s(val);
+	xf_puts(e->xf, s, e->in_dq);
+	if (e->in_dq)
+		xf_mark_quoted(e->xf);
+	free(s);
+}
+
 static const char *expand_dollar(expctx *e, const char *p, const char *end)
 {
 	shell *sh = e->sh;
@@ -1782,19 +1664,7 @@ static const char *expand_dollar(expctx *e, const char *p, const char *end)
 				xf_putc(e->xf, '$', e->in_dq);
 				return p + 1;
 			}
-			char *text = xstrndup(p + 3, (size_t)(close - p - 3));
-			char *exp = expand_to_string(sh, text);
-			free(text);
-			int err = 0;
-			intmax_t val = arith_eval(sh, exp, &err);
-			if (err)
-				sh_cmd_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
-			free(exp);
-			char *s = itoa_s(val);
-			xf_puts(e->xf, s, e->in_dq);
-			if (e->in_dq)
-				xf_mark_quoted(e->xf);
-			free(s);
+			expand_arith_part(e, p + 3, (size_t)(close - p - 3));
 			return close + 2;
 		}
 		const char *close = scan_skip_group(p + 2, end, '(', ')');
@@ -2186,49 +2056,198 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 
 /* ================= public API ================= */
 
+static void finish_fields(shell *sh, xfields *xf, int flags, strvec *out)
+{
+	xfields split = { 0 };
+	if (flags & XF_SPLIT) {
+		for (size_t i = 0; i < xf->len; i++)
+			split_one(sh, &xf->v[i], &split);
+	} else {
+		for (size_t i = 0; i < xf->len; i++) {
+			xfield *f = &xf->v[i];
+			if (f->len == 0 && !f->has_quoted)
+				continue;
+			xf_new_field(&split);
+			for (size_t k = 0; k < f->len; k++)
+				xf_putc(&split, f->s[k], f->q[k]);
+		}
+		if (split.len == 0)
+			xf_new_field(&split);
+	}
+	for (size_t i = 0; i < split.len; i++) {
+		if (flags & XF_GLOB)
+			glob_field(sh, &split.v[i], out);
+		else
+			sv_push_owned(out, field_literal(&split.v[i]));
+	}
+	xf_free(&split);
+}
+
 void expand_word(shell *sh, const char *text, int flags, strvec *out)
 {
 	/* brace expansion happens at parse time (parser.c); no re-scan here */
-	{
-		const char *w = text;
-		xfields xf = { 0 };
-		expctx e = {
-			.sh = sh,
-			.xf = &xf,
-			.in_dq = 0,
-			.depth = 0,
-			.tilde_next = (flags & XF_TILDE) ? 1 : 0,
-			.assign_mode = (flags & XF_ASSIGN) ? 1 : 0,
-		};
-		expand_text(&e, w, w + strlen(w));
+	xfields xf = { 0 };
+	expctx e = {
+		.sh = sh,
+		.xf = &xf,
+		.in_dq = 0,
+		.depth = 0,
+		.tilde_next = (flags & XF_TILDE) ? 1 : 0,
+		.assign_mode = (flags & XF_ASSIGN) ? 1 : 0,
+	};
+	expand_text(&e, text, text + strlen(text));
+	finish_fields(sh, &xf, flags, out);
+	xf_free(&xf);
+}
 
-		xfields split = { 0 };
-		if (flags & XF_SPLIT) {
-			for (size_t i = 0; i < xf.len; i++)
-				split_one(sh, &xf.v[i], &split);
-		} else {
-			for (size_t i = 0; i < xf.len; i++) {
-				xfield *f = &xf.v[i];
-				if (f->len == 0 && !f->has_quoted)
-					continue;
-				xf_new_field(&split);
-				for (size_t k = 0; k < f->len; k++)
-					xf_putc(&split, f->s[k], f->q[k]);
-			}
-			if (split.len == 0) {
-				xf_new_field(&split);
-			}
-		}
+/* ---- word IR walker ---- */
 
-		for (size_t i = 0; i < split.len; i++) {
-			if (flags & XF_GLOB)
-				glob_field(sh, &split.v[i], out);
-			else
-				sv_push_owned(out, field_literal(&split.v[i]));
-		}
-		xf_free(&xf);
-		xf_free(&split);
+static void expand_tilde_part(expctx *e, const char *text)
+{
+	const char *end = text + strlen(text);
+	const char *q = text + 1;
+	while (q < end && *q != '/' && *q != ':')
+		q++;
+	char *user = xstrndup(text + 1, (size_t)(q - text - 1));
+	const char *home = NULL;
+	if (!*user)
+		home = var_get_str(e->sh->scope, "HOME");
+	else if (!strcmp(user, "+"))
+		home = var_get_str(e->sh->scope, "PWD");
+	else if (!strcmp(user, "-"))
+		home = var_get_str(e->sh->scope, "OLDPWD");
+	else {
+		struct passwd *pw = getpwnam(user);
+		if (pw)
+			home = pw->pw_dir;
 	}
+	free(user);
+	if (home)
+		xf_puts(e->xf, home, 1);
+	else
+		xf_puts(e->xf, text, 0);
+}
+
+static void expand_parts(expctx *e, word_part *parts)
+{
+	for (; parts; parts = parts->next) {
+		int save = e->in_dq;
+		e->in_dq = parts->quoted ? 1 : 0;
+		switch (parts->type) {
+		case WE_LITERAL:
+			for (size_t i = 0; i < parts->u.lit.len; i++)
+				xf_putc(e->xf, parts->u.lit.text[i], parts->quoted);
+			break;
+		case WE_PARAM:
+			expand_param(e, parts->u.param.text, parts->u.param.len, 1);
+			break;
+		case WE_ARITH:
+			expand_arith_part(e, parts->u.arith.text, parts->u.arith.len);
+			break;
+		case WE_CMDSUB:
+		case WE_BACKTICK: {
+			char *res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
+						     : xstrdup("");
+			xf_puts(e->xf, res, e->in_dq);
+			if (e->in_dq)
+				xf_mark_quoted(e->xf);
+			free(res);
+			break;
+		}
+		case WE_PROCSUB: {
+			int fds[2] = { -1, -1 };
+			if (pipe(fds) == 0) {
+				int child_in = parts->u.procsub.direction ? fds[0] : -1;
+				int child_out = parts->u.procsub.direction ? -1 : fds[1];
+				if (e->sh->spawn_ast)
+					e->sh->spawn_ast(e->sh, parts->u.procsub.ast, child_in, child_out);
+				if (parts->u.procsub.direction)
+					close(fds[0]);
+				else
+					close(fds[1]);
+			}
+			char buf[64];
+			snprintf(buf, sizeof(buf), "/dev/fd/%d",
+				 parts->u.procsub.direction ? fds[1] : fds[0]);
+			xf_puts(e->xf, buf, 1);
+			break;
+		}
+		case WE_ANSI_C:
+			xf_puts(e->xf, parts->u.ansi_c.text, 1);
+			break;
+		case WE_TILDE:
+			expand_tilde_part(e, parts->u.tilde.text);
+			break;
+		case WE_RAW: {
+			expctx sub = *e;
+			expand_text(&sub, parts->u.raw.text, parts->u.raw.text + parts->u.raw.len);
+			break;
+		}
+		}
+		e->in_dq = save;
+	}
+}
+
+void expand_word_ir(shell *sh, word *w, int flags, strvec *out)
+{
+	if (!w)
+		return;
+	if (!w->parts) {
+		expand_word(sh, w->text, flags, out);
+		return;
+	}
+	xfields xf = { 0 };
+	expctx e = { .sh = sh, .xf = &xf, .in_dq = 0, .depth = 0 };
+	expand_parts(&e, w->parts);
+	if (w->explicit_empty) {
+		if (xf.len == 0) {
+			xf_new_field(&xf);
+			xf_mark_quoted(&xf);
+		} else if (xf.v[xf.len - 1].len == 0) {
+			xf.v[xf.len - 1].has_quoted = 1;
+		}
+	}
+	finish_fields(sh, &xf, flags, out);
+	xf_free(&xf);
+}
+
+char *expand_word_to_string_ir(shell *sh, word *w)
+{
+	if (!w)
+		return xstrdup("");
+	if (!w->parts)
+		return expand_to_string(sh, w->text);
+	xfields xf = { 0 };
+	expctx e = { .sh = sh, .xf = &xf, .in_dq = 0, .depth = 0 };
+	expand_parts(&e, w->parts);
+	char *r = join_vals_all(&xf);
+	xf_free(&xf);
+	return r;
+}
+
+static char *pattern_from_xfields(xfields *xf, unsigned char **qmask)
+{
+	/* join all fields with space (there is normally one) */
+	strbuf b;
+	sb_init(&b);
+	size_t total = 0;
+	for (size_t i = 0; i < xf->len; i++)
+		total += xf->v[i].len + (i ? 1 : 0);
+	unsigned char *q = xmalloc(total + 1);
+	size_t k = 0;
+	for (size_t i = 0; i < xf->len; i++) {
+		if (i) {
+			sb_putc(&b, ' ');
+			q[k++] = 0;
+		}
+		for (size_t j = 0; j < xf->v[i].len; j++) {
+			sb_putc(&b, xf->v[i].s[j]);
+			q[k++] = xf->v[i].q[j];
+		}
+	}
+	q[k] = 0;
+	*qmask = q;
+	return sb_finish(&b);
 }
 
 char *expand_pattern(shell *sh, const char *text, unsigned char **qmask)
@@ -2236,28 +2255,21 @@ char *expand_pattern(shell *sh, const char *text, unsigned char **qmask)
 	xfields xf = { 0 };
 	expctx e = { .sh = sh, .xf = &xf, .in_dq = 0, .depth = 0 };
 	expand_text(&e, text, text + strlen(text));
-	/* join all fields with space (there is normally one) */
-	strbuf b;
-	sb_init(&b);
-	size_t total = 0;
-	for (size_t i = 0; i < xf.len; i++)
-		total += xf.v[i].len + (i ? 1 : 0);
-	unsigned char *q = xmalloc(total + 1);
-	size_t k = 0;
-	for (size_t i = 0; i < xf.len; i++) {
-		if (i) {
-			sb_putc(&b, ' ');
-			q[k++] = 0;
-		}
-		for (size_t j = 0; j < xf.v[i].len; j++) {
-			sb_putc(&b, xf.v[i].s[j]);
-			q[k++] = xf.v[i].q[j];
-		}
-	}
-	q[k] = 0;
-	*qmask = q;
+	char *r = pattern_from_xfields(&xf, qmask);
 	xf_free(&xf);
-	return sb_finish(&b);
+	return r;
+}
+
+char *expand_pattern_word(shell *sh, word *w, unsigned char **qmask)
+{
+	if (!w || !w->parts)
+		return expand_pattern(sh, w ? w->text : "", qmask);
+	xfields xf = { 0 };
+	expctx e = { .sh = sh, .xf = &xf, .in_dq = 0, .depth = 0 };
+	expand_parts(&e, w->parts);
+	char *r = pattern_from_xfields(&xf, qmask);
+	xf_free(&xf);
+	return r;
 }
 
 char *expand_assignment_value(shell *sh, const char *rhs)

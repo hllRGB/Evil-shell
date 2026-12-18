@@ -9,7 +9,11 @@
 #define XF_ASSIGN 0x08
 
 void expand_word(shell *sh, const char *text, int flags, strvec *out);
+/* structured variants: use the compiled word IR when present */
+void expand_word_ir(shell *sh, word *w, int flags, strvec *out);
+char *expand_word_to_string_ir(shell *sh, word *w);
 char *expand_pattern(shell *sh, const char *text, unsigned char **qmask);
+char *expand_pattern_word(shell *sh, word *w, unsigned char **qmask);
 char *expand_assignment_value(shell *sh, const char *rhs);
 char *expand_heredoc(shell *sh, const char *body);
 char *expand_to_string(shell *sh, const char *text);

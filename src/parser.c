@@ -175,24 +175,38 @@ static word *new_word(parser *p, const char *text)
 	word *w = arena_alloc(p->a, sizeof(*w));
 	w->text = arena_strdup(p->a, text);
 	w->alt_next = NULL;
+	w->parts = NULL;
+	w->assign_rhs = NULL;
+	w->explicit_empty = 0;
 	return w;
 }
 
+/* word compilation flags (brace already handled by the caller) */
+#define WCF_PROCSUB 0x01 /* allow <( ) >( ) */
+#define WCF_TILDE 0x02	 /* tilde expansion at word start */
+#define WCF_ASSIGN 0x04	 /* tilde also after ':' and '=' */
+
+static word *compile_word(parser *p, const char *text, size_t len, int flags);
+
 /* brace-expanded alternatives of one word (context decides whether
  * brace expansion applies at all) */
-static word *new_word_braced(parser *p, const char *text)
+static word *new_word_braced(parser *p, const char *text, int wflags)
 {
 	size_t n = 0;
 	char **alts = brace_expand(p->a, text, strlen(text), &n);
 	word *head = NULL, **tail = &head;
 	for (size_t i = 0; i < n; i++) {
-		word *w = arena_alloc(p->a, sizeof(*w));
-		w->text = alts[i]; /* already allocated in p->a */
-		w->alt_next = NULL;
+		word *w = compile_word(p, alts[i], strlen(alts[i]), wflags);
 		*tail = w;
 		tail = &w->alt_next;
 	}
 	return head;
+}
+
+/* one word, no brace expansion */
+static word *new_word_ir(parser *p, const char *text, int wflags)
+{
+	return compile_word(p, text, strlen(text), wflags);
 }
 
 static word_list *new_word_list(parser *p, word *w)
@@ -246,7 +260,7 @@ static command *parse_pipeline(parser *p);
 static command *parse_command(parser *p);
 static command *parse_simple_command(parser *p);
 static redirect *parse_redirect(parser *p);
-static void append_braced_words(parser *p, word_list ***tailp, const char *text);
+static void append_braced_words(parser *p, word_list ***tailp, const char *text, int wflags);
 static void parse_trailing_redirects(parser *p, command *c);
 
 /* ---------- redirects ---------- */
@@ -325,10 +339,12 @@ static redirect *parse_redirect(parser *p)
 	if (p->tok.type != TOK_WORD)
 		perror_tok(p, &p->tok, "expected word after redirection, got %s", tok_name(&p->tok));
 	/* heredoc delimiters and here-strings are not brace-expanded */
-	if (r->type == REDIR_HEREDOC || r->type == REDIR_HERESTR)
+	if (r->type == REDIR_HEREDOC)
 		r->target = new_word(p, p->tok.text);
+	else if (r->type == REDIR_HERESTR)
+		r->target = new_word_ir(p, p->tok.text, WCF_TILDE);
 	else
-		r->target = new_word_braced(p, p->tok.text);
+		r->target = new_word_braced(p, p->tok.text, WCF_PROCSUB | WCF_TILDE);
 	if (r->type == REDIR_HEREDOC) {
 		r->hdoc_expand = !p->tok.quoted;
 		if (p->hdq_len == p->hdq_cap) {
@@ -462,7 +478,7 @@ static word_list *parse_word_items(parser *p)
 {
 	word_list *head = NULL, **tail = &head;
 	while (p->tok.type == TOK_WORD) {
-		append_braced_words(p, &tail, p->tok.text);
+		append_braced_words(p, &tail, p->tok.text, WCF_PROCSUB | WCF_TILDE);
 		advance(p);
 	}
 	return head;
@@ -644,7 +660,7 @@ static word_list *parse_case_patterns(parser *p)
 	size_t pos = start;
 	while (pos <= end) {
 		size_t sep = scan_pattern_sep(p->input, pos, end);
-		word_list *wl = new_word_list(p, new_word(p, arena_strndup(p->a, p->input + pos, sep - pos)));
+		word_list *wl = new_word_list(p, new_word_ir(p, arena_strndup(p->a, p->input + pos, sep - pos), WCF_TILDE));
 		*tail = wl;
 		tail = &wl->next;
 		if (sep >= end)
@@ -664,7 +680,7 @@ static command *parse_case(parser *p)
 	if (p->tok.type != TOK_WORD)
 		perror_tok(p, &p->tok, "expected word after `case'");
 	command *c = new_cmd(p, CMD_CASE);
-	c->u.case_cmd.word = new_word(p, p->tok.text);
+	c->u.case_cmd.word = new_word_ir(p, p->tok.text, WCF_TILDE);
 	advance(p);
 	skip_newlines(p);
 	expect_word(p, "in");
@@ -962,11 +978,11 @@ static int is_array_assign_word(const char *text)
 	return q[0] == '=' && q[1] == '\0';
 }
 
-/* name=, name+=, name[sub]= ... (prefix assignment shape) */
-static int word_is_assignment(const char *s)
+/* name=, name+=, name[sub]= ... (prefix assignment shape); returns the '=' */
+static const char *word_assignment_eq(const char *s)
 {
 	if (!(isalpha((unsigned char)*s) || *s == '_'))
-		return 0;
+		return NULL;
 	while (isalnum((unsigned char)*s) || *s == '_')
 		s++;
 	if (*s == '[') {
@@ -986,13 +1002,13 @@ static int word_is_assignment(const char *s)
 	}
 	if (*s == '+')
 		s++;
-	return *s == '=';
+	return *s == '=' ? s : NULL;
 }
 
 /* append each brace alternative as its own word_list node */
-static void append_braced_words(parser *p, word_list ***tailp, const char *text)
+static void append_braced_words(parser *p, word_list ***tailp, const char *text, int wflags)
 {
-	word *chain = new_word_braced(p, text);
+	word *chain = new_word_braced(p, text, wflags);
 	while (chain) {
 		word *next = chain->alt_next;
 		chain->alt_next = NULL;
@@ -1026,7 +1042,7 @@ static elem *parse_array_assign(parser *p)
 		}
 		if (p->tok.type != TOK_WORD)
 			perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
-		append_braced_words(p, &tail, p->tok.text);
+		append_braced_words(p, &tail, p->tok.text, WCF_PROCSUB | WCF_TILDE);
 		advance(p);
 	}
 	advance(p); /* ) */
@@ -1063,10 +1079,18 @@ static command *parse_simple_command(parser *p)
 				tail = &e->next;
 				continue;
 			}
-			int is_assign = !have_cmd && word_is_assignment(cur.text);
-			word *w = is_assign ? new_word(p, cur.text) : new_word_braced(p, cur.text);
-			if (!is_assign)
+			const char *aeq = !have_cmd ? word_assignment_eq(cur.text) : NULL;
+			int is_assign = aeq != NULL;
+			word *w;
+			if (is_assign) {
+				w = new_word(p, cur.text);
+				w->assign_rhs =
+					compile_word(p, aeq + 1, strlen(aeq + 1),
+						     WCF_ASSIGN | WCF_TILDE | WCF_PROCSUB);
+			} else {
+				w = new_word_braced(p, cur.text, WCF_PROCSUB | WCF_TILDE);
 				have_cmd = 1;
+			}
 			advance(p);
 			elem *e = arena_alloc(p->a, sizeof(*e));
 			memset(e, 0, sizeof(*e));
@@ -1085,6 +1109,376 @@ static command *parse_simple_command(parser *p)
 	return c;
 }
 
+/* ================= word IR compiler ================= */
+
+typedef struct cwctx {
+	parser *p;
+	word *w;
+	word_part **tail;
+	strbuf lit;
+	int lit_quoted;
+	int in_dq;
+	int flags;
+	int tilde_next;
+} cwctx;
+
+static void compile_range(cwctx *c, const char *s, const char *end);
+
+static void cw_flush(cwctx *c)
+{
+	if (c->lit.len == 0) {
+		sb_free(&c->lit);
+		sb_init(&c->lit);
+		return;
+	}
+	word_part *part = arena_alloc(c->p->a, sizeof(*part));
+	memset(part, 0, sizeof(*part));
+	part->type = WE_LITERAL;
+	part->quoted = (unsigned)c->lit_quoted;
+	part->u.lit.len = c->lit.len;
+	part->u.lit.text = arena_strndup(c->p->a, c->lit.s, c->lit.len);
+	*c->tail = part;
+	c->tail = &part->next;
+	sb_free(&c->lit);
+	sb_init(&c->lit);
+}
+
+static void cw_lit(cwctx *c, const char *s, size_t n, int quoted)
+{
+	if (n == 0)
+		return;
+	if (c->lit.len && c->lit_quoted != quoted)
+		cw_flush(c);
+	c->lit_quoted = quoted;
+	sb_putn(&c->lit, s, n);
+}
+
+static word_part *cw_emit(cwctx *c, we_type t)
+{
+	cw_flush(c);
+	word_part *part = arena_alloc(c->p->a, sizeof(*part));
+	memset(part, 0, sizeof(*part));
+	part->type = t;
+	part->quoted = (unsigned)c->in_dq;
+	*c->tail = part;
+	c->tail = &part->next;
+	return part;
+}
+
+/* Parse a nested shell fragment ($(...), <(...), `...`) with the real
+ * parser. On failure the arena is rewound to the checkpoint, so the caller
+ * can fall back to raw text. */
+static int parse_sub_ast(parser *p, const char *text, size_t len, size_t inner_off,
+			 size_t *close_out, int script_mode, command **ast_out)
+{
+	arena_checkpoint cp = arena_save(p->a);
+	parser sp;
+	parser_init(&sp, p->a, text + inner_off, len - inner_off);
+	command *ast = NULL;
+
+	if (script_mode) {
+		ast = parse_script(&sp);
+		if (!ast && sp.error[0]) {
+			arena_restore(p->a, cp);
+			return 0;
+		}
+		*close_out = len;
+		*ast_out = ast;
+		return 1;
+	}
+
+	static const token_type stop[] = { TOK_RPAREN, TOK_EOF };
+	stopset ss = { NULL, stop };
+	if (setjmp(sp.jb)) {
+		arena_restore(p->a, cp);
+		return 0;
+	}
+	ast = parse_list(&sp, &ss);
+	if (sp.tok.type != TOK_RPAREN) {
+		arena_restore(p->a, cp);
+		return 0;
+	}
+	*close_out = inner_off + sp.tok.start;
+	*ast_out = ast;
+	return 1;
+}
+
+/* lexer hook: speculatively parse a $(...) to find its real end.
+ * The arena is rewound; the ast is discarded (compile_word re-parses). */
+static size_t parser_scan_cmdsub(void *owner, size_t start)
+{
+	parser *p = owner;
+	arena_checkpoint cp = arena_save(p->a);
+	size_t close = 0;
+	command *ast = NULL;
+	int ok = parse_sub_ast(p, p->input + start, p->len - start, 2, &close, 0, &ast);
+	arena_restore(p->a, cp);
+	return ok ? start + close + 1 : 0;
+}
+
+static const char *compile_dollar(cwctx *c, const char *s, const char *end)
+{
+	parser *p = c->p;
+	if (s + 1 >= end) {
+		cw_lit(c, "$", 1, c->in_dq);
+		return s + 1;
+	}
+	char n = s[1];
+
+	if (n == '(') {
+		if (s + 2 < end && s[2] == '(') {
+			const char *close = scan_dparen_end(s + 3, end);
+			if (!close) {
+				cw_lit(c, "$", 1, c->in_dq);
+				return s + 1;
+			}
+			word_part *part = cw_emit(c, WE_ARITH);
+			part->u.arith.len = (size_t)(close - (s + 3));
+			part->u.arith.text = arena_strndup(p->a, s + 3, part->u.arith.len);
+			return close + 2;
+		}
+		size_t close = 0;
+		command *ast = NULL;
+		if (parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
+			word_part *part = cw_emit(c, WE_CMDSUB);
+			part->u.cmdsub.ast = ast;
+			return s + close + 1;
+		}
+		const char *q = scan_skip_group(s + 2, end, '(', ')');
+		word_part *part = cw_emit(c, WE_RAW);
+		part->u.raw.len = (size_t)(q - s);
+		part->u.raw.text = arena_strndup(p->a, s, part->u.raw.len);
+		return q;
+	}
+
+	if (n == '{') {
+		const char *close = s + 2;
+		int depth = 0;
+		while (close < end) {
+			if (*close == '\\' && close + 1 < end) {
+				close += 2;
+				continue;
+			}
+			if (*close == '\'' || *close == '"') {
+				close = (*close == '\'') ? scan_skip_sq(close, end) : scan_skip_dq(close, end);
+				continue;
+			}
+			if (*close == '$' && close + 1 < end && (close[1] == '{' || close[1] == '(')) {
+				close = scan_skip_dollar(close, end);
+				continue;
+			}
+			if (*close == '{') {
+				depth++;
+			} else if (*close == '}') {
+				if (depth == 0)
+					break;
+				depth--;
+			}
+			close++;
+		}
+		size_t inner_len = (size_t)(close - (s + 2));
+		word_part *part = cw_emit(c, WE_PARAM);
+		part->u.param.text = arena_strndup(p->a, s + 2, inner_len);
+		part->u.param.len = inner_len;
+		return (close < end) ? close + 1 : close;
+	}
+
+	if (n == '\'' && !c->in_dq) {
+		const char *q = NULL;
+		char *dec = ansi_c_decode(s + 2, end, &q);
+		word_part *part = cw_emit(c, WE_ANSI_C);
+		part->quoted = 1;
+		part->u.ansi_c.text = arena_strdup(p->a, dec);
+		if (!dec[0])
+			c->w->explicit_empty = 1;
+		free(dec);
+		return q;
+	}
+
+	if (n == '"' && !c->in_dq) {
+		const char *q = scan_skip_dq(s + 1, end);
+		const char *ce = (q > s + 2 && q <= end && q[-1] == '"') ? q - 1 : q;
+		int save = c->in_dq;
+		c->in_dq = 1;
+		compile_range(c, s + 2, ce);
+		c->in_dq = save;
+		return q;
+	}
+
+	if (isdigit((unsigned char)n) || strchr("@*#?-$!", n) ||
+	    isalpha((unsigned char)n) || n == '_') {
+		const char *q = s + 1;
+		if (isalpha((unsigned char)n) || n == '_') {
+			while (q < end && (isalnum((unsigned char)*q) || *q == '_'))
+				q++;
+		} else {
+			q = s + 2;
+		}
+		word_part *part = cw_emit(c, WE_PARAM);
+		part->u.param.len = (size_t)(q - (s + 1));
+		part->u.param.text = arena_strndup(p->a, s + 1, part->u.param.len);
+		return q;
+	}
+
+	cw_lit(c, "$", 1, c->in_dq);
+	return s + 1;
+}
+
+static const char *compile_backtick(cwctx *c, const char *s, const char *end)
+{
+	const char *q = scan_skip_bt(s, end);
+	const char *ce = (q > s + 1 && q <= end && q[-1] == '`') ? q - 1 : q;
+	strbuf b;
+	sb_init(&b);
+	for (const char *t = s + 1; t < ce; t++) {
+		if (*t == '\\' && t + 1 < ce && (t[1] == '$' || t[1] == '`' || t[1] == '\\')) {
+			sb_putc(&b, t[1]);
+			t++;
+		} else {
+			sb_putc(&b, *t);
+		}
+	}
+	char *code = sb_finish(&b);
+	size_t close = 0;
+	command *ast = NULL;
+	if (parse_sub_ast(c->p, code, strlen(code), 0, &close, 1, &ast)) {
+		word_part *part = cw_emit(c, WE_BACKTICK);
+		part->u.cmdsub.ast = ast;
+	} else {
+		word_part *part = cw_emit(c, WE_RAW);
+		part->u.raw.len = (size_t)(q - s);
+		part->u.raw.text = arena_strndup(c->p->a, s, part->u.raw.len);
+	}
+	free(code);
+	return q;
+}
+
+static const char *compile_procsub(cwctx *c, const char *s, const char *end)
+{
+	int dir = *s == '>' ? 1 : 0;
+	size_t close = 0;
+	command *ast = NULL;
+	if (parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
+		word_part *part = cw_emit(c, WE_PROCSUB);
+		part->u.procsub.direction = dir;
+		part->u.procsub.ast = ast;
+		return s + close + 1;
+	}
+	const char *q = scan_skip_group(s + 2, end, '(', ')');
+	word_part *part = cw_emit(c, WE_RAW);
+	part->u.raw.len = (size_t)(q - s);
+	part->u.raw.text = arena_strndup(c->p->a, s, part->u.raw.len);
+	return q;
+}
+
+static void compile_range(cwctx *c, const char *s, const char *end)
+{
+	while (s < end) {
+		char ch = *s;
+		if (ch == '\\') {
+			if (s + 1 >= end) {
+				cw_lit(c, "\\", 1, c->in_dq);
+				s++;
+				continue;
+			}
+			char n = s[1];
+			if (n == '\n') {
+				s += 2;
+				continue;
+			}
+			if (c->in_dq) {
+				if (n == '$' || n == '`' || n == '"' || n == '\\') {
+					cw_lit(c, &n, 1, 1);
+					s += 2;
+				} else {
+					cw_lit(c, "\\", 1, 1);
+					s++;
+				}
+			} else {
+				cw_lit(c, &n, 1, 1);
+				s += 2;
+			}
+			c->tilde_next = 0;
+			continue;
+		}
+		if (!c->in_dq && ch == '\'') {
+			const char *q = scan_skip_sq(s, end);
+			const char *ce = (q > s + 1 && q <= end && q[-1] == '\'') ? q - 1 : q;
+			cw_lit(c, s + 1, (size_t)(ce - (s + 1)), 1);
+			if (ce == s + 1)
+				c->w->explicit_empty = 1;
+			s = q;
+			c->tilde_next = 0;
+			continue;
+		}
+		if (ch == '"') {
+			const char *q = scan_skip_dq(s, end);
+			const char *ce = (q > s + 2 && q <= end && q[-1] == '"') ? q - 1 : q;
+			int save = c->in_dq;
+			c->in_dq = 1;
+			compile_range(c, s + 1, ce);
+			c->in_dq = save;
+			if (ce == s + 1)
+				c->w->explicit_empty = 1;
+			s = q;
+			c->tilde_next = 0;
+			continue;
+		}
+		if (ch == '`') {
+			s = compile_backtick(c, s, end);
+			c->tilde_next = 0;
+			continue;
+		}
+		if (ch == '$') {
+			s = compile_dollar(c, s, end);
+			c->tilde_next = 0;
+			continue;
+		}
+		if (!c->in_dq && (c->flags & WCF_PROCSUB) && (ch == '<' || ch == '>') &&
+		    s + 1 < end && s[1] == '(') {
+			s = compile_procsub(c, s, end);
+			c->tilde_next = 0;
+			continue;
+		}
+		if (!c->in_dq && ch == '~' && c->tilde_next && (c->flags & WCF_TILDE)) {
+			const char *q = s + 1;
+			while (q < end && *q != '/' && *q != ':')
+				q++;
+			word_part *part = cw_emit(c, WE_TILDE);
+			part->u.tilde.text = arena_strndup(c->p->a, s, (size_t)(q - s));
+			s = q;
+			c->tilde_next = 0;
+			continue;
+		}
+		cw_lit(c, s, 1, c->in_dq);
+		if ((c->flags & WCF_ASSIGN) && (ch == ':' || ch == '='))
+			c->tilde_next = 1;
+		else
+			c->tilde_next = 0;
+		s++;
+	}
+}
+
+static word *compile_word(parser *p, const char *text, size_t len, int flags)
+{
+	word *w = arena_alloc(p->a, sizeof(*w));
+	memset(w, 0, sizeof(*w));
+	w->text = arena_strndup(p->a, text, len);
+	cwctx c = {
+		.p = p,
+		.w = w,
+		.tail = &w->parts,
+		.in_dq = 0,
+		.flags = flags,
+		.tilde_next = (flags & WCF_TILDE) ? 1 : 0,
+	};
+	sb_init(&c.lit);
+	compile_range(&c, text, text + len);
+	cw_flush(&c);
+	sb_free(&c.lit);
+	return w;
+}
+
 /* ---------- entry ---------- */
 
 void parser_init(parser *p, arena *a, const char *input, size_t len)
@@ -1094,6 +1488,8 @@ void parser_init(parser *p, arena *a, const char *input, size_t len)
 	p->input = input;
 	p->len = len;
 	lexer_init(&p->lx, a, input, len);
+	p->lx.owner = p;
+	p->lx.scan_cmdsub = parser_scan_cmdsub;
 	next_token(p);
 }
 
