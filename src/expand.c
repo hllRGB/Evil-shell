@@ -304,17 +304,10 @@ static void split_amble(const char *text, size_t start, size_t end, int dotdot, 
 	sv_push(parts, xstrndup(text + seg, end - seg));
 }
 
-static void brace_expand_rec(const char *text, size_t len, strvec *out, int depth, int *count);
-
-void brace_expand(const char *text, strvec *out)
-{
-	if (!strchr(text, '{')) {
-		sv_push(out, xstrdup(text));
-		return;
-	}
-	int count = 0;
-	brace_expand_rec(text, strlen(text), out, 0, &count);
-}
+/* legacy evsh brace implementation kept for reference;
+ * the active one is src/brace.c (ported from sh-dev brace11). */
+static void brace_expand_rec(const char *text, size_t len, strvec *out, int depth, int *count)
+	__attribute__((unused));
 
 static void brace_expand_add(const char *text, size_t len, strvec *out, int depth, int *count)
 {

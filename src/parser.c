@@ -182,16 +182,16 @@ static word *new_word(parser *p, const char *text)
  * brace expansion applies at all) */
 static word *new_word_braced(parser *p, const char *text)
 {
-	strvec alts;
-	sv_init(&alts);
-	brace_expand(text, &alts);
+	size_t n = 0;
+	char **alts = brace_expand(p->a, text, strlen(text), &n);
 	word *head = NULL, **tail = &head;
-	for (size_t i = 0; i < alts.len; i++) {
-		word *w = new_word(p, alts.v[i]);
+	for (size_t i = 0; i < n; i++) {
+		word *w = arena_alloc(p->a, sizeof(*w));
+		w->text = alts[i]; /* already allocated in p->a */
+		w->alt_next = NULL;
 		*tail = w;
 		tail = &w->alt_next;
 	}
-	sv_free(&alts);
 	return head;
 }
 

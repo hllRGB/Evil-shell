@@ -1,0 +1,767 @@
+/* vim: set ts=8 sw=8 sts=8 et: */
+/* brace expansion, ported from legacy sh-dev brace11.
+ *
+ * - output is a segment list: pieces point into the input (zero copy);
+ *   only generated sequence text is allocated in the arena
+ * - the scanner is a direct translation of bash 5.3 brace_gobbler
+ * - the arena is supplied by the caller (parser-owned)
+ *
+ * evsh adapter: pieces are flattened into one arena string per candidate
+ * because the current word AST stores contiguous text.
+ */
+
+#include "brace.h"
+
+#define BR_ALIGN 8
+
+typedef struct brace_piece {
+	const char *p;
+	size_t len;
+	unsigned has_nested : 1;
+} BRACE_PIECE_T;
+
+typedef struct brace_res {
+	BRACE_PIECE_T *v;
+	size_t n;
+} BRACE_RES_T;
+
+typedef struct brace_list {
+	BRACE_RES_T *v;
+	size_t n;
+} BRACE_LIST_T;
+
+typedef struct brace_ctx {
+	arena *ast;
+	size_t max_results; /* 0 = unlimited */
+	int overflow;
+} BRACE_CTX_T;
+
+typedef struct gob {
+	const char *s;
+	size_t n;
+	size_t i;
+	int level;  /* `{` nesting */
+	int commas; /* seen `,` or `..` -> pairing allowed (braces.c:648) */
+	int quoted; /* 0 / '"' / '\'' / '`' */
+	int pass_next;
+	int btype;
+	int opaque_depth;
+} GOB_T;
+
+enum { BT_NONE = 0, BT_COMMA = 1, BT_SEQ = 2 };
+
+/* ------------------------------------------------------------------ 字符 */
+
+static inline bool brace_blank(int c)
+{
+	return c == ' ' || c == '\t' || c == '\n';
+}
+
+static inline bool is_digit(int c)
+{
+	return c >= '0' && c <= '9';
+}
+
+/* unsigned decimal -> buf (returns length) */
+static inline size_t utoa(unsigned long long v, char *buf)
+{
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (int)(v % 10));
+		v /= 10;
+	} while (v);
+	for (size_t i = 0; i < n; i++)
+		buf[i] = tmp[n - 1 - i];
+	return n;
+}
+
+static inline int adv_utf8(const char *s, size_t n, size_t i)
+{
+	if (i >= n)
+		return (int)i;
+	unsigned char c = (unsigned char)s[i];
+	int w = 1;
+	if (c >= 0xF0)
+		w = 4;
+	else if (c >= 0xE0)
+		w = 3;
+	else if (c >= 0xC0)
+		w = 2;
+	for (int k = 1; k < w && i + (size_t)k < n; k++)
+		if (((unsigned char)s[i + k] & 0xC0) != 0x80)
+			return (int)(i + 1);
+	return (int)((size_t)i + (size_t)w <= n ? i + (size_t)w : i + 1);
+}
+
+/* ------------------------------------------------------------ gobbler 状态 */
+
+static void gob_init(GOB_T *g, const char *s, size_t n, size_t at)
+{
+	g->s = s;
+	g->n = n;
+	g->i = at;
+	g->level = 0;
+	g->commas = 0;
+	g->quoted = 0;
+	g->pass_next = 0;
+	g->btype = BT_NONE;
+	g->opaque_depth = 0;
+}
+
+static inline void gob_adv(GOB_T *g)
+{
+	g->i = (size_t)adv_utf8(g->s, g->n, g->i);
+}
+
+/* skip a whole `$( … )` / `<( … )` / `>( … )`, quotes and nesting included */
+static void gob_skip_paren_group(GOB_T *g)
+{
+	gob_adv(g); /* $ < > */
+	gob_adv(g); /* (     */
+	int depth = 1;
+	int saved_quoted = g->quoted;
+	g->quoted = 0;
+	while (g->i < g->n && depth > 0) {
+		char c = g->s[g->i];
+		if (g->pass_next) {
+			g->pass_next = 0;
+			gob_adv(g);
+			continue;
+		}
+		if (c == '\\' && (g->quoted == 0 || g->quoted == '"' || g->quoted == '`')) {
+			g->pass_next = 1;
+			gob_adv(g);
+			continue;
+		}
+		if (g->quoted) {
+			if (c == (char)g->quoted)
+				g->quoted = 0;
+			gob_adv(g);
+			continue;
+		}
+		if (c == '"' || c == '\'' || c == '`') {
+			g->quoted = (int)(unsigned char)c;
+			gob_adv(g);
+			continue;
+		}
+		if (c == '(') {
+			depth++;
+			gob_adv(g);
+			continue;
+		}
+		if (c == ')') {
+			depth--;
+			gob_adv(g);
+			continue;
+		}
+		gob_adv(g);
+	}
+	g->quoted = saved_quoted;
+}
+
+/* direct translation of bash brace_gobbler (braces.c:638-805).
+ * satisfy is '{' or '}'; typep receives btype.
+ * Returns the char that ended the loop (0 = end of text). */
+static int gobbler(GOB_T *g, int satisfy, int *typep)
+{
+	g->commas = (satisfy == '}') ? 0 : 1; /* braces.c:648 */
+	g->btype = BT_NONE;
+	int c = 0;
+
+	while (g->i < g->n && (c = (unsigned char)g->s[g->i]) != 0) {
+		if (g->pass_next) {
+			g->pass_next = 0;
+			gob_adv(g);
+			continue;
+		}
+
+		/* backslash escapes next char except in single quotes */
+		if (c == '\\' && (g->quoted == 0 || g->quoted == '"' || g->quoted == '`')) {
+			g->pass_next = 1;
+			gob_adv(g);
+			continue;
+		}
+
+		/* treat ${ like \{ ; raise level when unquoted (braces.c:679) */
+		if (c == '$' && g->i + 1 < g->n && g->s[g->i + 1] == '{' && g->quoted != '\'') {
+			g->pass_next = 1;
+			gob_adv(g);
+			if (g->quoted == 0)
+				g->level++;
+			continue;
+		}
+
+		if (g->quoted) {
+			if (c == g->quoted)
+				g->quoted = 0;
+			gob_adv(g);
+			continue;
+		}
+
+		if (c == '"' || c == '\'' || c == '`') {
+			g->quoted = (int)(unsigned char)c;
+			gob_adv(g);
+			continue;
+		}
+
+		/* $( <( >( are atomic (braces.c:746) */
+		if ((c == '$' || c == '<' || c == '>') && g->i + 1 < g->n && g->s[g->i + 1] == '(') {
+			gob_skip_paren_group(g);
+			continue;
+		}
+
+		if (c == satisfy && g->level == 0 && g->quoted == 0 && g->commas > 0) {
+			/* ignore an open brace surrounded by whitespace */
+			if (c == '{' &&
+			    ((g->i == 0 || brace_blank((unsigned char)g->s[g->i - 1])) &&
+			     (g->i + 1 < g->n && (brace_blank((unsigned char)g->s[g->i + 1]) ||
+						 g->s[g->i + 1] == '}')))) {
+				gob_adv(g);
+				continue;
+			}
+			break;
+		}
+
+		if (c == '{') {
+			g->level++;
+		} else if (c == '}' && g->level > 0) {
+			g->level--;
+		} else if (satisfy == '}' && c == ',' && g->level == 0) {
+			g->btype = BT_COMMA;
+			g->commas++;
+		} else if (satisfy == '}' && g->i + 1 < g->n && c == '.' && g->s[g->i + 1] == '.' &&
+			   g->i + 2 < g->n && (unsigned char)g->s[g->i + 2] != (unsigned char)satisfy &&
+			   g->level == 0 && g->btype == BT_NONE) {
+			/* `..` only counts before any comma -> comma wins */
+			g->btype = BT_SEQ;
+			g->commas++;
+		}
+		gob_adv(g);
+	}
+	if (g->i >= g->n)
+		c = 0; /* end of text == no satisfy found */
+	if (typep != NULL)
+		*typep = g->btype;
+	return c;
+}
+
+/* any top-level blank inside the amble invalidates the whole group */
+static bool amble_is_clean(const char *s, size_t n)
+{
+	GOB_T g;
+	gob_init(&g, s, n, 0);
+	while (g.i < g.n) {
+		char c = g.s[g.i];
+
+		if (c == '\\') {
+			g.i += 2; /* \x atomic */
+			continue;
+		}
+		if (c == '$' && g.i + 1 < g.n && g.s[g.i + 1] == '{') {
+			g.i += 2; /* ${ atomic */
+			g.level++;
+			continue;
+		}
+		if ((c == '$' || c == '<' || c == '>') && g.i + 1 < g.n && g.s[g.i + 1] == '(') {
+			gob_skip_paren_group(&g);
+			continue;
+		}
+		if (c == '"' || c == '\'' || c == '`') {
+			char close = c; /* no backslash escapes inside single quotes */
+			g.i++;
+			while (g.i < g.n) {
+				if (close != '\'' && g.s[g.i] == '\\' && g.i + 1 < g.n) {
+					g.i += 2;
+					continue;
+				}
+				if (g.s[g.i] == close) {
+					g.i++;
+					break;
+				}
+				g.i++;
+			}
+			continue;
+		}
+		if (brace_blank((unsigned char)c))
+			return false;
+		gob_adv(&g);
+	}
+	return true;
+}
+
+static bool amble_has_comma(const char *s, size_t n)
+{
+	GOB_T g;
+	gob_init(&g, s, n, 0);
+	return gobbler(&g, ',', NULL) == ',';
+}
+
+/* ------------------------------------------------------------------ 分配 */
+
+static void *br_alloc(BRACE_CTX_T *a, size_t size)
+{
+	return stalignalloc(a->ast, size, BR_ALIGN);
+}
+
+static BRACE_RES_T *br_res_new(BRACE_CTX_T *a, size_t npieces)
+{
+	BRACE_RES_T *r = br_alloc(a, sizeof(BRACE_RES_T));
+	r->n = npieces;
+	r->v = npieces ? br_alloc(a, npieces * sizeof(BRACE_PIECE_T)) : (BRACE_PIECE_T *)NULL;
+	return r;
+}
+
+/* does the piece contain regions the brace scan treats as atomic? */
+static inline bool has_atomic(const char *p, size_t n)
+{
+	for (size_t i = 0; i < n; i++) {
+		char c = p[i];
+		if (c == '"' || c == '\'' || c == '`' || c == '$' || c == '<' || c == '>')
+			return true;
+	}
+	return false;
+}
+
+static BRACE_RES_T *br_res_text(BRACE_CTX_T *a, const char *p, size_t len)
+{
+	BRACE_RES_T *r = br_res_new(a, 1);
+	r->v[0].p = p;
+	r->v[0].len = len;
+	r->v[0].has_nested = has_atomic(p, len);
+	return r;
+}
+
+/* empty result == exactly one zero-length literal piece */
+static inline bool br_res_is_empty(const BRACE_RES_T *r)
+{
+	return r->n == 1 && r->v[0].has_nested == 0 && r->v[0].len == 0;
+}
+
+/* ------------------------------------------------------------------ 序列 */
+
+/* a numeric sequence term: optional sign followed by digits */
+static bool term_is_numeric(const char *s, size_t n)
+{
+	size_t i = 0;
+	if (i < n && (s[i] == '-' || s[i] == '+'))
+		i++;
+	if (i >= n)
+		return false;
+	for (; i < n; i++)
+		if (!is_digit((unsigned char)s[i]))
+			return false;
+	return true;
+}
+
+/* `{a..z..step}`. NULL = invalid sequence (treated literally upstream). */
+static BRACE_LIST_T *expand_seqterm(BRACE_CTX_T *a, const char *s, size_t n)
+{
+	size_t dpos[2];
+	int nd = 0;
+	for (size_t i = 0; i + 1 < n && nd < 2; i++) {
+		if (s[i] == '\\')
+			i++;
+		else if (s[i] == '.' && s[i + 1] == '.') {
+			dpos[nd++] = i;
+			i++;
+		}
+	}
+	if (nd == 0)
+		return NULL;
+
+	BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+
+	const char *f = s;
+	size_t flen = dpos[0];
+	const char *t = s + dpos[0] + 2;
+	size_t tlen = n - (dpos[0] + 2);
+	const char *st = NULL;
+	size_t slen = 0;
+	if (nd == 2) {
+		st = s + dpos[1] + 2;
+		slen = n - (dpos[1] + 2);
+		tlen = dpos[1] - (dpos[0] + 2);
+	}
+
+	if (flen == 0 || tlen == 0)
+		return NULL;
+
+	bool numeric = term_is_numeric(f, flen);
+	if (numeric) {
+		if (!term_is_numeric(t, tlen))
+			return NULL;
+	} else if (flen != 1 || tlen != 1) {
+		return NULL;
+	}
+
+	long long step = 1;
+	if (nd == 2) {
+		char buf[32];
+		if (slen == 0 || slen >= sizeof(buf))
+			return NULL;
+		memcpy(buf, st, slen);
+		buf[slen] = '\0';
+		step = strtoll(buf, NULL, 10);
+		if (step == 0)
+			step = 1;
+	}
+
+	size_t width = 0;
+	if (numeric) {
+		size_t fs = (*f == '-' || *f == '+') ? 1 : 0;
+		size_t ts = (*t == '-' || *t == '+') ? 1 : 0;
+		int fz = flen > fs + 1 && f[fs] == '0';
+		int tz = tlen > ts + 1 && t[ts] == '0';
+		if (fz || tz)
+			width = flen > tlen ? flen : tlen;
+	}
+
+	long long from, to;
+	char abuf[32], bbuf[32];
+	if (numeric) {
+		if (flen >= sizeof(abuf) || tlen >= sizeof(bbuf))
+			return NULL;
+		memcpy(abuf, f, flen);
+		abuf[flen] = '\0';
+		memcpy(bbuf, t, tlen);
+		bbuf[tlen] = '\0';
+		from = strtoll(abuf, NULL, 10);
+		to = strtoll(bbuf, NULL, 10);
+	} else {
+		from = (long long)(unsigned char)*f;
+		to = (long long)(unsigned char)*t;
+	}
+	/* direction comes from from/to; magnitude from |step| */
+	if (to < from)
+		step = -labs((long)step);
+
+	long long cnt;
+	long long mag = step < 0 ? -step : step;
+	if (mag == 0)
+		return NULL;
+	if (to >= from) {
+		cnt = (to - from) / mag + 1;
+	} else {
+		cnt = (from - to) / mag + 1;
+	}
+	if (cnt <= 0)
+		return NULL;
+	if (a->max_results && (unsigned long long)cnt > (unsigned long long)a->max_results) {
+		a->overflow = 1;
+		return NULL;
+	}
+
+	out->v = br_alloc(a, (size_t)cnt * sizeof(BRACE_RES_T));
+	out->n = (size_t)cnt;
+	for (long long k = 0; k < cnt; k++) {
+		long long v = from + k * step;
+		BRACE_RES_T *r = &out->v[k];
+		r->v = br_alloc(a, sizeof(BRACE_PIECE_T));
+		r->n = 1;
+		if (numeric) {
+			/* generated text lives in the arena, not in the input */
+			char digits[24];
+			unsigned long long mag =
+				v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
+			size_t dl = utoa(mag, digits);
+			size_t sign = v < 0 ? 1 : 0;
+			size_t need = dl + sign;
+			size_t tl = need < width ? width : need;
+			char *d = br_alloc(a, tl + 1);
+			size_t pos = 0;
+			if (sign)
+				d[pos++] = '-';
+			while (pos < tl - dl)
+				d[pos++] = '0';
+			memcpy(d + pos, digits, dl);
+			pos += dl;
+			d[pos] = '\0';
+			r->v[0].p = d;
+			r->v[0].len = pos;
+		} else {
+			char *d = br_alloc(a, 2);
+			d[0] = (char)v;
+			d[1] = '\0';
+			r->v[0].p = d;
+			r->v[0].len = 1;
+		}
+		r->v[0].has_nested = 0;
+	}
+	return out;
+}
+
+/* ------------------------------------------------------- amble / 列表拼接 */
+
+static BRACE_LIST_T *br_expand(BRACE_CTX_T *a, const char *s, size_t n, int top);
+
+static void br_concat_into(BRACE_CTX_T *a, BRACE_LIST_T *out, const BRACE_LIST_T *x,
+			   const BRACE_LIST_T *y)
+{
+	/* bash array_concat: a single empty element counts as "nothing" */
+	if (x->n == 1 && br_res_is_empty(&x->v[0])) {
+		for (size_t i = 0; i < y->n; i++)
+			out->v[out->n++] = y->v[i];
+		return;
+	}
+	if (y->n == 1 && br_res_is_empty(&y->v[0])) {
+		for (size_t i = 0; i < x->n; i++)
+			out->v[out->n++] = x->v[i];
+		return;
+	}
+	for (size_t i = 0; i < x->n; i++) {
+		for (size_t j = 0; j < y->n; j++) {
+			if (a->max_results && out->n >= a->max_results) {
+				a->overflow = 1;
+				return;
+			}
+			BRACE_RES_T *r = br_res_new(a, x->v[i].n + y->v[j].n);
+			size_t k = 0;
+			for (size_t m = 0; m < x->v[i].n; m++)
+				r->v[k++] = x->v[i].v[m];
+			for (size_t m = 0; m < y->v[j].n; m++)
+				r->v[k++] = y->v[j].v[m];
+			out->v[out->n++] = *r;
+		}
+	}
+}
+
+/* split amble on commas, recursively expand each part */
+static BRACE_LIST_T *expand_amble(BRACE_CTX_T *a, const char *s, size_t n)
+{
+	GOB_T g;
+	gob_init(&g, s, n, 0);
+
+	BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+	size_t cap = 8;
+	out->v = br_alloc(a, cap * sizeof(BRACE_RES_T));
+	out->n = 0;
+
+	size_t start = 0;
+	int c = 1;
+	while (c) {
+		c = gobbler(&g, ',', NULL);
+		size_t e = g.i;
+		if (e > n)
+			e = n;
+		BRACE_LIST_T *part = br_expand(a, s + start, e - start, 0);
+		if (part == NULL)
+			return NULL;
+		for (size_t i = 0; i < part->n; i++) {
+			if (out->n >= cap) {
+				cap *= 2;
+				BRACE_RES_T *nv = br_alloc(a, cap * sizeof(BRACE_RES_T));
+				memcpy(nv, out->v, out->n * sizeof(BRACE_RES_T));
+				out->v = nv;
+			}
+			out->v[out->n++] = part->v[i];
+		}
+		if (g.i >= n)
+			break;
+		g.i++; /* skip separator */
+		start = g.i;
+	}
+	return out;
+}
+
+/* drop candidates whose text is empty (bash word layer behavior) */
+static void drop_empty_results(BRACE_CTX_T *a, BRACE_LIST_T *l)
+{
+	(void)a;
+	size_t w = 0;
+	for (size_t i = 0; i < l->n; i++) {
+		size_t len = 0;
+		for (size_t k = 0; k < l->v[i].n; k++)
+			len += l->v[i].v[k].len;
+		if (len == 0)
+			continue;
+		l->v[w++] = l->v[i];
+	}
+	l->n = w;
+}
+
+static BRACE_LIST_T *br_expand(BRACE_CTX_T *a, const char *s, size_t n, int top)
+{
+	GOB_T g;
+	gob_init(&g, s, n, 0);
+
+	/* find preamble: try `{` until a valid group is confirmed */
+	size_t pre_end = 0;
+	int c = 0;
+	for (;;) {
+		c = gobbler(&g, '{', NULL);
+		if (g.i >= n)
+			break;
+		if (c != '{') {
+			g.i = 0;
+			pre_end = 0;
+			break;
+		}
+		size_t j = g.i + 1;
+		GOB_T g2;
+		gob_init(&g2, s, n, j);
+		int bt = 0;
+		int c2 = gobbler(&g2, '}', &bt);
+		if (c2 != '}') {
+			/* no matching } : this { is literal */
+			g.i++;
+			c = '{';
+			continue;
+		}
+		if (bt == BT_SEQ) {
+			/* invalid sequence: keep looking after this brace */
+			if (expand_seqterm(a, s + g.i + 1, g2.i - (g.i + 1)) == NULL) {
+				g.i++;
+				c = '{';
+				continue;
+			}
+		}
+		pre_end = g.i;
+		c = '{';
+		break;
+	}
+
+	if (c != '{') {
+		/* nothing to expand: whole text literal */
+		BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+		out->v = br_alloc(a, sizeof(BRACE_RES_T));
+		out->n = 1;
+		out->v[0] = *br_res_text(a, s, n);
+		return out;
+	}
+
+	/* amble */
+	size_t astart = pre_end + 1;
+	GOB_T g3;
+	gob_init(&g3, s, n, astart);
+	int bt = 0;
+	int c3 = gobbler(&g3, '}', &bt);
+	if (c3 != '}') {
+		BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+		out->v = br_alloc(a, sizeof(BRACE_RES_T));
+		out->n = 1;
+		out->v[0] = *br_res_text(a, s, n);
+		return out;
+	}
+	size_t aend = g3.i;
+	size_t postb = aend + 1;
+
+	if (!amble_is_clean(s + astart, aend - astart)) {
+		BRACE_LIST_T *bad = br_alloc(a, sizeof(BRACE_LIST_T));
+		bad->v = br_alloc(a, sizeof(BRACE_RES_T));
+		bad->n = 1;
+		bad->v[0] = *br_res_text(a, s, n);
+		return bad;
+	}
+
+	BRACE_LIST_T *mid;
+	if (bt == BT_SEQ && !amble_has_comma(s + astart, aend - astart)) {
+		mid = expand_seqterm(a, s + astart, aend - astart);
+		if (mid == NULL) {
+			BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+			out->v = br_alloc(a, sizeof(BRACE_RES_T));
+			out->n = 1;
+			out->v[0] = *br_res_text(a, s, n);
+			return out;
+		}
+	} else {
+		mid = expand_amble(a, s + astart, aend - astart);
+		if (mid == NULL)
+			return NULL;
+	}
+
+	BRACE_LIST_T *pre = br_alloc(a, sizeof(BRACE_LIST_T));
+	pre->v = br_alloc(a, sizeof(BRACE_RES_T));
+	pre->n = 1;
+	pre->v[0] = *br_res_text(a, s, pre_end);
+
+	BRACE_LIST_T *post;
+	if (postb < n) {
+		post = br_expand(a, s + postb, n - postb, 0);
+		if (post == NULL)
+			return NULL;
+	} else {
+		post = br_alloc(a, sizeof(BRACE_LIST_T));
+		post->v = br_alloc(a, sizeof(BRACE_RES_T));
+		post->n = 1;
+		post->v[0] = *br_res_text(a, s + postb, 0);
+	}
+
+	/* pre x mid, then x post */
+	size_t total = pre->n * mid->n;
+	if (a->max_results && total > a->max_results) {
+		a->overflow = 1;
+		return NULL;
+	}
+	BRACE_LIST_T *pm = br_alloc(a, sizeof(BRACE_LIST_T));
+	pm->v = br_alloc(a, (total ? total : 1) * sizeof(BRACE_RES_T));
+	pm->n = 0;
+	for (size_t i = 0; i < pre->n; i++) {
+		BRACE_LIST_T one = { &pre->v[i], 1 };
+		for (size_t j = 0; j < mid->n; j++) {
+			BRACE_LIST_T t2 = { &mid->v[j], 1 };
+			BRACE_LIST_T o2 = { pm->v, pm->n };
+			br_concat_into(a, &o2, &one, &t2);
+			pm->n = o2.n;
+		}
+	}
+
+	size_t total2 = pm->n * post->n;
+	if (a->max_results && total2 > a->max_results) {
+		a->overflow = 1;
+		return NULL;
+	}
+	BRACE_LIST_T *out = br_alloc(a, sizeof(BRACE_LIST_T));
+	out->v = br_alloc(a, (total2 ? total2 : 1) * sizeof(BRACE_RES_T));
+	out->n = 0;
+	for (size_t i = 0; i < pm->n; i++) {
+		BRACE_LIST_T one = { &pm->v[i], 1 };
+		BRACE_LIST_T o2 = { out->v, out->n };
+		br_concat_into(a, &o2, &one, post);
+		out->n = o2.n;
+	}
+	/* prune only at top level: recursive empty candidates still take
+	 * part in the cartesian product */
+	if (top)
+		drop_empty_results(a, out);
+	return out;
+}
+
+/* ------------------------------------------------------------------ 公共入口 */
+
+char **brace_expand(arena *a, const char *text, size_t len, size_t *n_out)
+{
+	BRACE_CTX_T ctx = { .ast = a, .max_results = 0, .overflow = 0 };
+
+	if (!memchr(text, '{', len)) {
+		char **out = br_alloc(&ctx, sizeof(char *));
+		out[0] = arena_strndup(a, text, len);
+		*n_out = 1;
+		return out;
+	}
+
+	BRACE_LIST_T *r = br_expand(&ctx, text, len, 1);
+	if (!r || ctx.overflow) {
+		char **out = br_alloc(&ctx, sizeof(char *));
+		out[0] = arena_strndup(a, text, len);
+		*n_out = 1;
+		return out;
+	}
+
+	char **out = br_alloc(&ctx, (r->n ? r->n : 1) * sizeof(char *));
+	for (size_t i = 0; i < r->n; i++) {
+		size_t total = 0;
+		for (size_t k = 0; k < r->v[i].n; k++)
+			total += r->v[i].v[k].len;
+		char *buf = br_alloc(&ctx, total + 1);
+		size_t off = 0;
+		for (size_t k = 0; k < r->v[i].n; k++) {
+			memcpy(buf + off, r->v[i].v[k].p, r->v[i].v[k].len);
+			off += r->v[i].v[k].len;
+		}
+		buf[total] = '\0';
+		out[i] = buf;
+	}
+	*n_out = r->n;
+	return out;
+}
