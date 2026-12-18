@@ -16,8 +16,8 @@ typedef struct stblock_str {
 } STBLOCK_T;
 
 typedef struct starea_str {
-	STBLOCK_T *nonnull blocks;
-	STBLOCK_T *nonnull lastblock; // first block after stinit()/stflush()
+	STBLOCK_T *nullable blocks;    /* NULL after stclear() */
+	STBLOCK_T *nullable lastblock; /* NULL after stclear() */
 	size_t flush_size;
 } STAREA_T;
 
@@ -53,7 +53,7 @@ nodiscard always_inline void *nonnull __attribute__((assume_aligned(8))) stalloc
 nodiscard void *nonnull xmalloc(size_t size);
 nodiscard void *nonnull xaligned_alloc(size_t alignment, size_t size);
 nodiscard void *nonnull xcalloc(size_t count, size_t size);
-nodiscard void *nonnull xrealloc(void *nonnull ptr, size_t size);
+nodiscard void *nonnull xrealloc(void *nullable ptr, size_t size);
 void xfree(void *nonnull ptr);
 
 #endif

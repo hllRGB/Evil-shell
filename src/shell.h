@@ -104,8 +104,8 @@ typedef struct shell {
 } shell;
 
 /* implemented in exec.c: print error and abort current command */
-void sh_error(shell *sh, int status, const char *fmt, ...) PRINTF_FMT(3, 4);
+void sh_error(shell *nonnull sh, int status, const char *nonnull fmt, ...) PRINTF_FMT(3, 4);
 /* like sh_error but only aborts the current command, not the shell */
-void sh_cmd_error(shell *sh, int status, const char *fmt, ...) PRINTF_FMT(3, 4);
+void sh_cmd_error(shell *nonnull sh, int status, const char *nonnull fmt, ...) PRINTF_FMT(3, 4);
 
 #endif

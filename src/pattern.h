@@ -5,7 +5,7 @@
 
 /* qmask[i] != 0 -> pat[i] is literal (was quoted).
  * Returns 1 if str matches the whole pattern. */
-int sh_match(const char *pat, const unsigned char *qmask, const char *str);
-int sh_match_extglob(const char *pat, const unsigned char *qmask, const char *str);
+int sh_match(const char *nonnull pat, const unsigned char *nonnull qmask, const char *nonnull str);
+int sh_match_extglob(const char *nonnull pat, const unsigned char *nonnull qmask, const char *nonnull str);
 
 #endif

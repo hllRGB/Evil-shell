@@ -148,9 +148,11 @@ static void child_exit_trap(shell *sh, int st)
 	exn_frame f2;
 	f2.prev = NULL;
 	f2.redir_depth = g_save_n;
+	exn_frame *save = sh->exn;
 	sh->exn = &f2;
 	if (setjmp(f2.jb) == 0)
 		sh_run_exit_trap(sh);
+	sh->exn = save;
 }
 
 static void child_run(shell *sh, command *c, int in_fd, int out_fd) NORETURN;
@@ -423,7 +425,7 @@ static char *expand_redirect_target(shell *sh, word *w, int split)
 		expand_word_ir(sh, alt, flags, &v);
 	if (v.len > 1) {
 		sv_free(&v);
-		warnx_("%s: ambiguous redirect", w->text);
+		warnx_("%s: ambiguous redirect", w ? w->text : "");
 		return NULL;
 	}
 	char *r = xstrdup(v.len ? v.v[0] : "");
@@ -1994,6 +1996,8 @@ static int run_text_current(shell *sh, const char *text)
 
 static int exec_text_core(shell *sh, const char *text)
 {
+	if (!text)
+		return 0;
 	arena a;
 	arena_init(&a);
 	int save_keep = sh->arena_keep;

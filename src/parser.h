@@ -21,8 +21,8 @@ typedef struct parser {
 	size_t len;
 } parser;
 
-void parser_init(parser *p, arena *a, const char *input, size_t len);
-command *parse_script(parser *p);
-const char *parser_error(parser *p);
+void parser_init(parser *nonnull p, arena *nonnull a, const char *nonnull input, size_t len);
+command *nullable parse_script(parser *nonnull p);
+const char *nonnull parser_error(parser *nonnull p);
 
 #endif

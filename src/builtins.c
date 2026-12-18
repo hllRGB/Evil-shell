@@ -923,8 +923,11 @@ int bi_getopts(shell *sh, int argc, char **argv)
 				if (optstring[0] != ':')
 					fprintf(stderr, "%s: illegal option -- %c\n", argv[0], c);
 				optchar = '?';
-				if (optstring[0] == ':')
-					optarg = (char[]){ c, 0 };
+				if (optstring[0] == ':') {
+					optarg = xmalloc(2);
+					optarg[0] = c;
+					optarg[1] = 0;
+				}
 				g_optpos++;
 				if (!arg[g_optpos]) {
 					optind++;

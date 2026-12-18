@@ -166,7 +166,7 @@ nodiscard always_inline void *nonnull xcalloc(size_t count, size_t size)
 	return ptr;
 }
 
-nodiscard always_inline void *nonnull xrealloc(void *nonnull ptr, size_t size)
+nodiscard always_inline void *nonnull xrealloc(void *nullable ptr, size_t size)
 {
 	if (UNLIKELY(size == 0)) {
 		memory_error("xmalloc: size cannot be zero.");

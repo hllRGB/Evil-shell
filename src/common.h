@@ -51,12 +51,12 @@
 #define always_inline
 #endif
 
-void *xmalloc(size_t n);
-void *xcalloc(size_t n, size_t sz);
-void *xrealloc(void *p, size_t n);
-char *xstrdup(const char *s);
-char *xstrndup(const char *s, size_t n);
-void die(const char *fmt, ...) PRINTF_FMT(1, 2) NORETURN;
-void warnx_(const char *fmt, ...) PRINTF_FMT(1, 2);
+void *nonnull xmalloc(size_t n);
+void *nonnull xcalloc(size_t n, size_t sz);
+void *nonnull xrealloc(void *nullable p, size_t n);
+char *nonnull xstrdup(const char *nonnull s);
+char *nonnull xstrndup(const char *nonnull s, size_t n);
+void die(const char *nonnull fmt, ...) PRINTF_FMT(1, 2) NORETURN;
+void warnx_(const char *nonnull fmt, ...) PRINTF_FMT(1, 2);
 
 #endif

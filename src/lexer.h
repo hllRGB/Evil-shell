@@ -74,10 +74,10 @@ typedef struct lexer {
 	size_t (*scan_cmdsub)(void *owner, size_t start);
 } lexer;
 
-void lexer_init(lexer *lx, arena *a, const char *input, size_t len);
-token lexer_next(lexer *lx);
+void lexer_init(lexer *nonnull lx, arena *nonnull a, const char *nonnull input, size_t len);
+token lexer_next(lexer *nonnull lx);
 /* completed heredoc bodies (in order), consumed by parser */
-char *lexer_pop_heredoc(lexer *lx);
-int lexer_has_heredocs(lexer *lx);
+char *nullable lexer_pop_heredoc(lexer *nonnull lx);
+int lexer_has_heredocs(lexer *nonnull lx);
 
 #endif

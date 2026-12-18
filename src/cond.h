@@ -4,6 +4,6 @@
 #include "shell.h"
 
 /* Evaluate the text of a [[ ... ]] expression. Returns truth value. */
-int cond_eval(shell *sh, const char *text);
+int cond_eval(shell *nonnull sh, const char *nonnull text);
 
 #endif

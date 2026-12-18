@@ -217,7 +217,6 @@ int bi_read(shell *sh, int argc, char **argv)
 				wchar_t wc;
 				size_t rr = mbrtowc(&wc, chbuf, chn, &mst);
 				if (rr != (size_t)-2) {
-					complete = 1;
 					break;
 				}
 				char c2;
@@ -226,7 +225,6 @@ int bi_read(shell *sh, int argc, char **argv)
 					eof = 1;
 					if (r2 < 0)
 						status = 1;
-					complete = 1;
 					break;
 				}
 				if (chn < sizeof(chbuf))

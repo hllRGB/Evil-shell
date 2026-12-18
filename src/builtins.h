@@ -9,6 +9,6 @@ typedef struct builtin {
 	int special;
 } builtin;
 
-const builtin *find_builtin(const char *name);
+const builtin *nullable find_builtin(const char *nonnull name);
 
 #endif

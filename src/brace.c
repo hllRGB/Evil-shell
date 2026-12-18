@@ -605,14 +605,12 @@ static BRACE_LIST_T *br_expand(BRACE_CTX_T *a, const char *s, size_t n, int top)
 		if (c2 != '}') {
 			/* no matching } : this { is literal */
 			g.i++;
-			c = '{';
 			continue;
 		}
 		if (bt == BT_SEQ) {
 			/* invalid sequence: keep looking after this brace */
 			if (expand_seqterm(a, s + g.i + 1, g2.i - (g.i + 1)) == NULL) {
 				g.i++;
-				c = '{';
 				continue;
 			}
 		}

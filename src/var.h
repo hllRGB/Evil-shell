@@ -38,27 +38,28 @@ typedef struct var_scope {
 	struct var_scope *parent;
 } var_scope;
 
-var_scope *scope_new(var_scope *parent);
-void scope_free(var_scope *s);
+var_scope *nonnull scope_new(var_scope *nullable parent);
+void scope_free(var_scope *nullable s);
 
-var *var_find(var_scope *s, const char *name);	   /* follows namerefs */
-var *var_find_raw(var_scope *s, const char *name);  /* does not follow */
-var *var_find_local(var_scope *s, const char *name);
-var *var_find_local_raw(var_scope *s, const char *name);
+var *nullable var_find(var_scope *nullable s, const char *nonnull name); /* follows namerefs */
+var *nullable var_find_raw(var_scope *nullable s, const char *nonnull name); /* does not follow */
+var *nullable var_find_local(var_scope *nullable s, const char *nonnull name);
+var *nullable var_find_local_raw(var_scope *nullable s, const char *nonnull name);
 /* resolve name[sub] through namerefs; *sub_out receives the effective
  * subscript (malloc'ed) or NULL */
-var *var_resolve(var_scope *s, const char *name, const char *sub, char **sub_out);
-var *var_create(var_scope *s, const char *name);
-void var_remove(var_scope *s, const char *name);
+var *nullable var_resolve(var_scope *nullable s, const char *nonnull name,
+			  const char *nullable sub, char **nullable sub_out);
+var *nonnull var_create(var_scope *nonnull s, const char *nonnull name);
+void var_remove(var_scope *nullable s, const char *nonnull name);
 
 /* find in chain; update if found, else create in global (bottom) scope */
-var *var_set(var_scope *s, const char *name);
-char *var_get_str(var_scope *s, const char *name);
-int var_is_set(var_scope *s, const char *name);
+var *nonnull var_set(var_scope *nonnull s, const char *nonnull name);
+char *nullable var_get_str(var_scope *nullable s, const char *nonnull name);
+int var_is_set(var_scope *nullable s, const char *nonnull name);
 
-void var_array_set(var *v, size_t idx, const char *val);
-void var_assoc_set(var *v, const char *key, const char *val);
-char *var_assoc_get(var *v, const char *key);
-void var_clear(var *v);
+void var_array_set(var *nonnull v, size_t idx, const char *nonnull val);
+void var_assoc_set(var *nonnull v, const char *nonnull key, const char *nonnull val);
+char *nullable var_assoc_get(var *nonnull v, const char *nonnull key);
+void var_clear(var *nonnull v);
 
 #endif

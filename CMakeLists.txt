@@ -15,8 +15,22 @@ add_executable(evsh ${EVSH_SOURCES})
 target_include_directories(evsh PRIVATE src)
 target_compile_options(evsh PRIVATE
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+  -Wnullability -Wno-nullability-completeness
   -fno-omit-frame-pointer)
 target_link_libraries(evsh PRIVATE m)
+
+option(EVSH_NULLABILITY_COMPLETENESS "Warn about missing nullability annotations" OFF)
+if(EVSH_NULLABILITY_COMPLETENESS)
+  target_compile_options(evsh PRIVATE -Wnullability-completeness)
+endif()
+
+# static analysis: clang --analyze over all sources
+add_custom_target(analyze
+  COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
+          -std=gnu23 -Isrc ${EVSH_SOURCES}
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  COMMENT "Running clang static analyzer"
+  VERBATIM)
 
 # GNU readline for the interactive REPL (optional but expected here)
 find_path(READLINE_INCLUDE_DIR readline/readline.h)
