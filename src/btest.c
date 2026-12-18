@@ -1,0 +1,213 @@
+#include "builtins.h"
+
+#include "arith.h"
+
+#include <sys/stat.h>
+
+static int t_unary(const char *op, const char *arg)
+{
+	struct stat st;
+	char o = op[1];
+	if (op[0] != '-' || !op[1] || op[2])
+		return -1;
+	switch (o) {
+	case 'a':
+	case 'e':
+		return stat(arg, &st) == 0;
+	case 'b':
+		return stat(arg, &st) == 0 && S_ISBLK(st.st_mode);
+	case 'c':
+		return stat(arg, &st) == 0 && S_ISCHR(st.st_mode);
+	case 'd':
+		return stat(arg, &st) == 0 && S_ISDIR(st.st_mode);
+	case 'f':
+		return stat(arg, &st) == 0 && S_ISREG(st.st_mode);
+	case 'g':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISGID);
+	case 'h':
+	case 'L':
+		return lstat(arg, &st) == 0 && S_ISLNK(st.st_mode);
+	case 'k':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISVTX);
+	case 'p':
+		return stat(arg, &st) == 0 && S_ISFIFO(st.st_mode);
+	case 'r':
+		return access(arg, R_OK) == 0;
+	case 's':
+		return stat(arg, &st) == 0 && st.st_size > 0;
+	case 't': {
+		long fd = strtol(arg, NULL, 10);
+		return isatty((int)fd) == 1;
+	}
+	case 'u':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISUID);
+	case 'w':
+		return access(arg, W_OK) == 0;
+	case 'x':
+		return access(arg, X_OK) == 0;
+	case 'G':
+		return stat(arg, &st) == 0 && st.st_gid == getegid();
+	case 'N':
+		return stat(arg, &st) == 0 && st.st_mtime > st.st_atime;
+	case 'O':
+		return stat(arg, &st) == 0 && st.st_uid == geteuid();
+	case 'S':
+		return stat(arg, &st) == 0 && S_ISSOCK(st.st_mode);
+	case 'n':
+		return arg[0] != 0;
+	case 'z':
+		return arg[0] == 0;
+	default:
+		return -1;
+	}
+}
+
+static int t_binary(shell *sh, const char *a, const char *op, const char *b)
+{
+	if (!strcmp(op, "=") || !strcmp(op, "=="))
+		return !strcmp(a, b);
+	if (!strcmp(op, "!="))
+		return strcmp(a, b) != 0;
+	if (!strcmp(op, "<"))
+		return strcmp(a, b) < 0;
+	if (!strcmp(op, ">"))
+		return strcmp(a, b) > 0;
+	if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
+		struct stat sa, sb;
+		int ha = stat(a, &sa) == 0;
+		int hb = stat(b, &sb) == 0;
+		if (!strcmp(op, "-ef"))
+			return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+		if (!strcmp(op, "-nt")) {
+			if (!ha)
+				return 0;
+			if (!hb)
+				return 1;
+			return sa.st_mtime > sb.st_mtime;
+		}
+		if (!hb)
+			return 0;
+		if (!ha)
+			return 1;
+		return sa.st_mtime < sb.st_mtime;
+	}
+	if (!strcmp(op, "-eq") || !strcmp(op, "-ne") || !strcmp(op, "-lt") ||
+	    !strcmp(op, "-le") || !strcmp(op, "-gt") || !strcmp(op, "-ge")) {
+		int err = 0;
+		intmax_t x = arith_eval(sh, a, &err);
+		intmax_t y = arith_eval(sh, b, &err);
+		if (!strcmp(op, "-eq"))
+			return x == y;
+		if (!strcmp(op, "-ne"))
+			return x != y;
+		if (!strcmp(op, "-lt"))
+			return x < y;
+		if (!strcmp(op, "-le"))
+			return x <= y;
+		if (!strcmp(op, "-gt"))
+			return x > y;
+		return x >= y;
+	}
+	return -1;
+}
+
+typedef struct {
+	shell *sh;
+	int argc;
+	char **argv;
+	int pos;
+	int err;
+} texpr;
+
+static int t_or(texpr *t);
+
+static int t_prim(texpr *t)
+{
+	if (t->pos >= t->argc)
+		return 0;
+	if (!strcmp(t->argv[t->pos], "(")) {
+		t->pos++;
+		int v = t_or(t);
+		if (t->pos < t->argc && !strcmp(t->argv[t->pos], ")"))
+			t->pos++;
+		else
+			t->err = 1;
+		return v;
+	}
+	if (t->argc - t->pos >= 3) {
+		int r = t_binary(t->sh, t->argv[t->pos], t->argv[t->pos + 1], t->argv[t->pos + 2]);
+		if (r >= 0) {
+			t->pos += 3;
+			return r;
+		}
+	}
+	if (t->argc - t->pos >= 2) {
+		int r = t_unary(t->argv[t->pos], t->argv[t->pos + 1]);
+		if (r >= 0) {
+			t->pos += 2;
+			return r;
+		}
+	}
+	int v = t->argv[t->pos][0] != 0;
+	t->pos++;
+	return v;
+}
+
+static int t_not(texpr *t)
+{
+	if (t->pos < t->argc && !strcmp(t->argv[t->pos], "!")) {
+		t->pos++;
+		return !t_not(t);
+	}
+	return t_prim(t);
+}
+
+static int t_and(texpr *t)
+{
+	int v = t_not(t);
+	while (t->pos < t->argc) {
+		if (!strcmp(t->argv[t->pos], ")"))
+			break;
+		if (!strcmp(t->argv[t->pos], "-o"))
+			break;
+		if (!strcmp(t->argv[t->pos], "-a"))
+			t->pos++;
+		int r = t_not(t);
+		v = v && r;
+	}
+	return v;
+}
+
+static int t_or(texpr *t)
+{
+	int v = t_and(t);
+	while (t->pos < t->argc && !strcmp(t->argv[t->pos], "-o")) {
+		t->pos++;
+		int r = t_and(t);
+		v = v || r;
+	}
+	return v;
+}
+
+int bi_test(shell *sh, int argc, char **argv)
+{
+	int is_bracket = !strcmp(argv[0], "[");
+	int ac = argc - 1;
+	char **av = argv + 1;
+	if (is_bracket) {
+		if (ac < 1 || strcmp(av[ac - 1], "]") != 0) {
+			warnx_("[: missing `]'");
+			return 2;
+		}
+		ac--;
+	}
+	if (ac == 0)
+		return 1;
+	texpr t = { sh, ac, av, 0, 0 };
+	int v = t_or(&t);
+	if (t.err || t.pos != ac) {
+		warnx_("%s: syntax error", is_bracket ? "[" : "test");
+		return 2;
+	}
+	return v ? 0 : 1;
+}

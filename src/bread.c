@@ -1,0 +1,296 @@
+#include "builtins.h"
+
+#include "expand.h"
+
+#include <poll.h>
+#include <termios.h>
+#include <wchar.h>
+
+static int read_one(int fd, char *c, int timeout_ms)
+{
+	if (timeout_ms >= 0) {
+		struct pollfd pfd = { .fd = fd, .events = POLLIN };
+		int r = poll(&pfd, 1, timeout_ms);
+		if (r == 0)
+			return -2; /* timeout */
+		if (r < 0 && errno != EINTR)
+			return -1;
+	}
+	for (;;) {
+		ssize_t n = read(fd, c, 1);
+		if (n == 1)
+			return 1;
+		if (n == 0)
+			return 0;
+		if (errno == EINTR)
+			continue;
+		return -1;
+	}
+}
+
+static int is_ifs(const char *ifs, char c)
+{
+	return strchr(ifs, c) != NULL;
+}
+
+static void set_var_str(shell *sh, const char *name, const char *val)
+{
+	assign_name_value(sh, name, val);
+}
+
+static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
+{
+	const char *ifs = var_get_str(sh->scope, "IFS");
+	if (!ifs)
+		ifs = " \t\n";
+	char *p = line;
+
+	if (arr) {
+		size_t idx = 0;
+		while (*p) {
+			while (*p && is_ifs(ifs, *p))
+				p++;
+			if (!*p)
+				break;
+			char *start = p;
+			while (*p && !is_ifs(ifs, *p))
+				p++;
+			char save = *p;
+			*p = 0;
+			var_array_set(arr, idx++, start);
+			*p = save;
+		}
+		return;
+	}
+
+	for (int i = 0; i < nnames; i++) {
+		while (*p && is_ifs(ifs, *p))
+			p++;
+		if (i == nnames - 1) {
+			char *val = p;
+			size_t len = strlen(val);
+			while (len && is_ifs(ifs, val[len - 1]))
+				len--;
+			char *s = xstrndup(val, len);
+			set_var_str(sh, names[i], s);
+			free(s);
+			break;
+		}
+		char *start = p;
+		while (*p && !is_ifs(ifs, *p))
+			p++;
+		char save = *p;
+		*p = 0;
+		set_var_str(sh, names[i], start);
+		*p = save;
+	}
+}
+
+int bi_read(shell *sh, int argc, char **argv)
+{
+	int raw = 0, silent = 0, fd = 0;
+	int maxchars = -1, exact = 0;
+	int timeout_ms = -1;
+	char delim = '\n';
+	const char *prompt = NULL;
+	const char *arrayname = NULL;
+	int argi = 1;
+
+	while (argi < argc && argv[argi][0] == '-' && argv[argi][1]) {
+		const char *o = argv[argi] + 1;
+		int needs_arg = 0;
+		for (const char *q = o; *q; q++) {
+			if (*q == 'p' || *q == 'a' || *q == 'd' || *q == 'n' || *q == 'N' ||
+			    *q == 't' || *q == 'u' || *q == 'i') {
+				needs_arg = 1;
+				break;
+			}
+		}
+		if (needs_arg && !o[1]) {
+			/* value in next argv */
+		}
+		while (*o) {
+			char flag = *o++;
+			switch (flag) {
+			case 'r': raw = 1; break;
+			case 's': silent = 1; break;
+			case 'e': break; /* readline: ignore */
+			case 'p':
+				if (*o) { prompt = o; o += strlen(o); }
+				else if (argi + 1 < argc) prompt = argv[++argi];
+				break;
+			case 'a':
+				if (*o) { arrayname = o; o += strlen(o); }
+				else if (argi + 1 < argc) arrayname = argv[++argi];
+				break;
+			case 'd': {
+				const char *val;
+				if (*o) { val = o; o += strlen(o); }
+				else if (argi + 1 < argc) val = argv[++argi];
+				else val = "";
+				delim = val[0];
+				break;
+			}
+			case 'n':
+			case 'N': {
+				const char *val;
+				if (*o) { val = o; o += strlen(o); }
+				else if (argi + 1 < argc) val = argv[++argi];
+				else val = "0";
+				maxchars = atoi(val);
+				exact = flag == 'N';
+				break;
+			}
+			case 't': {
+				const char *val;
+				if (*o) { val = o; o += strlen(o); }
+				else if (argi + 1 < argc) val = argv[++argi];
+				else val = "0";
+				double t = atof(val);
+				timeout_ms = (int)(t * 1000);
+				break;
+			}
+			case 'u': {
+				const char *val;
+				if (*o) { val = o; o += strlen(o); }
+				else if (argi + 1 < argc) val = argv[++argi];
+				else val = "0";
+				fd = atoi(val);
+				break;
+			}
+			case 'i':
+				if (*o) o += strlen(o);
+				else if (argi + 1 < argc) argi++;
+				break;
+			default:
+				break;
+			}
+		}
+		argi++;
+	}
+
+	if (prompt) {
+		fputs(prompt, stderr);
+		fflush(stderr);
+	}
+
+	struct termios oldt, newt;
+	int echo_off = 0;
+	if (silent && isatty(fd)) {
+		if (tcgetattr(fd, &oldt) == 0) {
+			newt = oldt;
+			newt.c_lflag &= ~(tcflag_t)(ECHO);
+			tcsetattr(fd, TCSANOW, &newt);
+			echo_off = 1;
+		}
+	}
+
+	strbuf line;
+	sb_init(&line);
+	int nread = 0;
+	int status = 0;
+	int eof = 0;
+	for (;;) {
+		if (maxchars >= 0 && nread >= maxchars)
+			break;
+		char c;
+		int r = read_one(fd, &c, timeout_ms);
+		if (r == -2) {
+			status = 142;
+			break;
+		}
+		if (r <= 0) {
+			eof = 1;
+			if (r < 0)
+				status = 1;
+			break;
+		}
+		if (maxchars >= 0) {
+			/* -n/-N count characters, not bytes */
+			char chbuf[MB_LEN_MAX];
+			size_t chn = 0;
+			chbuf[chn++] = c;
+			int complete = 0;
+			while (!complete) {
+				mbstate_t mst;
+				memset(&mst, 0, sizeof(mst));
+				wchar_t wc;
+				size_t rr = mbrtowc(&wc, chbuf, chn, &mst);
+				if (rr != (size_t)-2) {
+					complete = 1;
+					break;
+				}
+				char c2;
+				int r2 = read_one(fd, &c2, timeout_ms);
+				if (r2 <= 0) {
+					eof = 1;
+					if (r2 < 0)
+						status = 1;
+					complete = 1;
+					break;
+				}
+				if (chn < sizeof(chbuf))
+					chbuf[chn++] = c2;
+			}
+			if (!exact && chn == 1 && chbuf[0] == delim)
+				break;
+			for (size_t k = 0; k < chn; k++)
+				sb_putc(&line, chbuf[k]);
+			nread++;
+			continue;
+		}
+		if (!exact && maxchars < 0 && c == delim)
+			break;
+		if (!raw && c == '\\') {
+			char d;
+			int r2 = read_one(fd, &d, timeout_ms);
+			if (r2 <= 0) {
+				eof = 1;
+				break;
+			}
+			if (d == '\n')
+				continue; /* line continuation */
+			sb_putc(&line, d);
+			nread++;
+			continue;
+		}
+		sb_putc(&line, c);
+		nread++;
+		if (exact && nread >= maxchars)
+			break;
+		if (!exact && maxchars >= 0 && c == delim)
+			break;
+	}
+
+	if (echo_off)
+		tcsetattr(fd, TCSANOW, &oldt);
+
+	char *text = sb_finish(&line);
+
+	var *arr = NULL;
+	if (arrayname) {
+		arr = var_set(sh->scope, arrayname);
+		arr->attrs |= V_ARRAY;
+		if (!strcmp(arrayname, "MAPFILE") || 1) {
+			/* start from index 0 by default */
+		}
+	}
+	int nnames = argc - argi;
+	if (exact && nnames > 0 && !arr) {
+		/* -N assigns the raw characters without field splitting */
+		assign_name_value(sh, argv[argi], text);
+		for (int i = 1; i < nnames; i++)
+			assign_name_value(sh, argv[argi + i], "");
+	} else if (nnames > 0 || arr) {
+		assign_fields(sh, text, nnames, argv + argi, arr);
+	} else {
+		assign_name_value(sh, "REPLY", text);
+	}
+	free(text);
+
+	if (status)
+		return status;
+	if (eof && nread == 0)
+		return 1;
+	return 0;
+}

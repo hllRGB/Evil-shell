@@ -1,0 +1,1048 @@
+#include "parser.h"
+
+#include <stdarg.h>
+
+typedef struct stopset {
+	const char *const *words; /* NULL-terminated, may be NULL */
+	const token_type *toks;	  /* TOK_EOF-terminated, may be NULL */
+} stopset;
+
+static void next_token(parser *p)
+{
+	if (p->have_peek) {
+		p->tok = p->peeked;
+		p->have_peek = 0;
+	} else {
+		p->tok = lexer_next(&p->lx);
+	}
+}
+
+static token peek_token(parser *p)
+{
+	if (!p->have_peek) {
+		p->peeked = lexer_next(&p->lx);
+		p->have_peek = 1;
+	}
+	return p->peeked;
+}
+
+static void resolve_heredocs(parser *p)
+{
+	while (p->hdq_len) {
+		char *body = lexer_pop_heredoc(&p->lx);
+		if (!body)
+			body = "";
+		p->hdq[0]->hdoc_body = body;
+		memmove(p->hdq, p->hdq + 1, (p->hdq_len - 1) * sizeof(*p->hdq));
+		p->hdq_len--;
+	}
+}
+
+static void advance(parser *p)
+{
+	if (p->tok.type == TOK_NEWLINE)
+		resolve_heredocs(p);
+	next_token(p);
+}
+
+static void skip_newlines(parser *p)
+{
+	while (p->tok.type == TOK_NEWLINE)
+		advance(p);
+}
+
+static int is_word(const token *t, const char *s)
+{
+	return t->type == TOK_WORD && strcmp(t->text, s) == 0;
+}
+
+static const char *tok_name(const token *t)
+{
+	static char buf[160];
+	switch (t->type) {
+	case TOK_EOF:
+		return "end of file";
+	case TOK_NEWLINE:
+		return "newline";
+	case TOK_WORD:
+		snprintf(buf, sizeof(buf), "`%s'", t->text);
+		return buf;
+	case TOK_IO_NUMBER:
+		snprintf(buf, sizeof(buf), "`%s'", t->text);
+		return buf;
+	case TOK_SEMI:
+		return "`;'";
+	case TOK_AMP:
+		return "`&'";
+	case TOK_AND_AND:
+		return "`&&'";
+	case TOK_OR_OR:
+		return "`||'";
+	case TOK_PIPE:
+		return "`|'";
+	case TOK_PIPE_AMP:
+		return "`|&'";
+	case TOK_LPAREN:
+		return "`('";
+	case TOK_RPAREN:
+		return "`)'";
+	case TOK_LESS:
+		return "`<'";
+	case TOK_GREAT:
+		return "`>'";
+	case TOK_DLESS:
+		return "`<<'";
+	case TOK_DGREAT:
+		return "`>>'";
+	case TOK_LESSAND:
+		return "`<&'";
+	case TOK_GREATAND:
+		return "`>&'";
+	case TOK_LESSGREAT:
+		return "`<>'";
+	case TOK_DLESSDASH:
+		return "`<<-'";
+	case TOK_TLESS:
+		return "`<<<'";
+	case TOK_CLOBBER:
+		return "`>|'";
+	case TOK_AMP_GREAT:
+		return "`&>'";
+	case TOK_AMP_DGREAT:
+		return "`&>>'";
+	case TOK_DSEMI:
+		return "`;;'";
+	case TOK_SEMI_AND:
+		return "`;&'";
+	case TOK_DSEMI_AND:
+		return "`;;&'";
+	}
+	return "token";
+}
+
+static void perror_tok(parser *p, const token *t, const char *fmt, ...)
+{
+	va_list ap;
+	char buf[300];
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	if (t->type == TOK_EOF)
+		p->incomplete = 1;
+	snprintf(p->error, sizeof(p->error), "line %d: %s", t->line, buf);
+	longjmp(p->jb, 1);
+}
+
+static int at_stop(parser *p, const stopset *s)
+{
+	if (p->tok.type == TOK_EOF)
+		return 1;
+	if (!s)
+		return 0;
+	if (s->words)
+		for (const char *const *w = s->words; *w; w++)
+			if (is_word(&p->tok, *w))
+				return 1;
+	if (s->toks)
+		for (const token_type *t = s->toks; *t != TOK_EOF; t++)
+			if (p->tok.type == *t)
+				return 1;
+	return 0;
+}
+
+static void expect_word(parser *p, const char *w)
+{
+	if (!is_word(&p->tok, w))
+		perror_tok(p, &p->tok, "expected `%s' but got %s", w, tok_name(&p->tok));
+	advance(p);
+}
+
+/* ---------- AST constructors ---------- */
+
+static command *new_cmd(parser *p, cmd_type t)
+{
+	command *c = arena_alloc(p->a, sizeof(*c));
+	memset(c, 0, sizeof(*c));
+	c->type = t;
+	c->line = p->tok.line;
+	return c;
+}
+
+static word *new_word(parser *p, const char *text)
+{
+	word *w = arena_alloc(p->a, sizeof(*w));
+	w->text = arena_strdup(p->a, text);
+	return w;
+}
+
+static word_list *new_word_list(parser *p, word *w)
+{
+	word_list *wl = arena_alloc(p->a, sizeof(*wl));
+	wl->w = w;
+	wl->next = NULL;
+	return wl;
+}
+
+static command *new_pipeline(parser *p, command **cmds, int n, unsigned char *amp, int negate)
+{
+	command *c = new_cmd(p, CMD_PIPELINE);
+	c->u.pipeline.cmds = cmds;
+	c->u.pipeline.n = n;
+	c->u.pipeline.pipe_amp = amp;
+	c->u.pipeline.negate = negate;
+	return c;
+}
+
+static command *new_andor(parser *p, command *l, command *r, andor_type op)
+{
+	command *c = new_cmd(p, CMD_ANDOR);
+	c->u.andor.left = l;
+	c->u.andor.right = r;
+	c->u.andor.op = op;
+	return c;
+}
+
+static command *new_list(parser *p, command *l, command *r, conn_type conn)
+{
+	command *c = new_cmd(p, CMD_LIST);
+	c->u.list.left = l;
+	c->u.list.right = r;
+	c->u.list.conn = conn;
+	return c;
+}
+
+static command *new_negate(parser *p, command *sub)
+{
+	command *c = new_cmd(p, CMD_NEGATE);
+	c->u.negate.cmd = sub;
+	return c;
+}
+
+/* ---------- forward decls ---------- */
+
+static command *parse_list(parser *p, const stopset *stop);
+static command *parse_and_or(parser *p);
+static command *parse_pipeline(parser *p);
+static command *parse_command(parser *p);
+static command *parse_simple_command(parser *p);
+static redirect *parse_redirect(parser *p);
+static void parse_trailing_redirects(parser *p, command *c);
+
+/* ---------- redirects ---------- */
+
+static int is_redirect_tok(token_type t)
+{
+	switch (t) {
+	case TOK_LESS:
+	case TOK_GREAT:
+	case TOK_DGREAT:
+	case TOK_LESSAND:
+	case TOK_GREATAND:
+	case TOK_LESSGREAT:
+	case TOK_DLESS:
+	case TOK_DLESSDASH:
+	case TOK_TLESS:
+	case TOK_CLOBBER:
+	case TOK_AMP_GREAT:
+	case TOK_AMP_DGREAT:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static redirect *parse_redirect(parser *p)
+{
+	int fd = -1;
+	if (p->tok.type == TOK_IO_NUMBER) {
+		fd = atoi(p->tok.text);
+		advance(p);
+	}
+	redirect *r = arena_alloc(p->a, sizeof(*r));
+	memset(r, 0, sizeof(*r));
+	r->fd = fd;
+	token op = p->tok;
+	switch (op.type) {
+	case TOK_LESS:
+		r->type = REDIR_IN;
+		break;
+	case TOK_GREAT:
+		r->type = REDIR_OUT;
+		break;
+	case TOK_DGREAT:
+		r->type = REDIR_APPEND;
+		break;
+	case TOK_LESSAND:
+		r->type = REDIR_DUP_IN;
+		break;
+	case TOK_GREATAND:
+		r->type = REDIR_DUP_OUT;
+		break;
+	case TOK_LESSGREAT:
+		r->type = REDIR_RDWR;
+		break;
+	case TOK_DLESS:
+	case TOK_DLESSDASH:
+		r->type = REDIR_HEREDOC;
+		break;
+	case TOK_TLESS:
+		r->type = REDIR_HERESTR;
+		break;
+	case TOK_CLOBBER:
+		r->type = REDIR_CLOBBER;
+		break;
+	case TOK_AMP_GREAT:
+		r->type = REDIR_OUT_ERR;
+		break;
+	case TOK_AMP_DGREAT:
+		r->type = REDIR_APPEND_ERR;
+		break;
+	default:
+		perror_tok(p, &p->tok, "unexpected %s", tok_name(&p->tok));
+	}
+	advance(p);
+	if (p->tok.type != TOK_WORD)
+		perror_tok(p, &p->tok, "expected word after redirection, got %s", tok_name(&p->tok));
+	r->target = new_word(p, p->tok.text);
+	if (r->type == REDIR_HEREDOC) {
+		r->hdoc_expand = !p->tok.quoted;
+		if (p->hdq_len == p->hdq_cap) {
+			p->hdq_cap = p->hdq_cap ? p->hdq_cap * 2 : 8;
+			p->hdq = xrealloc(p->hdq, p->hdq_cap * sizeof(*p->hdq));
+		}
+		p->hdq[p->hdq_len++] = r;
+	}
+	advance(p);
+	return r;
+}
+
+static void parse_trailing_redirects(parser *p, command *c)
+{
+	redirect **tail = &c->redirs;
+	while (c->redirs || 1) {
+		if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
+			redirect *r = parse_redirect(p);
+			*tail = r;
+			tail = &r->next;
+		} else {
+			break;
+		}
+	}
+}
+
+/* ---------- arithmetic / conditional raw scans ---------- */
+
+/* find index of the closing `))` for an arithmetic context starting at i */
+static size_t dparen_end(parser *p, size_t i)
+{
+	const char *r = scan_dparen_end(p->input + i, p->input + p->len);
+	return r ? (size_t)(r - p->input) : SIZE_MAX;
+}
+
+static command *parse_arith_cmd(parser *p)
+{
+	/* current tok is first '(', peek is second '(' adjacent */
+	token t2 = peek_token(p);
+	size_t start = t2.end;
+	size_t end = dparen_end(p, start);
+	if (end == SIZE_MAX)
+		perror_tok(p, &p->tok, "unterminated arithmetic command");
+	command *c = new_cmd(p, CMD_ARITH);
+	c->u.arith.text = arena_strndup(p->a, p->input + start, end - start);
+	p->have_peek = 0;
+	p->lx.pos = end + 2;
+	next_token(p);
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+/* ---------- compound commands ---------- */
+
+static command *parse_subshell(parser *p)
+{
+	static const token_type stop[] = { TOK_RPAREN, TOK_EOF };
+	advance(p); /* ( */
+	stopset ss = { NULL, stop };
+	command *sub = parse_list(p, &ss);
+	if (p->tok.type != TOK_RPAREN)
+		perror_tok(p, &p->tok, "expected `)' but got %s", tok_name(&p->tok));
+	advance(p);
+	command *c = new_cmd(p, CMD_SUBSHELL);
+	c->u.group.sub = sub;
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static command *parse_group(parser *p)
+{
+	static const char *const stopw[] = { "}", NULL };
+	advance(p); /* { */
+	stopset ss = { stopw, NULL };
+	command *sub = parse_list(p, &ss);
+	expect_word(p, "}");
+	command *c = new_cmd(p, CMD_GROUP);
+	c->u.group.sub = sub;
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static command *parse_if(parser *p)
+{
+	static const char *const stop_then[] = { "then", NULL };
+	static const char *const stop_elif[] = { "elif", "else", "fi", NULL };
+	advance(p); /* if */
+	stopset s1 = { stop_then, NULL };
+	command *cond = parse_list(p, &s1);
+	expect_word(p, "then");
+	stopset s2 = { stop_elif, NULL };
+	command *then_part = parse_list(p, &s2);
+	command *c = new_cmd(p, CMD_IF);
+	c->u.if_cmd.cond = cond;
+	c->u.if_cmd.then_part = then_part;
+	c->u.if_cmd.else_part = NULL;
+	if (is_word(&p->tok, "elif")) {
+		c->u.if_cmd.else_part = parse_if(p); /* consumes fi + redirects */
+		return c;
+	}
+	if (is_word(&p->tok, "else")) {
+		static const char *const stop_fi[] = { "fi", NULL };
+		advance(p);
+		stopset s3 = { stop_fi, NULL };
+		c->u.if_cmd.else_part = parse_list(p, &s3);
+	}
+	expect_word(p, "fi");
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static command *parse_loop(parser *p, int until)
+{
+	static const char *const stop_do[] = { "do", NULL };
+	static const char *const stop_done[] = { "done", NULL };
+	advance(p); /* while/until */
+	stopset s1 = { stop_do, NULL };
+	command *cond = parse_list(p, &s1);
+	expect_word(p, "do");
+	stopset s2 = { stop_done, NULL };
+	command *body = parse_list(p, &s2);
+	expect_word(p, "done");
+	command *c = new_cmd(p, until ? CMD_UNTIL : CMD_WHILE);
+	c->u.loop.cond = cond;
+	c->u.loop.body = body;
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static word_list *parse_word_items(parser *p)
+{
+	word_list *head = NULL, **tail = &head;
+	while (p->tok.type == TOK_WORD) {
+		word_list *wl = new_word_list(p, new_word(p, p->tok.text));
+		*tail = wl;
+		tail = &wl->next;
+		advance(p);
+	}
+	return head;
+}
+
+static command *parse_loop_body(parser *p)
+{
+	if (p->tok.type == TOK_SEMI)
+		advance(p);
+	skip_newlines(p);
+	static const char *const stop_done[] = { "done", NULL };
+	static const char *const stop_brace[] = { "}", NULL };
+	if (is_word(&p->tok, "do")) {
+		advance(p);
+		stopset ss = { stop_done, NULL };
+		command *body = parse_list(p, &ss);
+		expect_word(p, "done");
+		return body;
+	}
+	if (is_word(&p->tok, "{")) {
+		advance(p);
+		stopset ss = { stop_brace, NULL };
+		command *body = parse_list(p, &ss);
+		expect_word(p, "}");
+		return body;
+	}
+	perror_tok(p, &p->tok, "expected `do' or `{' but got %s", tok_name(&p->tok));
+	return NULL;
+}
+
+static command *parse_for(parser *p, int is_select)
+{
+	advance(p); /* for/select */
+	if (!is_select && p->tok.type == TOK_LPAREN) {
+		token t2 = peek_token(p);
+		if (t2.type == TOK_LPAREN && t2.start == p->tok.end) {
+			size_t start = t2.end;
+			size_t end = dparen_end(p, start);
+			if (end == SIZE_MAX)
+				perror_tok(p, &p->tok, "unterminated arithmetic for");
+			char *text = arena_strndup(p->a, p->input + start, end - start);
+			p->have_peek = 0;
+			p->lx.pos = end + 2;
+			next_token(p);
+			/* split into three */
+			char *parts[3] = { text, text + strlen(text), text + strlen(text) };
+			int part = 0;
+			int depth = 0;
+			for (char *q = text; *q && part < 2; q++) {
+				if (*q == '(' )
+					depth++;
+				else if (*q == ')')
+					depth--;
+				else if (*q == ';' && depth == 0) {
+					*q = '\0';
+					part++;
+					parts[part] = q + 1;
+				}
+			}
+			/* parts[0..2] are init, cond, step (step may be empty tail) */
+			command *body = parse_loop_body(p);
+			command *c = new_cmd(p, CMD_FOR);
+			c->u.for_cmd.arith = 1;
+			c->u.for_cmd.arith_init = parts[0];
+			c->u.for_cmd.arith_cond = parts[1];
+			c->u.for_cmd.arith_step = parts[2];
+			c->u.for_cmd.body = body;
+			parse_trailing_redirects(p, c);
+			return c;
+		}
+	}
+	if (p->tok.type != TOK_WORD)
+		perror_tok(p, &p->tok, "expected name after `for'");
+	command *c = new_cmd(p, is_select ? CMD_SELECT : CMD_FOR);
+	c->u.for_cmd.var = arena_strdup(p->a, p->tok.text);
+	advance(p);
+	skip_newlines(p);
+	if (is_word(&p->tok, "in")) {
+		c->u.for_cmd.has_in = 1;
+		advance(p);
+		c->u.for_cmd.words = parse_word_items(p);
+		if (p->tok.type == TOK_SEMI)
+			advance(p);
+		skip_newlines(p);
+	}
+	if (p->tok.type == TOK_SEMI)
+		advance(p);
+	skip_newlines(p);
+	c->u.for_cmd.body = parse_loop_body(p);
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+/* scan within [from, end) for a top-level '|' separating case patterns.
+ * Honors quotes, $(...)/${...}/backticks and extglob parentheses. */
+static size_t scan_pattern_sep(const char *in, size_t from, size_t end)
+{
+	int depth = 0;
+	size_t i = from;
+	while (i < end) {
+		char c = in[i];
+		if (c == '\\' && i + 1 < end) {
+			i += 2;
+			continue;
+		}
+		if (c == '\'') {
+			i = (size_t)(scan_skip_sq(in + i, in + end) - in);
+			continue;
+		}
+		if (c == '"') {
+			i = (size_t)(scan_skip_dq(in + i, in + end) - in);
+			continue;
+		}
+		if (c == '`') {
+			i = (size_t)(scan_skip_bt(in + i, in + end) - in);
+			continue;
+		}
+		if (c == '$' && i + 1 < end) {
+			i = (size_t)(scan_skip_dollar(in + i, in + end) - in);
+			continue;
+		}
+		if (c == '(') {
+			depth++;
+		} else if (c == ')') {
+			depth--;
+		} else if (c == '|' && depth == 0) {
+			return i;
+		}
+		i++;
+	}
+	return end;
+}
+
+static word_list *parse_case_patterns(parser *p)
+{
+	if (p->tok.type == TOK_LPAREN)
+		advance(p); /* optional leading ( */
+	if (p->tok.type != TOK_WORD)
+		perror_tok(p, &p->tok, "expected case pattern");
+	size_t start = p->tok.start;
+	size_t i = start;
+	int depth = 0;
+	while (i < p->len) {
+		char c = p->input[i];
+		if (c == '\\' && i + 1 < p->len) {
+			i += 2;
+			continue;
+		}
+		if (c == '\'') {
+			i = (size_t)(scan_skip_sq(p->input + i, p->input + p->len) - p->input);
+			continue;
+		}
+		if (c == '"') {
+			i = (size_t)(scan_skip_dq(p->input + i, p->input + p->len) - p->input);
+			continue;
+		}
+		if (c == '`') {
+			i = (size_t)(scan_skip_bt(p->input + i, p->input + p->len) - p->input);
+			continue;
+		}
+		if (c == '$' && i + 1 < p->len) {
+			i = (size_t)(scan_skip_dollar(p->input + i, p->input + p->len) - p->input);
+			continue;
+		}
+		if (c == '(') {
+			depth++;
+		} else if (c == ')') {
+			if (depth == 0)
+				break;
+			depth--;
+		}
+		i++;
+	}
+	if (i >= p->len)
+		perror_tok(p, &p->tok, "unexpected end of file in case pattern");
+	size_t end = i;
+
+	word_list *head = NULL, **tail = &head;
+	size_t pos = start;
+	while (pos <= end) {
+		size_t sep = scan_pattern_sep(p->input, pos, end);
+		word_list *wl = new_word_list(p, new_word(p, arena_strndup(p->a, p->input + pos, sep - pos)));
+		*tail = wl;
+		tail = &wl->next;
+		if (sep >= end)
+			break;
+		pos = sep + 1;
+	}
+
+	p->have_peek = 0;
+	p->lx.pos = end + 1; /* skip closing ) */
+	next_token(p);
+	return head;
+}
+
+static command *parse_case(parser *p)
+{
+	advance(p); /* case */
+	if (p->tok.type != TOK_WORD)
+		perror_tok(p, &p->tok, "expected word after `case'");
+	command *c = new_cmd(p, CMD_CASE);
+	c->u.case_cmd.word = new_word(p, p->tok.text);
+	advance(p);
+	skip_newlines(p);
+	expect_word(p, "in");
+	skip_newlines(p);
+
+	case_clause *head = NULL, **tail = &head;
+	static const char *const stopw[] = { "esac", NULL };
+	static const token_type stopt[] = { TOK_DSEMI, TOK_SEMI_AND, TOK_DSEMI_AND, TOK_EOF };
+	while (!is_word(&p->tok, "esac")) {
+		if (p->tok.type == TOK_EOF)
+			perror_tok(p, &p->tok, "unexpected end of file in case");
+		word_list *pats = parse_case_patterns(p);
+
+		case_clause *cl = arena_alloc(p->a, sizeof(*cl));
+		memset(cl, 0, sizeof(*cl));
+		cl->patterns = pats;
+		stopset ss = { stopw, stopt };
+		cl->body = parse_list(p, &ss);
+		if (p->tok.type == TOK_DSEMI) {
+			cl->term = 0;
+			advance(p);
+		} else if (p->tok.type == TOK_SEMI_AND) {
+			cl->term = 1;
+			advance(p);
+		} else if (p->tok.type == TOK_DSEMI_AND) {
+			cl->term = 2;
+			advance(p);
+		} else {
+			cl->term = 0;
+		}
+		skip_newlines(p);
+		*tail = cl;
+		tail = &cl->next;
+	}
+	expect_word(p, "esac");
+	c->u.case_cmd.clauses = head;
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static command *parse_cond(parser *p)
+{
+	/* current tok is WORD "[[" */
+	size_t start = p->tok.end;
+	advance(p);
+	while (!(p->tok.type == TOK_WORD && strcmp(p->tok.text, "]]") == 0)) {
+		if (p->tok.type == TOK_EOF)
+			perror_tok(p, &p->tok, "unexpected end of file in [[ ]]");
+		advance(p);
+	}
+	size_t end = p->tok.start;
+	command *c = new_cmd(p, CMD_COND);
+	c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
+	advance(p);
+	parse_trailing_redirects(p, c);
+	return c;
+}
+
+static command *parse_function_keyword(parser *p)
+{
+	advance(p); /* function */
+	if (p->tok.type != TOK_WORD)
+		perror_tok(p, &p->tok, "expected function name");
+	command *c = new_cmd(p, CMD_FUNCTION);
+	c->u.func.name = arena_strdup(p->a, p->tok.text);
+	advance(p);
+	if (p->tok.type == TOK_LPAREN) {
+		advance(p);
+		if (p->tok.type != TOK_RPAREN)
+			perror_tok(p, &p->tok, "expected `)'");
+		advance(p);
+	}
+	skip_newlines(p);
+	c->u.func.body = parse_command(p);
+	return c;
+}
+
+/* ---------- command ---------- */
+
+static command *parse_coproc(parser *p)
+{
+	advance(p); /* coproc */
+	skip_newlines(p);
+	char *name = NULL;
+	if (p->tok.type == TOK_WORD) {
+		token pk = peek_token(p);
+		if (pk.type == TOK_LPAREN || is_word(&pk, "{")) {
+			name = arena_strdup(p->a, p->tok.text);
+			advance(p);
+			skip_newlines(p);
+		}
+	}
+	command *body = parse_command(p);
+	command *c = new_cmd(p, CMD_COPROC);
+	c->u.coproc.name = name ? name : arena_strdup(p->a, "COPROC");
+	c->u.coproc.body = body;
+	return c;
+}
+
+static command *parse_command(parser *p)
+{
+	switch (p->tok.type) {
+	case TOK_EOF:
+		perror_tok(p, &p->tok, "unexpected end of file");
+	case TOK_LPAREN: {
+		token t2 = peek_token(p);
+		if (t2.type == TOK_LPAREN && t2.start == p->tok.end) {
+			/* only arithmetic if a matching `))` exists; bash
+			 * otherwise falls back to nested subshells */
+			if (dparen_end(p, t2.end) != SIZE_MAX)
+				return parse_arith_cmd(p);
+		}
+		return parse_subshell(p);
+	}
+	case TOK_WORD: {
+		const char *w = p->tok.text;
+		if (!strcmp(w, "if"))
+			return parse_if(p);
+		if (!strcmp(w, "while"))
+			return parse_loop(p, 0);
+		if (!strcmp(w, "until"))
+			return parse_loop(p, 1);
+		if (!strcmp(w, "for"))
+			return parse_for(p, 0);
+		if (!strcmp(w, "select"))
+			return parse_for(p, 1);
+		if (!strcmp(w, "case"))
+			return parse_case(p);
+		if (!strcmp(w, "{"))
+			return parse_group(p);
+		if (!strcmp(w, "[["))
+			return parse_cond(p);
+		if (!strcmp(w, "function"))
+			return parse_function_keyword(p);
+		if (!strcmp(w, "coproc"))
+			return parse_coproc(p);
+		if (!strcmp(w, "time")) {
+			advance(p);
+			int posix = 0;
+			while (is_word(&p->tok, "-p") || is_word(&p->tok, "--")) {
+				if (is_word(&p->tok, "-p"))
+					posix = 1;
+				advance(p);
+			}
+			command *c = new_cmd(p, CMD_TIME);
+			c->u.time_cmd.posix = posix;
+			if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
+			    p->tok.type == TOK_AMP || p->tok.type == TOK_EOF)
+				c->u.time_cmd.cmd = NULL;
+			else
+				c->u.time_cmd.cmd = parse_pipeline(p);
+			return c;
+		}
+		if (!strcmp(w, "then") || !strcmp(w, "else") || !strcmp(w, "elif") ||
+		    !strcmp(w, "fi") || !strcmp(w, "do") || !strcmp(w, "done") ||
+		    !strcmp(w, "esac") || !strcmp(w, "}"))
+			perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
+		/* function definition: name ( ) */
+		token t2 = peek_token(p);
+		if (t2.type == TOK_LPAREN && strchr(w, '=') == NULL) {
+			/* only if it looks like a plain name */
+			int ok = 1;
+			for (const char *q = w; *q; q++)
+				if (!(isalnum((unsigned char)*q) || *q == '_' || *q == '.' || *q == ':' || *q == '-' || *q == '+' || *q == '@')) {
+					ok = 0;
+					break;
+				}
+			if (ok) {
+				command *c = new_cmd(p, CMD_FUNCTION);
+				c->u.func.name = arena_strdup(p->a, w);
+				advance(p); /* name */
+				advance(p); /* ( */
+				if (p->tok.type != TOK_RPAREN)
+					perror_tok(p, &p->tok, "unexpected %s after function name", tok_name(&p->tok));
+				advance(p);
+				skip_newlines(p);
+				c->u.func.body = parse_command(p);
+				return c;
+			}
+		}
+		return parse_simple_command(p);
+	}
+	default:
+		return parse_simple_command(p);
+	}
+}
+
+static command *parse_pipeline(parser *p)
+{
+	int negate = 0;
+	while (is_word(&p->tok, "!")) {
+		negate = !negate;
+		advance(p);
+	}
+	if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
+	    p->tok.type == TOK_AMP || p->tok.type == TOK_EOF) {
+		/* `!' (or `! !') by itself: null command */
+		if (negate)
+			return new_negate(p, NULL);
+		command *g = new_cmd(p, CMD_GROUP);
+		g->u.group.sub = NULL;
+		return g;
+	}
+	command *first = parse_command(p);
+	if (p->tok.type != TOK_PIPE && p->tok.type != TOK_PIPE_AMP) {
+		if (negate)
+			first = new_negate(p, first);
+		return first;
+	}
+	command **cmds = NULL;
+	unsigned char *amp = NULL;
+	int n = 0, cap = 0;
+	for (;;) {
+		if (n == cap) {
+			cap = cap ? cap * 2 : 4;
+			cmds = xrealloc(cmds, cap * sizeof(*cmds));
+			amp = xrealloc(amp, cap);
+		}
+		cmds[n] = first;
+		amp[n] = 0;
+		n++;
+		if (p->tok.type != TOK_PIPE && p->tok.type != TOK_PIPE_AMP)
+			break;
+		int is_amp = p->tok.type == TOK_PIPE_AMP;
+		amp[n - 1] = (unsigned char)is_amp;
+		advance(p);
+		skip_newlines(p);
+		first = parse_command(p);
+	}
+	return new_pipeline(p, cmds, n, amp, negate);
+}
+
+static command *parse_and_or(parser *p)
+{
+	command *left = parse_pipeline(p);
+	while (p->tok.type == TOK_AND_AND || p->tok.type == TOK_OR_OR) {
+		andor_type op = p->tok.type == TOK_AND_AND ? ANDOR_AND : ANDOR_OR;
+		advance(p);
+		skip_newlines(p);
+		command *right = parse_pipeline(p);
+		left = new_andor(p, left, right, op);
+	}
+	return left;
+}
+
+static command *parse_list(parser *p, const stopset *stop)
+{
+	skip_newlines(p);
+	if (at_stop(p, stop))
+		return NULL;
+	command *left = parse_and_or(p);
+	for (;;) {
+		if (p->tok.type == TOK_SEMI) {
+			advance(p);
+			skip_newlines(p);
+			if (at_stop(p, stop))
+				break;
+			command *right = parse_and_or(p);
+			left = new_list(p, left, right, CONN_SEMI);
+		} else if (p->tok.type == TOK_AMP) {
+			advance(p);
+			skip_newlines(p);
+			if (at_stop(p, stop)) {
+				left = new_list(p, left, NULL, CONN_AMP);
+				break;
+			}
+			command *right = parse_and_or(p);
+			left = new_list(p, left, right, CONN_AMP);
+		} else if (p->tok.type == TOK_NEWLINE) {
+			advance(p);
+			skip_newlines(p);
+			if (at_stop(p, stop))
+				break;
+			command *right = parse_and_or(p);
+			left = new_list(p, left, right, CONN_NEWLINE);
+		} else {
+			break;
+		}
+	}
+	return left;
+}
+
+/* ---------- simple command ---------- */
+
+static int is_array_assign_word(const char *text)
+{
+	/* name= or name+= exactly */
+	const char *q = text;
+	if (!(isalpha((unsigned char)*q) || *q == '_'))
+		return 0;
+	while (isalnum((unsigned char)*q) || *q == '_')
+		q++;
+	if (*q == '+')
+		q++;
+	return q[0] == '=' && q[1] == '\0';
+}
+
+static elem *parse_array_assign(parser *p)
+{
+	char *name = arena_strdup(p->a, p->tok.text);
+	int append = 0;
+	char *eq = strchr(name, '=');
+	if (eq && eq > name && eq[-1] == '+') {
+		append = 1;
+		eq[-1] = '\0';
+	} else if (eq) {
+		*eq = '\0';
+	}
+	advance(p); /* word */
+	advance(p); /* ( */
+	word_list *vals = NULL, **tail = &vals;
+	while (p->tok.type != TOK_RPAREN) {
+		if (p->tok.type == TOK_EOF)
+			perror_tok(p, &p->tok, "unexpected end of file in array assignment");
+		if (p->tok.type == TOK_NEWLINE) {
+			advance(p);
+			continue;
+		}
+		if (p->tok.type != TOK_WORD)
+			perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
+		word_list *wl = new_word_list(p, new_word(p, p->tok.text));
+		*tail = wl;
+		tail = &wl->next;
+		advance(p);
+	}
+	advance(p); /* ) */
+	elem *e = arena_alloc(p->a, sizeof(*e));
+	memset(e, 0, sizeof(*e));
+	e->type = ELEM_ARRAY;
+	e->u.arr.name = name;
+	e->u.arr.append = append;
+	e->u.arr.values = vals;
+	return e;
+}
+
+static command *parse_simple_command(parser *p)
+{
+	elem *head = NULL, **tail = &head;
+	for (;;) {
+		if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
+			redirect *r = parse_redirect(p);
+			elem *e = arena_alloc(p->a, sizeof(*e));
+			memset(e, 0, sizeof(*e));
+			e->type = ELEM_REDIR;
+			e->u.r = r;
+			*tail = e;
+			tail = &e->next;
+			continue;
+		}
+		if (p->tok.type == TOK_WORD) {
+			token cur = p->tok;
+			token pk = peek_token(p);
+			if (pk.type == TOK_LPAREN && pk.start == cur.end && is_array_assign_word(cur.text)) {
+				elem *e = parse_array_assign(p);
+				*tail = e;
+				tail = &e->next;
+				continue;
+			}
+			word *w = new_word(p, cur.text);
+			advance(p);
+			elem *e = arena_alloc(p->a, sizeof(*e));
+			memset(e, 0, sizeof(*e));
+			e->type = ELEM_WORD;
+			e->u.w = w;
+			*tail = e;
+			tail = &e->next;
+			continue;
+		}
+		break;
+	}
+	if (!head)
+		perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
+	command *c = new_cmd(p, CMD_SIMPLE);
+	c->u.simple.elems = head;
+	return c;
+}
+
+/* ---------- entry ---------- */
+
+void parser_init(parser *p, arena *a, const char *input, size_t len)
+{
+	memset(p, 0, sizeof(*p));
+	p->a = a;
+	p->input = input;
+	p->len = len;
+	lexer_init(&p->lx, a, input, len);
+	next_token(p);
+}
+
+command *parse_script(parser *p)
+{
+	if (setjmp(p->jb))
+		return NULL;
+	command *c = parse_list(p, NULL);
+	if (p->tok.type != TOK_EOF)
+		perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
+	resolve_heredocs(p);
+	return c;
+}
+
+const char *parser_error(parser *p)
+{
+	return p->error[0] ? p->error : "syntax error";
+}

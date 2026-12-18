@@ -1,0 +1,62 @@
+#ifndef SH_COMMON_H
+#define SH_COMMON_H
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <math.h>
+#include <pwd.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define UNUSED __attribute__((unused))
+#define NORETURN __attribute__((noreturn))
+#define PRINTF_FMT(a, b) __attribute__((format(printf, a, b)))
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+/* nullability + misc attrs (clang syntax, empty elsewhere) */
+#if defined(__clang__)
+#define nonnull _Nonnull
+#define nullable _Nullable
+#else
+#define nonnull
+#define nullable
+#endif
+#define nodiscard [[nodiscard]]
+#if defined(_MSC_VER)
+#define always_inline __forceinline
+#elif defined(__GNUC__)
+#define always_inline inline __attribute__((always_inline))
+#else
+#define always_inline
+#endif
+
+void *xmalloc(size_t n);
+void *xcalloc(size_t n, size_t sz);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+char *xstrndup(const char *s, size_t n);
+void die(const char *fmt, ...) PRINTF_FMT(1, 2) NORETURN;
+void warnx_(const char *fmt, ...) PRINTF_FMT(1, 2);
+
+#endif

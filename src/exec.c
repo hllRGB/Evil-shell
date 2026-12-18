@@ -1,0 +1,2186 @@
+#include "exec.h"
+
+#include "arith.h"
+#include "builtins.h"
+#include "cond.h"
+#include "expand.h"
+#include "parser.h"
+#include "pattern.h"
+
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+
+static shell *g_sig_shell;
+static int g_save_n; /* active redirect-save depth (defined with the stack below) */
+
+/* ================= exceptions ================= */
+
+void sh_throw(shell *sh, int kind, int code, int count)
+{
+	sh->exn_kind = kind;
+	sh->exn_code = code;
+	sh->exn_count = count;
+	if (!sh->exn)
+		exit(kind == EXN_EXIT ? code : (code ? code : 1));
+	longjmp(sh->exn->jb, 1);
+}
+
+static void rethrow(shell *sh) NORETURN;
+static void rethrow(shell *sh)
+{
+	if (!sh->exn)
+		exit(sh->exn_kind == EXN_EXIT ? sh->exn_code : (sh->exn_code ? sh->exn_code : 1));
+	longjmp(sh->exn->jb, 1);
+}
+
+static int exn_status(shell *sh)
+{
+	switch (sh->exn_kind) {
+	case EXN_EXIT:
+	case EXN_ERREXIT:
+	case EXN_FATAL:
+	case EXN_RETURN:
+		return sh->exn_code;
+	default:
+		return sh->last_status;
+	}
+}
+
+void sh_error(shell *sh, int status, const char *fmt, ...)
+{
+	va_list ap;
+	fflush(stdout);
+	fputs("evsh: ", stderr);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+	sh_throw(sh, EXN_FATAL, status, 0);
+}
+
+void sh_cmd_error(shell *sh, int status, const char *fmt, ...)
+{
+	va_list ap;
+	fflush(stdout);
+	fputs("evsh: ", stderr);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+	sh_throw(sh, EXN_CMDERR, status, 0);
+}
+
+/* ================= helpers ================= */
+
+static int status_from_wait(int wstatus)
+{
+	if (WIFEXITED(wstatus))
+		return WEXITSTATUS(wstatus);
+	if (WIFSIGNALED(wstatus))
+		return 128 + WTERMSIG(wstatus);
+	return 1;
+}
+
+static int wait_for_pid(shell *sh, pid_t pid)
+{
+	int st = 0;
+	for (;;) {
+		pid_t r = waitpid(pid, &st, 0);
+		if (r == pid)
+			break;
+		if (r < 0 && errno == EINTR) {
+			sh_run_pending_traps(sh);
+			continue;
+		}
+		if (r < 0)
+			return 127;
+	}
+	return status_from_wait(st);
+}
+
+static void add_job(shell *sh, pid_t pid)
+{
+	job *j = xcalloc(1, sizeof(*j));
+	j->pid = pid;
+	j->next = sh->jobs;
+	sh->jobs = j;
+}
+
+static void reset_child_signals(shell *sh)
+{
+	(void)sh;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGQUIT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGCHLD, &sa, NULL);
+	sigaction(SIGPIPE, &sa, NULL);
+	sigaction(SIGTSTP, &sa, NULL);
+	sigaction(SIGTTIN, &sa, NULL);
+	sigaction(SIGTTOU, &sa, NULL);
+	sigset_t empty;
+	sigemptyset(&empty);
+	sigprocmask(SIG_SETMASK, &empty, NULL);
+}
+
+static void reset_subshell(shell *sh)
+{
+	/* traps are reset in subshells */
+	for (int i = 0; i < sh->ntrap_entries; i++) {
+		free(sh->traps[i].action);
+		sh->traps[i].action = NULL;
+	}
+	sh->ntrap_entries = 0;
+	sh->jobs = NULL;
+	sh->loop_depth = 0;
+}
+
+/* run a locally-set EXIT trap before leaving a child process */
+static void child_exit_trap(shell *sh, int st)
+{
+	const char *et = sh_get_trap(sh, TRAP_EXIT);
+	if (!et || !*et || et[0] == '-')
+		return;
+	sh->last_status = st;
+	exn_frame f2;
+	f2.prev = NULL;
+	f2.redir_depth = g_save_n;
+	sh->exn = &f2;
+	if (setjmp(f2.jb) == 0)
+		sh_run_exit_trap(sh);
+}
+
+static void child_run(shell *sh, command *c, int in_fd, int out_fd) NORETURN;
+static void child_run(shell *sh, command *c, int in_fd, int out_fd)
+{
+	if (in_fd >= 0) {
+		if (in_fd != 0) {
+			dup2(in_fd, 0);
+			close(in_fd);
+		}
+	}
+	if (out_fd >= 0) {
+		if (out_fd != 1) {
+			dup2(out_fd, 1);
+			close(out_fd);
+		}
+	}
+	sh->in_subshell++;
+	reset_subshell(sh);
+	reset_child_signals(sh);
+	exn_frame f;
+	f.prev = NULL;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_command(sh, c);
+	} else {
+		st = exn_status(sh);
+	}
+	child_exit_trap(sh, st);
+	fflush(NULL);
+	_exit(st & 0xff);
+}
+
+/* ================= environment ================= */
+
+static int strvec_contains(strvec *v, const char *s)
+{
+	for (size_t i = 0; i < v->len; i++)
+		if (!strcmp(v->v[i], s))
+			return 1;
+	return 0;
+}
+
+static char **build_env(shell *sh)
+{
+	strvec env, seen;
+	sv_init(&env);
+	sv_init(&seen);
+	for (var_scope *s = sh->scope; s; s = s->parent) {
+		for (size_t i = 0; i < s->nbuckets; i++) {
+			for (var *v = s->buckets[i]; v; v = v->next) {
+				if (!(v->attrs & V_EXPORT))
+					continue;
+				if (strvec_contains(&seen, v->name))
+					continue;
+				sv_push(&seen, xstrdup(v->name));
+				const char *val;
+				if (v->attrs & V_ARRAY)
+					val = (v->array_len && v->array[0]) ? v->array[0] : "";
+				else if (v->attrs & V_ASSOC) {
+					char *a = var_assoc_get(v, "0");
+					val = a ? a : "";
+				} else
+					val = v->value ? v->value : "";
+				strbuf b;
+				sb_init(&b);
+				sb_printf(&b, "%s=%s", v->name, val);
+				sv_push_owned(&env, sb_finish(&b));
+			}
+		}
+	}
+	sv_free(&seen);
+	sv_push(&env, NULL);
+	return env.v;
+}
+
+/* ================= external commands ================= */
+
+static void exec_command_vector(shell *sh, char **argv, char **envp) NORETURN;
+static void exec_command_vector(shell *sh, char **argv, char **envp)
+{
+	const char *cmd = argv[0];
+	int e = ENOENT;
+	if (!cmd || !*cmd) {
+		warnx_(": command not found");
+		_exit(127);
+	}
+	if (strchr(cmd, '/')) {
+		execve(cmd, argv, envp);
+		e = errno;
+	} else {
+		const char *path = var_get_str(sh->scope, "PATH");
+		if (!path)
+			path = "/usr/local/bin:/usr/bin:/bin";
+		char *pcopy = xstrdup(path);
+		char *save = NULL;
+		for (char *dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+			if (!*dir)
+				dir = ".";
+			strbuf b;
+			sb_init(&b);
+			sb_printf(&b, "%s/%s", dir, cmd);
+			execve(b.s, argv, envp);
+			int ee = errno;
+			sb_free(&b);
+			if (ee == ENOEXEC) {
+				e = ee;
+				break;
+			}
+			if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
+				e = ee;
+		}
+		free(pcopy);
+	}
+	warnx_("%s: %s", cmd, strerror(e));
+	_exit(e == ENOENT ? 127 : 126);
+}
+
+static int exec_external(shell *sh, char **argv)
+{
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0) {
+		warnx_("fork: %s", strerror(errno));
+		return 1;
+	}
+	if (pid == 0) {
+		reset_child_signals(sh);
+		char **envp = build_env(sh);
+		exec_command_vector(sh, argv, envp);
+	}
+	return wait_for_pid(sh, pid);
+}
+
+int sh_exec_replace(shell *sh, int argc, char **argv)
+{
+	if (argc == 0)
+		return 0;
+	char **envp = build_env(sh);
+	const char *cmd = argv[0];
+	int e = ENOENT;
+	if (strchr(cmd, '/')) {
+		execve(cmd, argv, envp);
+		e = errno;
+	} else {
+		const char *path = var_get_str(sh->scope, "PATH");
+		if (!path)
+			path = "/usr/local/bin:/usr/bin:/bin";
+		char *pcopy = xstrdup(path);
+		char *save = NULL;
+		for (char *dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+			if (!*dir)
+				dir = ".";
+			strbuf b;
+			sb_init(&b);
+			sb_printf(&b, "%s/%s", dir, cmd);
+			execve(b.s, argv, envp);
+			int ee = errno;
+			sb_free(&b);
+			if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
+				e = ee;
+		}
+		free(pcopy);
+	}
+	warnx_("%s: %s", cmd, strerror(e));
+	return e == ENOENT ? 127 : 126;
+}
+
+/* ================= redirections ================= */
+
+typedef struct saved_fd {
+	int fd;
+	int saved; /* -1: fd was closed */
+} saved_fd;
+
+typedef struct redir_save {
+	saved_fd *v;
+	size_t n;
+	size_t cap;
+} redir_save;
+
+static void save_fd(redir_save *sv, int fd)
+{
+	if (!sv)
+		return;
+	for (size_t i = 0; i < sv->n; i++)
+		if (sv->v[i].fd == fd)
+			return;
+	int saved = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+	if (sv->n == sv->cap) {
+		sv->cap = sv->cap ? sv->cap * 2 : 8;
+		sv->v = xrealloc(sv->v, sv->cap * sizeof(*sv->v));
+	}
+	sv->v[sv->n].fd = fd;
+	sv->v[sv->n].saved = saved;
+	sv->n++;
+}
+
+static void restore_fds(redir_save *sv)
+{
+	fflush(NULL);
+	for (size_t i = sv->n; i-- > 0;) {
+		if (sv->v[i].saved >= 0) {
+			dup2(sv->v[i].saved, sv->v[i].fd);
+			close(sv->v[i].saved);
+		} else {
+			close(sv->v[i].fd);
+		}
+	}
+	free(sv->v);
+	sv->v = NULL;
+	sv->n = sv->cap = 0;
+}
+
+/* stack of active redirect saves, so exception unwinding can restore them */
+static redir_save **g_save_stack;
+static int g_save_cap;
+
+static void save_stack_push(redir_save *sv)
+{
+	if (g_save_n == g_save_cap) {
+		g_save_cap = g_save_cap ? g_save_cap * 2 : 16;
+		g_save_stack = xrealloc(g_save_stack, (size_t)g_save_cap * sizeof(*g_save_stack));
+	}
+	g_save_stack[g_save_n++] = sv;
+}
+
+static void save_stack_restore(redir_save *sv)
+{
+	if (g_save_n > 0 && g_save_stack[g_save_n - 1] == sv) {
+		g_save_n--;
+	} else {
+		for (int i = g_save_n - 1; i >= 0; i--) {
+			if (g_save_stack[i] == sv) {
+				memmove(&g_save_stack[i], &g_save_stack[i + 1],
+					(size_t)(g_save_n - i - 1) * sizeof(*g_save_stack));
+				g_save_n--;
+				break;
+			}
+		}
+	}
+	restore_fds(sv);
+}
+
+static void unwind_redirects(int depth)
+{
+	while (g_save_n > depth)
+		restore_fds(g_save_stack[--g_save_n]);
+}
+
+static int redirect_to(redir_save *sv, int from, int to)
+{
+	save_fd(sv, to);
+	if (from == to)
+		return 0;
+	if (dup2(from, to) < 0)
+		return -1;
+	return 0;
+}
+
+static char *expand_redirect_target(shell *sh, word *w, int split)
+{
+	strvec v;
+	sv_init(&v);
+	int flags = XF_TILDE;
+	if (split)
+		flags |= XF_SPLIT | XF_GLOB;
+	expand_word(sh, w->text, flags, &v);
+	if (v.len > 1) {
+		sv_free(&v);
+		warnx_("%s: ambiguous redirect", w->text);
+		return NULL;
+	}
+	char *r = xstrdup(v.len ? v.v[0] : "");
+	sv_free(&v);
+	return r;
+}
+
+static int memfd_content(const char *content)
+{
+	int fd = memfd_create("evsh-hd", MFD_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	size_t len = strlen(content);
+	size_t off = 0;
+	while (off < len) {
+		ssize_t n = write(fd, content + off, len - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return -1;
+		}
+		off += (size_t)n;
+	}
+	lseek(fd, 0, SEEK_SET);
+	return fd;
+}
+
+static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
+{
+	fflush(NULL);
+	for (; r; r = r->next) {
+		int target = r->fd;
+		int fd = -1;
+		switch (r->type) {
+		case REDIR_IN:
+		case REDIR_OUT:
+		case REDIR_APPEND:
+		case REDIR_RDWR:
+		case REDIR_CLOBBER: {
+			char *name = expand_redirect_target(sh, r->target, 1);
+			if (!name)
+				return -1;
+			int flags;
+			if (r->type == REDIR_IN) {
+				flags = O_RDONLY;
+				target = target < 0 ? 0 : target;
+			} else if (r->type == REDIR_OUT) {
+				flags = O_WRONLY | O_CREAT | O_TRUNC;
+				if (sh->opt_noclobber) {
+					struct stat st;
+					if (stat(name, &st) == 0 && S_ISREG(st.st_mode)) {
+						warnx_("%s: cannot overwrite existing file", name);
+						free(name);
+						return -1;
+					}
+				}
+				target = target < 0 ? 1 : target;
+			} else if (r->type == REDIR_APPEND) {
+				flags = O_WRONLY | O_CREAT | O_APPEND;
+				target = target < 0 ? 1 : target;
+			} else if (r->type == REDIR_RDWR) {
+				flags = O_RDWR | O_CREAT;
+				target = target < 0 ? 0 : target;
+			} else {
+				flags = O_WRONLY | O_CREAT | O_TRUNC;
+				target = target < 0 ? 1 : target;
+			}
+			fd = open(name, flags | O_CLOEXEC, 0666);
+			if (fd < 0) {
+				warnx_("%s: %s", name, strerror(errno));
+				free(name);
+				return -1;
+			}
+			free(name);
+			if (redirect_to(sv, fd, target) < 0) {
+				close(fd);
+				return -1;
+			}
+			if (fd != target)
+				close(fd);
+			break;
+		}
+		case REDIR_OUT_ERR:
+		case REDIR_APPEND_ERR: {
+			char *name = expand_redirect_target(sh, r->target, 1);
+			if (!name)
+				return -1;
+			int flags = O_WRONLY | O_CREAT | (r->type == REDIR_APPEND_ERR ? O_APPEND : O_TRUNC);
+			int ofd = open(name, flags | O_CLOEXEC, 0666);
+			if (ofd < 0) {
+				warnx_("%s: %s", name, strerror(errno));
+				free(name);
+				return -1;
+			}
+			free(name);
+			if (redirect_to(sv, ofd, 1) < 0 || redirect_to(sv, ofd == 1 ? 1 : ofd, 2) < 0) {
+				close(ofd);
+				return -1;
+			}
+			if (ofd > 2)
+				close(ofd);
+			break;
+		}
+		case REDIR_DUP_OUT:
+		case REDIR_DUP_IN: {
+			char *name = expand_redirect_target(sh, r->target, 0);
+			if (!name)
+				return -1;
+			target = target < 0 ? (r->type == REDIR_DUP_IN ? 0 : 1) : target;
+			if (!strcmp(name, "-")) {
+				save_fd(sv, target);
+				close(target);
+			} else if (name[0] && strspn(name, "0123456789") == strlen(name)) {
+				int from = atoi(name);
+				if (redirect_to(sv, from, target) < 0) {
+					warnx_("%d: bad file descriptor", from);
+					free(name);
+					return -1;
+				}
+			} else if (r->type == REDIR_DUP_OUT) {
+				/* bash: >&file == >file 2>&1 */
+				int ofd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+				if (ofd < 0) {
+					warnx_("%s: %s", name, strerror(errno));
+					free(name);
+					return -1;
+				}
+				if (redirect_to(sv, ofd, 1) < 0 || redirect_to(sv, ofd == 1 ? 1 : ofd, 2) < 0) {
+					close(ofd);
+					free(name);
+					return -1;
+				}
+				if (ofd > 2)
+					close(ofd);
+			} else {
+				warnx_("%s: ambiguous redirect", name);
+				free(name);
+				return -1;
+			}
+			free(name);
+			break;
+		}
+		case REDIR_HEREDOC: {
+			char *body = r->hdoc_expand ? expand_heredoc(sh, r->hdoc_body ? r->hdoc_body : "")
+						    : xstrdup(r->hdoc_body ? r->hdoc_body : "");
+			target = target < 0 ? 0 : target;
+			fd = memfd_content(body);
+			free(body);
+			if (fd < 0)
+				return -1;
+			if (redirect_to(sv, fd, target) < 0) {
+				close(fd);
+				return -1;
+			}
+			if (fd != target)
+				close(fd);
+			break;
+		}
+		case REDIR_HERESTR: {
+			strvec v;
+			sv_init(&v);
+			expand_word(sh, r->target->text, XF_TILDE, &v);
+			strbuf b;
+			sb_init(&b);
+			for (size_t i = 0; i < v.len; i++) {
+				if (i)
+					sb_putc(&b, ' ');
+				sb_puts(&b, v.v[i]);
+			}
+			sb_putc(&b, '\n');
+			sv_free(&v);
+			char *content = sb_finish(&b);
+			target = target < 0 ? 0 : target;
+			fd = memfd_content(content);
+			free(content);
+			if (fd < 0)
+				return -1;
+			if (redirect_to(sv, fd, target) < 0) {
+				close(fd);
+				return -1;
+			}
+			if (fd != target)
+				close(fd);
+			break;
+		}
+		}
+	}
+	return 0;
+}
+
+/* ================= assignments ================= */
+
+typedef struct assign_item {
+	char *name;
+	char *sub;
+	int append;
+	char *value;
+	struct assign_item *next;
+} assign_item;
+
+typedef struct array_item {
+	char *name;
+	int append;
+	word_list *values;
+	int after_command;
+	struct array_item *next;
+} array_item;
+
+static const char *assignment_eq(const char *s)
+{
+	if (!(isalpha((unsigned char)*s) || *s == '_'))
+		return NULL;
+	while (isalnum((unsigned char)*s) || *s == '_')
+		s++;
+	if (*s == '[') {
+		int depth = 0;
+		while (*s) {
+			if (*s == '[')
+				depth++;
+			else if (*s == ']') {
+				depth--;
+				if (depth == 0) {
+					s++;
+					break;
+				}
+			}
+			s++;
+		}
+	}
+	if (*s == '+')
+		s++;
+	if (*s == '=')
+		return s;
+	return NULL;
+}
+
+static assign_item *make_assign_item(shell *sh, const char *text)
+{
+	assign_item *ai = xcalloc(1, sizeof(*ai));
+	const char *eq = assignment_eq(text);
+	if (!eq) {
+		free(ai);
+		return NULL;
+	}
+	char *lhs = xstrndup(text, (size_t)(eq - text));
+	size_t llen = strlen(lhs);
+	if (llen && lhs[llen - 1] == '+') {
+		ai->append = 1;
+		lhs[llen - 1] = 0;
+	}
+	char *lb = strchr(lhs, '[');
+	if (lb) {
+		*lb = 0;
+		char *rb = strrchr(lb + 1, ']');
+		if (rb) {
+			*rb = 0;
+			ai->sub = xstrdup(lb + 1);
+		}
+	}
+	ai->name = lhs;
+	ai->value = expand_assignment_value(sh, eq + 1);
+	return ai;
+}
+
+static void free_assigns(assign_item *a)
+{
+	while (a) {
+		assign_item *n = a->next;
+		free(a->name);
+		free(a->sub);
+		free(a->value);
+		free(a);
+		a = n;
+	}
+}
+
+static char *str_concat(const char *a, const char *b)
+{
+	strbuf s;
+	sb_init(&s);
+	sb_puts(&s, a ? a : "");
+	sb_puts(&s, b ? b : "");
+	return sb_finish(&s);
+}
+
+static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
+{
+	char *rsub = NULL;
+	const char *eff_sub = ai->sub;
+	var *v = NULL;
+	int via_ref = 0;
+	var *raw = var_find_raw(sh->scope, ai->name);
+	if (raw && (raw->attrs & V_NAMEREF)) {
+		via_ref = 1;
+		v = var_resolve(sh->scope, ai->name, ai->sub, &rsub);
+		if (rsub)
+			eff_sub = rsub;
+	} else {
+		v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
+	}
+	if (v && (v->attrs & V_READONLY)) {
+		warnx_("%s: readonly variable", ai->name);
+		free(rsub);
+		sh_throw(sh, EXN_FATAL, 1, 0);
+		return;
+	}
+	if (via_ref) {
+		if (!v)
+			v = var_set(sh->scope, ai->name);
+		if (scope)
+			v->attrs |= V_EXPORT;
+	} else if (scope) {
+		if (!v)
+			v = var_create(scope, ai->name);
+		v->attrs |= V_EXPORT;
+	} else {
+		v = var_set(sh->scope, ai->name);
+	}
+
+	char *val = ai->value;
+	char *tmp = NULL;
+	if (v->attrs & V_INTEGER) {
+		int err = 0;
+		intmax_t iv = arith_eval(sh, val, &err);
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%jd", iv);
+		tmp = xstrdup(buf);
+		val = tmp;
+	}
+	if (v->attrs & V_UPPER) {
+		char *u = xstrdup(val);
+		for (char *p = u; *p; p++)
+			*p = (char)toupper((unsigned char)*p);
+		free(tmp);
+		tmp = u;
+		val = tmp;
+	} else if (v->attrs & V_LOWER) {
+		char *u = xstrdup(val);
+		for (char *p = u; *p; p++)
+			*p = (char)tolower((unsigned char)*p);
+		free(tmp);
+		tmp = u;
+		val = tmp;
+	}
+
+	if (eff_sub) {
+		char *sub = (char *)eff_sub;
+		if (v->attrs & V_ASSOC) {
+			char *key = expand_to_string(sh, sub);
+			if (ai->append) {
+				char *old = var_assoc_get(v, key);
+				char *nv = str_concat(old, val);
+				var_assoc_set(v, key, nv);
+				free(nv);
+			} else {
+				var_assoc_set(v, key, val);
+			}
+			free(key);
+		} else {
+			int err = 0;
+			intmax_t idx = arith_eval(sh, sub, &err);
+			if (idx < 0)
+				idx += (intmax_t)v->array_len;
+			if (idx < 0)
+				idx = 0;
+			if (ai->append) {
+				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
+				char *nv = str_concat(old, val);
+				var_array_set(v, (size_t)idx, nv);
+				free(nv);
+			} else {
+				var_array_set(v, (size_t)idx, val);
+			}
+		}
+	} else if (ai->append) {
+		if (v->attrs & V_ARRAY) {
+			var_array_set(v, v->array_len, val);
+		} else if (v->attrs & V_ASSOC) {
+			char *old = var_assoc_get(v, "0");
+			char *nv = str_concat(old, val);
+			var_assoc_set(v, "0", nv);
+			free(nv);
+		} else {
+			char *nv = str_concat(v->value, val);
+			free(v->value);
+			v->value = nv;
+		}
+	} else if (v->attrs & V_ARRAY) {
+		var_array_set(v, 0, val);
+	} else if (v->attrs & V_ASSOC) {
+		var_assoc_set(v, "0", val);
+	} else {
+		free(v->value);
+		v->value = xstrdup(val);
+	}
+	if (!strcmp(ai->name, "RANDOM"))
+		sh->rand_state = (unsigned)strtoul(val, NULL, 10) * 2654435761u + 1;
+	free(tmp);
+	free(rsub);
+}
+
+static void apply_array_item(shell *sh, array_item *ai, var_scope *scope)
+{
+	var *v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
+	if (v && (v->attrs & V_READONLY)) {
+		warnx_("%s: readonly variable", ai->name);
+		return;
+	}
+	if (scope) {
+		if (!v)
+			v = var_create(scope, ai->name);
+		v->attrs |= V_EXPORT;
+	} else if (!v) {
+		v = var_set(sh->scope, ai->name);
+	}
+
+	strvec vals;
+	sv_init(&vals);
+	for (word_list *w = ai->values; w; w = w->next)
+		expand_word(sh, w->w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
+
+	if (!ai->append) {
+		/* compound assignment replaces the whole value */
+		if (v->attrs & V_ASSOC) {
+			for (size_t i = 0; i < v->assoc_len; i++) {
+				free(v->assoc[i].key);
+				free(v->assoc[i].val);
+			}
+			v->assoc_len = 0;
+		} else if (v->attrs & V_ARRAY) {
+			for (size_t i = 0; i < v->array_len; i++) {
+				free(v->array[i]);
+				v->array[i] = NULL;
+			}
+			v->array_len = 0;
+		} else if (v->value) {
+			free(v->value);
+			v->value = NULL;
+			v->attrs |= V_ARRAY;
+		}
+	}
+
+	size_t base = 0;
+	if (ai->append) {
+		if (v->attrs & V_ASSOC)
+			base = v->assoc_len;
+		else if (v->attrs & V_ARRAY)
+			base = v->array_len;
+	}
+	for (size_t i = 0; i < vals.len; i++) {
+		if (v->attrs & V_ASSOC) {
+			const char *s = vals.v[i];
+			if (s[0] == '[') {
+				const char *rb = strstr(s, "]=");
+				if (rb) {
+					char *key = xstrndup(s + 1, (size_t)(rb - s - 1));
+					var_assoc_set(v, key, rb + 2);
+					free(key);
+					continue;
+				}
+			}
+			char keybuf[32];
+			snprintf(keybuf, sizeof(keybuf), "%zu", base + i);
+			var_assoc_set(v, keybuf, s);
+		} else {
+			var_array_set(v, base + i, vals.v[i]);
+		}
+	}
+	sv_free(&vals);
+}
+
+static void free_array_items(array_item *a)
+{
+	while (a) {
+		array_item *n = a->next;
+		free(a->name);
+		free(a);
+		a = n;
+	}
+}
+
+/* ================= functions ================= */
+
+func_entry *sh_find_function(shell *sh, const char *name)
+{
+	for (func_entry *f = sh->functions; f; f = f->next)
+		if (!strcmp(f->name, name))
+			return f;
+	return NULL;
+}
+
+void sh_unset_function(shell *sh, const char *name)
+{
+	func_entry **pp = &sh->functions;
+	while (*pp) {
+		if (!strcmp((*pp)->name, name)) {
+			func_entry *d = *pp;
+			*pp = d->next;
+			free(d->name);
+			free(d);
+			return;
+		}
+		pp = &(*pp)->next;
+	}
+}
+
+static func_entry *define_function(shell *sh, const char *name, command *body, redirect *redirs)
+{
+	func_entry *f = sh_find_function(sh, name);
+	if (!f) {
+		f = xcalloc(1, sizeof(*f));
+		f->name = xstrdup(name);
+		f->next = sh->functions;
+		sh->functions = f;
+	}
+	f->body = body;
+	f->redirs = redirs;
+	sh->arena_keep = 1;
+	return f;
+}
+
+static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
+{
+	char **save_argv = sh->argv;
+	int save_argc = sh->argc;
+	var_scope *save_scope = sh->scope;
+	var_scope *save_fscope = sh->function_scope;
+	int save_loop = sh->loop_depth;
+	const char *save_fn = sh->funcname;
+
+	var_scope *fnscope = scope_new(sh->scope);
+	sh->argv = argc > 1 ? &argv[1] : NULL;
+	sh->argc = argc - 1;
+	sh->scope = fnscope;
+	sh->function_scope = fnscope;
+	sh->func_depth++;
+	sh->loop_depth = 0;
+	sh->funcname = fn->name;
+
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_command(sh, fn->body);
+	} else {
+		unwind_redirects(f.redir_depth);
+		if (sh->exn_kind == EXN_RETURN) {
+			st = sh->exn_code;
+		} else {
+			sh->exn = f.prev;
+			sh->loop_depth = save_loop;
+			sh->funcname = save_fn;
+			sh->func_depth--;
+			sh->scope = save_scope;
+			sh->function_scope = save_fscope;
+			sh->argv = save_argv;
+			sh->argc = save_argc;
+			scope_free(fnscope);
+			rethrow(sh);
+		}
+	}
+	sh->exn = f.prev;
+
+	const char *rt = sh_get_trap(sh, TRAP_RETURN);
+	if (rt && *rt && *rt != '-')
+		sh_exec_text(sh, rt);
+
+	sh->loop_depth = save_loop;
+	sh->funcname = save_fn;
+	sh->func_depth--;
+	sh->scope = save_scope;
+	sh->function_scope = save_fscope;
+	sh->argv = save_argv;
+	sh->argc = save_argc;
+	scope_free(fnscope);
+	return st;
+}
+
+/* ================= traps ================= */
+
+static void install_signal_trap(shell *sh, int sig, const char *action);
+
+void sh_set_trap(shell *sh, int sig, const char *action)
+{
+	int i;
+	for (i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].sig == sig)
+			break;
+	if (i == sh->ntrap_entries) {
+		if (!action)
+			return;
+		sh->traps[i].sig = sig;
+		sh->traps[i].action = NULL;
+		sh->ntrap_entries++;
+	}
+	free(sh->traps[i].action);
+	sh->traps[i].action = action ? xstrdup(action) : NULL;
+	if (sig > 0)
+		install_signal_trap(sh, sig, action);
+}
+
+const char *sh_get_trap(shell *sh, int sig)
+{
+	for (int i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].sig == sig)
+			return sh->traps[i].action;
+	return NULL;
+}
+
+static void trap_handler(int sig)
+{
+	if (g_sig_shell && sig >= 0 && sig < SH_MAX_SIG)
+		g_sig_shell->signal_pending[sig] = 1;
+}
+
+static void install_signal_trap(shell *sh, int sig, const char *action)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	if (!action || !*action) {
+		sa.sa_handler = SIG_IGN;
+	} else if (action[0] == '-') {
+		sa.sa_handler = SIG_DFL;
+	} else {
+		sa.sa_handler = trap_handler;
+		sa.sa_flags = SA_RESTART;
+	}
+	sigemptyset(&sa.sa_mask);
+	sigaction(sig, &sa, NULL);
+}
+
+void sh_run_pending_traps(shell *sh)
+{
+	for (int sig = 1; sig < SH_MAX_SIG; sig++) {
+		if (!sh->signal_pending[sig])
+			continue;
+		sh->signal_pending[sig] = 0;
+		const char *action = sh_get_trap(sh, sig);
+		if (!action || !*action || action[0] == '-')
+			continue;
+		int save_ignore = sh->errexit_ignore;
+		sh->errexit_ignore++;
+		sh_exec_text(sh, action);
+		sh->errexit_ignore = save_ignore;
+	}
+}
+
+void sh_run_exit_trap(shell *sh)
+{
+	const char *action = sh_get_trap(sh, TRAP_EXIT);
+	if (!action || !*action || action[0] == '-')
+		return;
+	char *copy = xstrdup(action);
+	sh_set_trap(sh, TRAP_EXIT, NULL);
+	sh_exec_text(sh, copy);
+	free(copy);
+}
+
+static void run_err_trap(shell *sh)
+{
+	if (sh->func_depth > 0 && !sh->opt_errtrace)
+		return;
+	const char *action = sh_get_trap(sh, TRAP_ERR);
+	if (!action || !*action || action[0] == '-')
+		return;
+	int save = sh->last_status;
+	int save_ignore = sh->errexit_ignore;
+	sh->errexit_ignore++;
+	sh_exec_text(sh, action);
+	sh->errexit_ignore = save_ignore;
+	sh->last_status = save;
+}
+
+/* ================= dispatch ================= */
+
+static int run_command_argv(shell *sh, int argc, char **argv, int bypass_functions)
+{
+	if (argc == 0)
+		return 0;
+	const builtin *bi = find_builtin(argv[0]);
+	if (bi && bi->special)
+		return bi->fn(sh, argc, argv);
+	if (!bypass_functions) {
+		func_entry *fn = sh_find_function(sh, argv[0]);
+		if (fn)
+			return exec_function_call(sh, fn, argc, argv);
+	}
+	if (bi)
+		return bi->fn(sh, argc, argv);
+	return exec_external(sh, argv);
+}
+
+int sh_run_argv(shell *sh, int argc, char **argv, int bypass_functions)
+{
+	return run_command_argv(sh, argc, argv, bypass_functions);
+}
+
+int sh_run_builtin_argv(shell *sh, int argc, char **argv)
+{
+	if (argc == 0)
+		return 0;
+	const builtin *bi = find_builtin(argv[0]);
+	if (!bi) {
+		warnx_("%s: not a shell builtin", argv[0]);
+		return 1;
+	}
+	return bi->fn(sh, argc, argv);
+}
+
+static int is_decl_builtin(const char *name)
+{
+	return !strcmp(name, "declare") || !strcmp(name, "typeset") ||
+	       !strcmp(name, "local") || !strcmp(name, "export") ||
+	       !strcmp(name, "readonly");
+}
+
+static int exec_simple(shell *sh, command *c);
+
+static int exec_argv_redirected(shell *sh, int argc, char **argv, redirect *redirs)
+{
+	int is_exec = argc > 0 && !strcmp(argv[0], "exec");
+	redir_save sv = { 0 };
+	int saved = 0;
+	if (apply_redirects(sh, redirs, is_exec ? NULL : &sv) < 0) {
+		if (!is_exec)
+			restore_fds(&sv);
+		return 1;
+	}
+	if (!is_exec && redirs) {
+		save_stack_push(&sv);
+		saved = 1;
+	}
+	int st = run_command_argv(sh, argc, argv, 0);
+	if (saved)
+		save_stack_restore(&sv);
+	return st;
+}
+
+static int exec_async(shell *sh, command *c)
+{
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0) {
+		warnx_("fork: %s", strerror(errno));
+		return 1;
+	}
+	if (pid == 0)
+		child_run(sh, c, -1, -1);
+	add_job(sh, pid);
+	sh->last_bg_pid = pid;
+	return 0;
+}
+
+/* ================= pipelines ================= */
+
+static int exec_pipeline(shell *sh, command *c)
+{
+	int n = c->u.pipeline.n;
+	int negate = c->u.pipeline.negate;
+	if (n == 1) {
+		int st;
+		if (negate) {
+			sh->errexit_ignore++;
+			st = exec_command(sh, c->u.pipeline.cmds[0]);
+			sh->errexit_ignore--;
+		} else {
+			st = exec_command(sh, c->u.pipeline.cmds[0]);
+		}
+		return negate ? !st : st;
+	}
+	pid_t *pids = xmalloc((size_t)n * sizeof(pid_t));
+	int prev_read = -1;
+	for (int i = 0; i < n; i++) {
+		int fds[2] = { -1, -1 };
+		if (i < n - 1 && pipe(fds) < 0) {
+			warnx_("pipe: %s", strerror(errno));
+			free(pids);
+			return 1;
+		}
+		fflush(NULL);
+		pid_t pid = fork();
+		if (pid < 0) {
+			warnx_("fork: %s", strerror(errno));
+			free(pids);
+			return 1;
+		}
+		if (pid == 0) {
+			if (prev_read >= 0) {
+				dup2(prev_read, 0);
+				close(prev_read);
+			}
+			if (i < n - 1) {
+				dup2(fds[1], 1);
+				close(fds[1]);
+				close(fds[0]);
+				if (c->u.pipeline.pipe_amp[i])
+					dup2(1, 2);
+			}
+			child_run(sh, c->u.pipeline.cmds[i], -1, -1);
+		}
+		pids[i] = pid;
+		if (prev_read >= 0)
+			close(prev_read);
+		if (i < n - 1) {
+			close(fds[1]);
+			prev_read = fds[0];
+		}
+	}
+	int st = 0;
+	int last = 0;
+	for (int i = 0; i < n; i++) {
+		int s = wait_for_pid(sh, pids[i]);
+		if (i == n - 1)
+			last = s;
+		if (sh->pipefail && s != 0)
+			st = s;
+	}
+	if (!sh->pipefail)
+		st = last;
+	free(pids);
+	if (negate)
+		st = !st;
+	return st;
+}
+
+/* ================= compound commands ================= */
+
+static int exec_if(shell *sh, command *c)
+{
+	int st;
+	sh->errexit_ignore++;
+	st = exec_command(sh, c->u.if_cmd.cond);
+	sh->errexit_ignore--;
+	if (st == 0)
+		return exec_command(sh, c->u.if_cmd.then_part);
+	if (c->u.if_cmd.else_part)
+		return exec_command(sh, c->u.if_cmd.else_part);
+	return 0;
+}
+
+/* run a loop body, catching break/continue; returns 1 if the loop should break */
+static int run_loop_body(shell *sh, command *body, int *st)
+{
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int brk = 0;
+	if (setjmp(f.jb) == 0) {
+		*st = exec_command(sh, body);
+	} else {
+		unwind_redirects(f.redir_depth);
+		if (sh->exn_kind == EXN_BREAK) {
+			if (--sh->exn_count > 0) {
+				sh->exn = f.prev;
+				rethrow(sh);
+			}
+			brk = 1;
+		} else if (sh->exn_kind == EXN_CONTINUE) {
+			if (--sh->exn_count > 0) {
+				sh->exn = f.prev;
+				rethrow(sh);
+			}
+		} else {
+			sh->exn = f.prev;
+			rethrow(sh);
+		}
+	}
+	sh->exn = f.prev;
+	return brk;
+}
+
+static int exec_loop(shell *sh, command *c, int until)
+{
+	int st = 0;
+	for (;;) {
+		int cs;
+		sh->errexit_ignore++;
+		cs = exec_command(sh, c->u.loop.cond);
+		sh->errexit_ignore--;
+		if (until ? (cs == 0) : (cs != 0))
+			break;
+		if (!c->u.loop.body)
+			continue;
+		if (run_loop_body(sh, c->u.loop.body, &st))
+			break;
+	}
+	return st;
+}
+
+static int exec_for(shell *sh, command *c)
+{
+	int st = 0;
+	if (c->u.for_cmd.arith) {
+		int err = 0;
+		/* the arithmetic header is expanded like any arithmetic text */
+		char *tmp;
+		if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init) {
+			tmp = expand_to_string(sh, c->u.for_cmd.arith_init);
+			arith_eval(sh, tmp, &err);
+			free(tmp);
+		}
+		for (;;) {
+			if (c->u.for_cmd.arith_cond && *c->u.for_cmd.arith_cond) {
+				int err2 = 0;
+				tmp = expand_to_string(sh, c->u.for_cmd.arith_cond);
+				intmax_t cv = arith_eval(sh, tmp, &err2);
+				free(tmp);
+				if (!cv)
+					break;
+			}
+			if (c->u.for_cmd.body) {
+				if (run_loop_body(sh, c->u.for_cmd.body, &st))
+					break;
+			}
+			if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
+				tmp = expand_to_string(sh, c->u.for_cmd.arith_step);
+				arith_eval(sh, tmp, &err);
+				free(tmp);
+			}
+		}
+		return st;
+	}
+
+	strvec words;
+	sv_init(&words);
+	if (c->u.for_cmd.has_in) {
+		for (word_list *w = c->u.for_cmd.words; w; w = w->next)
+			expand_word(sh, w->w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
+	} else {
+		for (int i = 0; i < sh->argc; i++)
+			sv_push(&words, xstrdup(sh->argv[i]));
+	}
+	var *lv = var_set(sh->scope, c->u.for_cmd.var);
+	for (size_t i = 0; i < words.len; i++) {
+		free(lv->value);
+		lv->value = xstrdup(words.v[i]);
+		if (c->type == CMD_SELECT) {
+			/* minimal: treat as for loop */
+		}
+		if (!c->u.for_cmd.body)
+			continue;
+		if (run_loop_body(sh, c->u.for_cmd.body, &st))
+			break;
+	}
+	sv_free(&words);
+	return st;
+}
+
+static int exec_case(shell *sh, command *c)
+{
+	strvec wv;
+	sv_init(&wv);
+	expand_word(sh, c->u.case_cmd.word->text, XF_TILDE, &wv);
+	const char *subject = wv.len ? wv.v[0] : "";
+	int st = 0;
+	int executing = 0;
+	for (case_clause *cl = c->u.case_cmd.clauses; cl; cl = cl->next) {
+		int matched = executing;
+		if (!matched) {
+			for (word_list *pw = cl->patterns; pw; pw = pw->next) {
+				unsigned char *q = NULL;
+				char *pat = expand_pattern(sh, pw->w->text, &q);
+				int m = sh->shopt_extglob ? sh_match_extglob(pat, q, subject)
+							 : sh_match(pat, q, subject);
+				free(pat);
+				free(q);
+				if (m) {
+					matched = 1;
+					break;
+				}
+			}
+		}
+		if (!matched)
+			continue;
+		if (cl->body)
+			st = exec_command(sh, cl->body);
+		if (cl->term == 0) {
+			break;
+		} else if (cl->term == 1) {
+			executing = 1; /* ;& fall through */
+		} else {
+			executing = 0; /* ;;& test next patterns */
+		}
+	}
+	sv_free(&wv);
+	return st;
+}
+
+static int exec_compound(shell *sh, command *c)
+{
+	redir_save sv = { 0 };
+	int saved = 0;
+	if (c->redirs) {
+		if (apply_redirects(sh, c->redirs, &sv) < 0) {
+			restore_fds(&sv);
+			return 1;
+		}
+		save_stack_push(&sv);
+		saved = 1;
+	}
+	int st;
+	switch (c->type) {
+	case CMD_IF:
+		st = exec_if(sh, c);
+		break;
+	case CMD_WHILE:
+		st = exec_loop(sh, c, 0);
+		break;
+	case CMD_UNTIL:
+		st = exec_loop(sh, c, 1);
+		break;
+	case CMD_FOR:
+	case CMD_SELECT:
+		st = exec_for(sh, c);
+		break;
+	case CMD_CASE:
+		st = exec_case(sh, c);
+		break;
+	default:
+		st = 0;
+		break;
+	}
+	if (saved)
+		save_stack_restore(&sv);
+	return st;
+}
+
+/* ================= coproc ================= */
+
+static int exec_coproc(shell *sh, command *c)
+{
+	int to_child[2] = { -1, -1 };
+	int from_child[2] = { -1, -1 };
+	if (pipe(to_child) < 0 || pipe(from_child) < 0) {
+		warnx_("coproc: pipe: %s", strerror(errno));
+		if (to_child[0] >= 0) {
+			close(to_child[0]);
+			close(to_child[1]);
+		}
+		return 1;
+	}
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid < 0) {
+		warnx_("coproc: fork: %s", strerror(errno));
+		close(to_child[0]);
+		close(to_child[1]);
+		close(from_child[0]);
+		close(from_child[1]);
+		return 1;
+	}
+	if (pid == 0) {
+		close(to_child[1]);
+		close(from_child[0]);
+		dup2(to_child[0], 0);
+		dup2(from_child[1], 1);
+		close(to_child[0]);
+		close(from_child[1]);
+		child_run(sh, c->u.coproc.body, -1, -1);
+	}
+	close(to_child[0]);
+	close(from_child[1]);
+	int wfd = fcntl(to_child[1], F_DUPFD, 10);
+	int rfd = fcntl(from_child[0], F_DUPFD, 10);
+	close(to_child[1]);
+	close(from_child[0]);
+	if (wfd < 0 || rfd < 0) {
+		warnx_("coproc: dup: %s", strerror(errno));
+		return 1;
+	}
+	var *v = var_find(sh->scope, c->u.coproc.name);
+	if (!v)
+		v = var_create(sh->globals, c->u.coproc.name);
+	var_clear(v);
+	v->attrs |= V_ARRAY;
+	v->attrs &= ~V_ASSOC;
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", rfd);
+	var_array_set(v, 0, buf);
+	snprintf(buf, sizeof(buf), "%d", wfd);
+	var_array_set(v, 1, buf);
+
+	char pname[512];
+	snprintf(pname, sizeof(pname), "%s_PID", c->u.coproc.name);
+	var *pv = var_set(sh->scope, pname);
+	free(pv->value);
+	pv->value = xmalloc(32);
+	snprintf(pv->value, 32, "%d", (int)pid);
+
+	add_job(sh, pid);
+	sh->last_bg_pid = pid;
+	return 0;
+}
+
+/* ================= time ================= */
+
+static void timeval_add(struct timeval *a, const struct timeval *b)
+{
+	a->tv_sec += b->tv_sec;
+	a->tv_usec += b->tv_usec;
+	if (a->tv_usec >= 1000000) {
+		a->tv_sec++;
+		a->tv_usec -= 1000000;
+	}
+}
+
+static void timeval_sub(struct timeval *a, const struct timeval *b)
+{
+	a->tv_sec -= b->tv_sec;
+	a->tv_usec -= b->tv_usec;
+	if (a->tv_usec < 0) {
+		a->tv_sec--;
+		a->tv_usec += 1000000;
+	}
+}
+
+static double tv_seconds(const struct timeval *tv)
+{
+	return (double)tv->tv_sec + (double)tv->tv_usec / 1e6;
+}
+
+static void get_shell_times(struct timeval *user, struct timeval *sys)
+{
+	struct rusage ru;
+	memset(user, 0, sizeof(*user));
+	memset(sys, 0, sizeof(*sys));
+	if (getrusage(RUSAGE_SELF, &ru) == 0) {
+		*user = ru.ru_utime;
+		*sys = ru.ru_stime;
+	}
+	if (getrusage(RUSAGE_CHILDREN, &ru) == 0) {
+		timeval_add(user, &ru.ru_utime);
+		timeval_add(sys, &ru.ru_stime);
+	}
+}
+
+static void print_times(int posix, const struct timeval *real, const struct timeval *user,
+			const struct timeval *sys)
+{
+	if (posix) {
+		fprintf(stderr, "real %.2f\nuser %.2f\nsys %.2f\n", tv_seconds(real),
+			tv_seconds(user), tv_seconds(sys));
+		return;
+	}
+	fprintf(stderr, "\nreal\t%ldm%.3fs\nuser\t%ldm%.3fs\nsys\t%ldm%.3fs\n",
+		(long)real->tv_sec / 60, (double)(real->tv_sec % 60) + (double)real->tv_usec / 1e6,
+		(long)user->tv_sec / 60, (double)(user->tv_sec % 60) + (double)user->tv_usec / 1e6,
+		(long)sys->tv_sec / 60, (double)(sys->tv_sec % 60) + (double)sys->tv_usec / 1e6);
+}
+
+static int exec_time(shell *sh, command *c)
+{
+	struct timeval t0, t1, u0, s0, u1, s1;
+	gettimeofday(&t0, NULL);
+	get_shell_times(&u0, &s0);
+	int st = c->u.time_cmd.cmd ? exec_command(sh, c->u.time_cmd.cmd) : 0;
+	gettimeofday(&t1, NULL);
+	get_shell_times(&u1, &s1);
+	timeval_sub(&t1, &t0);
+	timeval_sub(&u1, &u0);
+	timeval_sub(&s1, &s0);
+	print_times(c->u.time_cmd.posix, &t1, &u1, &s1);
+	return st;
+}
+
+static int exec_node_inner(shell *sh, command *c);
+
+int exec_command(shell *sh, command *c)
+{
+	if (!c)
+		return 0;
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_node_inner(sh, c);
+	} else if (sh->exn_kind == EXN_CMDERR) {
+		unwind_redirects(f.redir_depth);
+		st = sh->exn_code;
+	} else {
+		sh->exn = f.prev;
+		rethrow(sh);
+	}
+	sh->exn = f.prev;
+	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE;
+	if (check && st != 0 && !sh->errexit_ignore) {
+		run_err_trap(sh);
+		if (sh->opt_errexit && sh->exn)
+			sh_throw(sh, EXN_ERREXIT, st, 0);
+	}
+	sh->last_status = st;
+	return st;
+}
+
+static int exec_node_inner(shell *sh, command *c)
+{
+	switch (c->type) {
+	case CMD_SIMPLE:
+		return exec_simple(sh, c);
+	case CMD_PIPELINE:
+		return exec_pipeline(sh, c);
+	case CMD_ANDOR: {
+		int st;
+		sh->errexit_ignore++;
+		st = exec_command(sh, c->u.andor.left);
+		sh->errexit_ignore--;
+		if (c->u.andor.op == ANDOR_AND) {
+			if (st == 0)
+				st = exec_command(sh, c->u.andor.right);
+		} else {
+			if (st != 0)
+				st = exec_command(sh, c->u.andor.right);
+		}
+		return st;
+	}
+	case CMD_LIST: {
+		int st;
+		if (c->u.list.conn == CONN_AMP) {
+			st = exec_async(sh, c->u.list.left);
+			if (c->u.list.right)
+				st = exec_command(sh, c->u.list.right);
+			return st;
+		}
+		st = exec_command(sh, c->u.list.left);
+		if (c->u.list.right)
+			st = exec_command(sh, c->u.list.right);
+		return st;
+	}
+	case CMD_SUBSHELL: {
+		fflush(NULL);
+		pid_t pid = fork();
+		if (pid < 0) {
+			warnx_("fork: %s", strerror(errno));
+			return 1;
+		}
+		if (pid == 0) {
+			if (apply_redirects(sh, c->redirs, NULL) < 0)
+				_exit(1);
+			child_run(sh, c->u.group.sub, -1, -1);
+		}
+		return wait_for_pid(sh, pid);
+	}
+	case CMD_GROUP: {
+		if (c->redirs) {
+			redir_save sv = { 0 };
+			if (apply_redirects(sh, c->redirs, &sv) < 0) {
+				restore_fds(&sv);
+				return 1;
+			}
+			save_stack_push(&sv);
+			int st = exec_command(sh, c->u.group.sub);
+			save_stack_restore(&sv);
+			return st;
+		}
+		return exec_command(sh, c->u.group.sub);
+	}
+	case CMD_IF:
+		return exec_compound(sh, c);
+	case CMD_WHILE:
+		return exec_compound(sh, c);
+	case CMD_UNTIL:
+		return exec_compound(sh, c);
+	case CMD_FOR:
+	case CMD_SELECT:
+		return exec_compound(sh, c);
+	case CMD_CASE:
+		return exec_compound(sh, c);
+	case CMD_FUNCTION:
+		define_function(sh, c->u.func.name, c->u.func.body, c->redirs);
+		return 0;
+	case CMD_ARITH: {
+		if (sh->opt_xtrace) {
+			fflush(stdout);
+			fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
+		}
+		char *exp = expand_to_string(sh, c->u.arith.text);
+		int err = 0;
+		intmax_t v = arith_eval(sh, exp, &err);
+		if (err)
+			sh_cmd_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+		free(exp);
+		return v == 0 ? 1 : 0;
+	}
+	case CMD_COND: {
+		if (sh->opt_xtrace) {
+			fflush(stdout);
+			fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
+		}
+		int r = cond_eval(sh, c->u.cond.text);
+		return r ? 0 : 1;
+	}
+	case CMD_NEGATE: {
+		sh->errexit_ignore++;
+		int st = exec_command(sh, c->u.negate.cmd);
+		sh->errexit_ignore--;
+		return !st;
+	}
+	case CMD_TIME:
+		return exec_time(sh, c);
+	case CMD_COPROC:
+		return exec_coproc(sh, c);
+	}
+	return 0;
+}
+
+/* ================= simple command ================= */
+
+static int exec_simple(shell *sh, command *c)
+{
+	strvec words;
+	sv_init(&words);
+	redirect *redirs = NULL, **rtail = &redirs;
+	assign_item *assigns = NULL, **atail = &assigns;
+	array_item *arrays = NULL, **artail = &arrays;
+	int cmd_seen = 0;
+
+	sh->subst_status = -1;
+
+	for (elem *e = c->u.simple.elems; e; e = e->next) {
+		if (e->type == ELEM_REDIR) {
+			*rtail = e->u.r;
+			rtail = &e->u.r->next;
+			e->u.r->next = NULL;
+			continue;
+		}
+		if (e->type == ELEM_ARRAY) {
+			array_item *ai = xcalloc(1, sizeof(*ai));
+			ai->name = xstrdup(e->u.arr.name);
+			ai->append = e->u.arr.append;
+			ai->values = e->u.arr.values;
+			ai->after_command = cmd_seen;
+			*artail = ai;
+			artail = &ai->next;
+			if (cmd_seen && words.len > 0 && is_decl_builtin(words.v[0])) {
+				/* let the declaration builtin see the name so
+				 * attributes (-a/-A/...) are applied first */
+				sv_push(&words, xstrdup(ai->name));
+			}
+			continue;
+		}
+		word *w = e->u.w;
+		if (!cmd_seen && assignment_eq(w->text)) {
+			assign_item *ai = make_assign_item(sh, w->text);
+			*atail = ai;
+			atail = &ai->next;
+			continue;
+		}
+		if (cmd_seen && words.len > 0) {
+			const char *cn = words.v[0];
+			if (is_decl_builtin(cn) && assignment_eq(w->text)) {
+				/* assignment arguments to declaration builtins:
+				 * no field splitting / globbing */
+				const char *eq = assignment_eq(w->text);
+				char *rhs = expand_assignment_value(sh, eq + 1);
+				strbuf b;
+				sb_init(&b);
+				sb_putn(&b, w->text, (size_t)(eq - w->text) + 1);
+				sb_puts(&b, rhs);
+				sv_push_owned(&words, sb_finish(&b));
+				free(rhs);
+				continue;
+			}
+		}
+		cmd_seen = 1;
+		expand_word(sh, w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
+	}
+
+	if (sh->opt_xtrace) {
+		fflush(stdout);
+		fputs("+ ", stderr);
+		int first = 1;
+		for (assign_item *ai = assigns; ai; ai = ai->next) {
+			if (!first)
+				fputc(' ', stderr);
+			fprintf(stderr, "%s=%s", ai->name, ai->value);
+			first = 0;
+		}
+		for (size_t i = 0; i < words.len; i++) {
+			if (!first)
+				fputc(' ', stderr);
+			fputs(words.v[i], stderr);
+			first = 0;
+		}
+		for (redirect *rr = redirs; rr; rr = rr->next)
+			fprintf(stderr, " [redir fd=%d type=%d target=%s]", rr->fd, (int)rr->type,
+				rr->target ? rr->target->text : "-");
+		fputc('\n', stderr);
+		fflush(stderr);
+	}
+
+	int st = 0;
+	if (words.len == 0) {
+		for (assign_item *ai = assigns; ai; ai = ai->next)
+			apply_assign(sh, ai, NULL);
+		for (array_item *ai = arrays; ai; ai = ai->next)
+			if (!ai->after_command)
+				apply_array_item(sh, ai, NULL);
+		redir_save sv = { 0 };
+		int saved = 0;
+		if (redirs) {
+			if (apply_redirects(sh, redirs, &sv) < 0) {
+				st = 1;
+			} else {
+				save_stack_push(&sv);
+				saved = 1;
+				st = sh->subst_status >= 0 ? sh->subst_status : 0;
+			}
+		} else {
+			st = sh->subst_status >= 0 ? sh->subst_status : 0;
+		}
+		if (saved)
+			save_stack_restore(&sv);
+	} else {
+		const builtin *bi = find_builtin(words.v[0]);
+		int special = bi && bi->special;
+		var_scope *temp = NULL;
+		if ((assigns || arrays) && !special) {
+			temp = scope_new(sh->scope);
+			sh->scope = temp;
+		}
+		for (assign_item *ai = assigns; ai; ai = ai->next)
+			apply_assign(sh, ai, temp);
+		for (array_item *ai = arrays; ai; ai = ai->next)
+			if (!ai->after_command)
+				apply_array_item(sh, ai, temp);
+		st = exec_argv_redirected(sh, (int)words.len, words.v, redirs);
+		for (array_item *ai = arrays; ai; ai = ai->next)
+			if (ai->after_command)
+				apply_array_item(sh, ai, NULL);
+		if (temp) {
+			sh->scope = temp->parent;
+			scope_free(temp);
+		}
+		free(sh->last_arg);
+		sh->last_arg = xstrdup(words.v[words.len - 1]);
+	}
+	sv_free(&words);
+	free_assigns(assigns);
+	free_array_items(arrays);
+	return st;
+}
+
+/* ================= public entry ================= */
+
+static int exec_text_core(shell *sh, const char *text);
+
+static char *cmd_substitute(shell *sh, const char *text)
+{
+	int fds[2];
+	if (pipe(fds) < 0)
+		return xstrdup("");
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(fds[0]);
+		dup2(fds[1], 1);
+		close(fds[1]);
+		if (!sh->shopt_inherit_errexit)
+			sh->opt_errexit = 0;
+		sh->in_subshell++;
+		reset_subshell(sh);
+		reset_child_signals(sh);
+		exn_frame f;
+		f.prev = NULL;
+		sh->exn = &f;
+		int st = 0;
+		if (setjmp(f.jb) == 0)
+			st = exec_text_core(sh, text);
+		else
+			st = exn_status(sh);
+		child_exit_trap(sh, st);
+		fflush(NULL);
+		_exit(st & 0xff);
+	}
+	close(fds[1]);
+	strbuf b;
+	sb_init(&b);
+	char buf[4096];
+	for (;;) {
+		ssize_t n = read(fds[0], buf, sizeof(buf));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		sb_putn(&b, buf, (size_t)n);
+	}
+	close(fds[0]);
+	int wst = 0;
+	waitpid(pid, &wst, 0);
+	sh->subst_status = status_from_wait(wst);
+	char *r = sb_finish(&b);
+	size_t len = strlen(r);
+	while (len && r[len - 1] == '\n')
+		r[--len] = 0;
+	return r;
+}
+
+static pid_t spawn_text_subshell(shell *sh, const char *text, int in_fd, int out_fd)
+{
+	fflush(NULL);
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (in_fd >= 0) {
+			dup2(in_fd, 0);
+			close(in_fd);
+		}
+		if (out_fd >= 0) {
+			dup2(out_fd, 1);
+			close(out_fd);
+		}
+		sh->in_subshell++;
+		reset_subshell(sh);
+		reset_child_signals(sh);
+		exn_frame f;
+		f.prev = NULL;
+		sh->exn = &f;
+		int st = 0;
+		if (setjmp(f.jb) == 0)
+			st = exec_text_core(sh, text);
+		else
+			st = exn_status(sh);
+		child_exit_trap(sh, st);
+		fflush(NULL);
+		_exit(st & 0xff);
+	}
+	if (in_fd >= 0)
+		close(in_fd);
+	if (out_fd >= 0)
+		close(out_fd);
+	return pid;
+}
+
+static int run_text_current(shell *sh, const char *text)
+{
+	return exec_text_core(sh, text);
+}
+
+static int exec_text_core(shell *sh, const char *text)
+{
+	arena a;
+	arena_init(&a);
+	int save_keep = sh->arena_keep;
+	arena *save_arena = sh->cur_arena;
+	sh->cur_arena = &a;
+	sh->arena_keep = 0;
+
+	parser p;
+	parser_init(&p, &a, text, strlen(text));
+	command *c = parse_script(&p);
+	int st = 0;
+	if (!c) {
+		if (p.error[0]) {
+			warnx_("%s", parser_error(&p));
+			st = 2;
+		}
+	} else {
+		st = exec_command(sh, c);
+	}
+	if (!sh->arena_keep)
+		arena_destroy(&a);
+	sh->cur_arena = save_arena;
+	sh->arena_keep = save_keep;
+	return st;
+}
+
+int sh_exec_text(shell *sh, const char *text)
+{
+	return exec_text_core(sh, text);
+}
+
+int sh_parse_and_exec(shell *sh, const char *text, int interactive_mode)
+{
+	(void)interactive_mode;
+	return exec_text_core(sh, text);
+}
+
+int sh_source(shell *sh, const char *path, int argc, char **argv)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		warnx_("%s: %s", path, strerror(errno));
+		return 1;
+	}
+	strbuf b;
+	sb_init(&b);
+	char buf[8192];
+	for (;;) {
+		ssize_t n = read(fd, buf, sizeof(buf));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		sb_putn(&b, buf, (size_t)n);
+	}
+	close(fd);
+	char *text = sb_finish(&b);
+
+	char **save_argv = sh->argv;
+	int save_argc = sh->argc;
+	if (argc > 0) {
+		sh->argv = argv;
+		sh->argc = argc;
+	}
+	/* push BASH_SOURCE[0] = path */
+	var *bsv = var_find(sh->scope, "BASH_SOURCE");
+	char **save_arr = NULL;
+	size_t save_len = 0;
+	if (bsv && (bsv->attrs & V_ARRAY)) {
+		save_arr = bsv->array;
+		save_len = bsv->array_len;
+	}
+	char **na = xmalloc((save_len + 1) * sizeof(char *));
+	na[0] = xstrdup(path);
+	for (size_t i = 0; i < save_len; i++)
+		na[i + 1] = save_arr[i] ? xstrdup(save_arr[i]) : NULL;
+	if (!bsv)
+		bsv = var_set(sh->scope, "BASH_SOURCE");
+	bsv->attrs |= V_ARRAY;
+	bsv->array = na;
+	bsv->array_len = save_len + 1;
+
+	sh->source_depth++;
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_text_core(sh, text);
+	} else {
+		unwind_redirects(f.redir_depth);
+		if (sh->exn_kind == EXN_RETURN) {
+			st = sh->exn_code;
+		} else {
+			sh->exn = f.prev;
+			sh->source_depth--;
+			if (argc > 0) {
+				sh->argv = save_argv;
+				sh->argc = save_argc;
+			}
+			for (size_t i = 0; i < bsv->array_len; i++)
+				free(bsv->array[i]);
+			free(bsv->array);
+			bsv->array = save_arr;
+			bsv->array_len = save_len;
+			free(text);
+			rethrow(sh);
+		}
+	}
+	sh->exn = f.prev;
+	sh->source_depth--;
+	if (argc > 0) {
+		sh->argv = save_argv;
+		sh->argc = save_argc;
+	}
+	for (size_t i = 0; i < bsv->array_len; i++)
+		free(bsv->array[i]);
+	free(bsv->array);
+	bsv->array = save_arr;
+	bsv->array_len = save_len;
+	free(text);
+	return st;
+}
+
+/* ================= init ================= */
+
+void shell_init(shell *sh, char **envp)
+{
+	memset(sh, 0, sizeof(*sh));
+	g_sig_shell = sh;
+	sh->shell_pid = getpid();
+	sh->globals = scope_new(NULL);
+	sh->scope = sh->globals;
+	sh->argv0 = xstrdup("evsh");
+	sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
+	sh->start_time = time(NULL);
+	sh->cmdsub = cmd_substitute;
+	sh->spawn_text = spawn_text_subshell;
+	sh->run_text = run_text_current;
+	sh->subst_status = -1;
+	for (char **e = envp; e && *e; e++) {
+		const char *eq = strchr(*e, '=');
+		if (!eq)
+			continue;
+		char *name = xstrndup(*e, (size_t)(eq - *e));
+		if (strncmp(name, "BASH_FUNC_", 10) == 0) {
+			free(name);
+			continue;
+		}
+		var *v = var_create(sh->globals, name);
+		free(v->value);
+		v->value = xstrdup(eq + 1);
+		v->attrs |= V_EXPORT;
+		free(name);
+	}
+	/* defaults */
+	struct {
+		const char *name;
+		const char *val;
+	} defs[] = {
+		{ "IFS", " \t\n" },
+		{ "PS1", "\\s-\\v\\$ " },
+		{ "PS2", "> " },
+		{ "PS4", "+ " },
+		{ "PPID", NULL },
+	};
+	for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+		if (!var_find(sh->globals, defs[i].name)) {
+			var *v = var_create(sh->globals, defs[i].name);
+			v->value = xstrdup(defs[i].val ? defs[i].val : "");
+		}
+	}
+	char *pwd = getcwd(NULL, 0);
+	if (pwd) {
+		var *v = var_set(sh->globals, "PWD");
+		free(v->value);
+		v->value = pwd;
+		v->attrs |= V_EXPORT;
+	}
+	var *shlvl = var_find(sh->globals, "SHLVL");
+	int lvl = shlvl && shlvl->value ? atoi(shlvl->value) + 1 : 1;
+	shlvl = var_set(sh->globals, "SHLVL");
+	free(shlvl->value);
+	shlvl->value = xmalloc(16);
+	snprintf(shlvl->value, 16, "%d", lvl);
+	shlvl->attrs |= V_EXPORT;
+	if (!var_find(sh->globals, "PATH")) {
+		var *v = var_set(sh->globals, "PATH");
+		v->value = xstrdup("/usr/local/bin:/usr/bin:/bin");
+		v->attrs |= V_EXPORT;
+	}
+	/* bash compatibility identity: many scripts gate on these */
+	{
+		var *v = var_create(sh->globals, "BASH_VERSION");
+		v->value = xstrdup("5.3.0(1)-release");
+		v = var_create(sh->globals, "BASH_VERSINFO");
+		v->attrs |= V_ARRAY;
+		var_array_set(v, 0, "5");
+		var_array_set(v, 1, "3");
+		var_array_set(v, 2, "0");
+		var_array_set(v, 3, "1");
+		var_array_set(v, 4, "release");
+		var_array_set(v, 5, "x86_64-pc-linux-gnu");
+	}
+}
+
+int sh_redirect_depth(void)
+{
+	return g_save_n;
+}
+
+void sh_unwind_redirects(int depth)
+{
+	unwind_redirects(depth);
+}

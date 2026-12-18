@@ -1,0 +1,531 @@
+#include "cond.h"
+
+#include "arith.h"
+#include "expand.h"
+#include "pattern.h"
+
+#include <regex.h>
+#include <sys/stat.h>
+
+typedef struct cctx {
+	shell *sh;
+	const char *p;
+	const char *end;
+
+	int type;
+	const char *ts;
+	const char *te;
+
+	int regex_next;
+	int pattern_next;
+} cctx;
+
+enum { CT_END, CT_WORD, CT_AND, CT_OR, CT_LPAREN, CT_RPAREN, CT_LT, CT_GT, CT_BANG };
+
+static void c_next(cctx *c)
+{
+	while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n'))
+		c->p++;
+	if (c->p >= c->end) {
+		c->type = CT_END;
+		c->ts = c->te = c->end;
+		return;
+	}
+	char ch = *c->p;
+	c->ts = c->p;
+	if (ch == '(') {
+		c->p++;
+		c->te = c->p;
+		c->type = CT_LPAREN;
+		return;
+	}
+	if (ch == ')') {
+		c->p++;
+		c->te = c->p;
+		c->type = CT_RPAREN;
+		return;
+	}
+	if (ch == '<' && !(c->p + 1 < c->end && c->p[1] == '(')) {
+		c->p++;
+		c->te = c->p;
+		c->type = CT_LT;
+		return;
+	}
+	if (ch == '>' && !(c->p + 1 < c->end && c->p[1] == '(')) {
+		c->p++;
+		c->te = c->p;
+		c->type = CT_GT;
+		return;
+	}
+	if (ch == '&' && c->p + 1 < c->end && c->p[1] == '&') {
+		c->p += 2;
+		c->te = c->p;
+		c->type = CT_AND;
+		return;
+	}
+	if (ch == '|' && c->p + 1 < c->end && c->p[1] == '|') {
+		c->p += 2;
+		c->te = c->p;
+		c->type = CT_OR;
+		return;
+	}
+	if (ch == '!' && (c->p + 1 >= c->end || c->p[1] == ' ' || c->p[1] == '\t' ||
+			  c->p[1] == '\n' || c->p[1] == ')')) {
+		c->p++;
+		c->te = c->p;
+		c->type = CT_BANG;
+		return;
+	}
+
+	int regex = c->regex_next || c->pattern_next;
+	c->regex_next = 0;
+	c->pattern_next = 0;
+	/* word */
+	while (c->p < c->end) {
+		char x = *c->p;
+		if (x == '\\' && c->p + 1 < c->end) {
+			c->p += 2;
+			continue;
+		}
+		if (x == '\'') {
+			const char *q = scan_skip_sq(c->p, c->end);
+			c->p = q;
+			continue;
+		}
+		if (x == '"') {
+			const char *q = scan_skip_dq(c->p, c->end);
+			c->p = q;
+			continue;
+		}
+		if (x == '`') {
+			const char *q = scan_skip_bt(c->p, c->end);
+			c->p = q;
+			continue;
+		}
+		if (x == '$') {
+			const char *q = scan_skip_dollar(c->p, c->end);
+			c->p = q;
+			continue;
+		}
+		if ((x == '<' || x == '>') && c->p + 1 < c->end && c->p[1] == '(') {
+			c->p = scan_skip_group(c->p + 2, c->end, '(', ')');
+			continue;
+		}
+		if (x == ' ' || x == '\t' || x == '\n')
+			break;
+		if (!regex && (x == '(' || x == ')' || x == '<' || x == '>'))
+			break;
+		if (!regex && x == '&' && c->p + 1 < c->end && c->p[1] == '&')
+			break;
+		if (!regex && x == '|' && c->p + 1 < c->end && c->p[1] == '|')
+			break;
+		c->p++;
+	}
+	c->te = c->p;
+	c->type = CT_WORD;
+	size_t wl = (size_t)(c->te - c->ts);
+	if (wl == 2 && !strncmp(c->ts, "=~", 2))
+		c->regex_next = 1;
+	else if ((wl == 2 && (!strncmp(c->ts, "==", 2) || !strncmp(c->ts, "!=", 2))) ||
+		 (wl == 1 && c->ts[0] == '='))
+		c->pattern_next = 1;
+}
+
+static char *tok_str(const cctx *c)
+{
+	return xstrndup(c->ts, (size_t)(c->te - c->ts));
+}
+
+static char *expand_operand(shell *sh, const char *s, const char *e)
+{
+	char *raw = xstrndup(s, (size_t)(e - s));
+	strvec v;
+	sv_init(&v);
+	expand_word(sh, raw, XF_TILDE, &v);
+	char *r = xstrdup(v.len ? v.v[0] : "");
+	sv_free(&v);
+	free(raw);
+	return r;
+}
+
+static int file_test(const char *op, const char *arg)
+{
+	struct stat st;
+	int ok = 0;
+	char o = op[1];
+	switch (o) {
+	case 'a':
+	case 'e':
+		return stat(arg, &st) == 0;
+	case 'b':
+		return stat(arg, &st) == 0 && S_ISBLK(st.st_mode);
+	case 'c':
+		return stat(arg, &st) == 0 && S_ISCHR(st.st_mode);
+	case 'd':
+		return stat(arg, &st) == 0 && S_ISDIR(st.st_mode);
+	case 'f':
+		return stat(arg, &st) == 0 && S_ISREG(st.st_mode);
+	case 'g':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISGID);
+	case 'h':
+	case 'L':
+		return lstat(arg, &st) == 0 && S_ISLNK(st.st_mode);
+	case 'k':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISVTX);
+	case 'p':
+		return stat(arg, &st) == 0 && S_ISFIFO(st.st_mode);
+	case 'r':
+		return access(arg, R_OK) == 0;
+	case 's':
+		return stat(arg, &st) == 0 && st.st_size > 0;
+	case 'u':
+		return stat(arg, &st) == 0 && (st.st_mode & S_ISUID);
+	case 'w':
+		return access(arg, W_OK) == 0;
+	case 'x':
+		return access(arg, X_OK) == 0;
+	case 'G':
+		return stat(arg, &st) == 0 && st.st_gid == getegid();
+	case 'N':
+		return stat(arg, &st) == 0 && (st.st_mtime > st.st_atime);
+	case 'O':
+		return stat(arg, &st) == 0 && st.st_uid == geteuid();
+	case 'S':
+		return stat(arg, &st) == 0 && S_ISSOCK(st.st_mode);
+	case 'n':
+		return arg[0] != 0;
+	case 'z':
+		return arg[0] == 0;
+	case 't': {
+		long fd = strtol(arg, NULL, 10);
+		return isatty((int)fd) == 1;
+	}
+	case 'R': {
+		var *v = var_find(0, arg);
+		(void)v;
+		return 0;
+	}
+	default:
+		(void)ok;
+		return 0;
+	}
+}
+
+static int option_test(shell *sh, const char *name)
+{
+	if (!strcmp(name, "errexit"))
+		return sh->opt_errexit;
+	if (!strcmp(name, "nounset"))
+		return sh->opt_nounset;
+	if (!strcmp(name, "xtrace"))
+		return sh->opt_xtrace;
+	if (!strcmp(name, "verbose"))
+		return sh->opt_verbose;
+	if (!strcmp(name, "noglob"))
+		return sh->opt_noglob;
+	if (!strcmp(name, "pipefail"))
+		return sh->pipefail;
+	if (!strcmp(name, "posix"))
+		return sh->opt_posix;
+	if (!strcmp(name, "monitor"))
+		return sh->opt_monitor;
+	if (!strcmp(name, "noclobber"))
+		return sh->opt_noclobber;
+	if (!strcmp(name, "noexec"))
+		return sh->opt_noexec;
+	if (!strcmp(name, "extglob"))
+		return sh->shopt_extglob;
+	if (!strcmp(name, "nullglob"))
+		return sh->shopt_nullglob;
+	if (!strcmp(name, "failglob"))
+		return sh->shopt_failglob;
+	if (!strcmp(name, "dotglob"))
+		return sh->shopt_dotglob;
+	if (!strcmp(name, "globstar"))
+		return sh->shopt_globstar;
+	if (!strcmp(name, "lastpipe"))
+		return sh->shopt_lastpipe;
+	return 0;
+}
+
+static int unary_test(shell *sh, const char *op, const char *arg)
+{
+	if (!strcmp(op, "-v")) {
+		const char *br = strchr(arg, '[');
+		if (br) {
+			char *name = xstrndup(arg, (size_t)(br - arg));
+			var *v = var_find(sh->scope, name);
+			free(name);
+			if (!v)
+				return 0;
+			const char *rb = strrchr(br, ']');
+			char *sub = rb ? xstrndup(br + 1, (size_t)(rb - br - 1)) : xstrdup("");
+			int res;
+			if (v->attrs & V_ASSOC) {
+				res = var_assoc_get(v, sub) != NULL;
+			} else {
+				int err = 0;
+				intmax_t idx = arith_eval(sh, sub, &err);
+				res = idx >= 0 && (size_t)idx < v->array_len && v->array[idx];
+			}
+			free(sub);
+			return res;
+		}
+		return var_is_set(sh->scope, arg);
+	}
+	if (!strcmp(op, "-o"))
+		return option_test(sh, arg);
+	if (!strcmp(op, "-R")) {
+		var *v = var_find(sh->scope, arg);
+		return v && (v->attrs & V_NAMEREF);
+	}
+	return file_test(op, arg);
+}
+
+static int arith_cmp(shell *sh, const char *a, const char *op, const char *b, int *ok)
+{
+	int err = 0;
+	intmax_t x = arith_eval(sh, a, &err);
+	intmax_t y = arith_eval(sh, b, &err);
+	*ok = !err;
+	if (!strcmp(op, "-eq"))
+		return x == y;
+	if (!strcmp(op, "-ne"))
+		return x != y;
+	if (!strcmp(op, "-lt"))
+		return x < y;
+	if (!strcmp(op, "-le"))
+		return x <= y;
+	if (!strcmp(op, "-gt"))
+		return x > y;
+	return x >= y;
+}
+
+static int file_cmp(const char *a, const char *op, const char *b)
+{
+	struct stat sa, sb;
+	int ha = stat(a, &sa) == 0;
+	int hb = stat(b, &sb) == 0;
+	if (!strcmp(op, "-nt")) {
+		if (!ha)
+			return 0;
+		if (!hb)
+			return 1;
+		return sa.st_mtime > sb.st_mtime ||
+		       (sa.st_mtime == sb.st_mtime && sa.st_mtime > sb.st_mtime);
+	}
+	if (!strcmp(op, "-ot")) {
+		if (!hb)
+			return 0;
+		if (!ha)
+			return 1;
+		return sa.st_mtime < sb.st_mtime;
+	}
+	/* -ef */
+	return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+static char *regex_from_pattern(const char *s, const unsigned char *q)
+{
+	strbuf b;
+	sb_init(&b);
+	for (size_t i = 0; s[i]; i++) {
+		char c = s[i];
+		if (q && q[i]) {
+			if (strchr("\\^$.[]|()*+?{}-", c))
+				sb_putc(&b, '\\');
+			sb_putc(&b, c);
+		} else {
+			sb_putc(&b, c);
+		}
+	}
+	return sb_finish(&b);
+}
+
+static void set_rematch(shell *sh, const char *subject, regmatch_t *m, size_t nm)
+{
+	var *v = var_set(sh->scope, "BASH_REMATCH");
+	v->attrs |= V_ARRAY;
+	for (size_t i = 0; i < nm; i++) {
+		if (m[i].rm_so < 0) {
+			var_array_set(v, i, "");
+		} else {
+			char *s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
+			var_array_set(v, i, s);
+			free(s);
+		}
+	}
+}
+
+static int regex_test(shell *sh, const char *subject, const char *pat, const unsigned char *q)
+{
+	char *re = regex_from_pattern(pat, q);
+	regex_t rx;
+	int r = regcomp(&rx, re, REG_EXTENDED);
+	free(re);
+	if (r != 0)
+		return 0;
+	regmatch_t m[16];
+	int ok = regexec(&rx, subject, 16, m, 0) == 0;
+	if (ok)
+		set_rematch(sh, subject, m, 16);
+	regfree(&rx);
+	return ok;
+}
+
+static int c_or(cctx *c);
+static int c_and(cctx *c);
+static int c_not(cctx *c);
+
+static int is_unary_op(const char *s, size_t n)
+{
+	if (n != 2 || s[0] != '-')
+		return 0;
+	return strchr("abcdefghkprstuwxGLNOSnzovR", s[1]) != NULL;
+}
+
+static int is_binary_op(const char *s, size_t n)
+{
+	static const char *const ops[] = { "==", "=", "!=", "<", ">", "=~", "-eq", "-ne",
+					   "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", NULL };
+	for (int i = 0; ops[i]; i++)
+		if (strlen(ops[i]) == n && !strncmp(ops[i], s, n))
+			return 1;
+	return 0;
+}
+
+static int c_primary(cctx *c)
+{
+	shell *sh = c->sh;
+	if (c->type == CT_LPAREN) {
+		c_next(c);
+		int v = c_or(c);
+		if (c->type != CT_RPAREN)
+			return 0;
+		c_next(c);
+		return v;
+	}
+	if (c->type == CT_WORD) {
+		const char *a_s = c->ts, *a_e = c->te;
+		char *a_raw = tok_str(c);
+		c_next(c);
+		if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
+			char *op = tok_str(c);
+			c_next(c);
+			if (c->type != CT_WORD) {
+				free(a_raw);
+				free(op);
+				return 0;
+			}
+			const char *b_s = c->ts, *b_e = c->te;
+			c_next(c);
+			char *a = expand_operand(sh, a_s, a_e);
+			int r = 0;
+			if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
+				unsigned char *q = NULL;
+				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *pat = expand_pattern(sh, raw, &q);
+				free(raw);
+				int m = sh->shopt_extglob ? sh_match_extglob(pat, q, a) : sh_match(pat, q, a);
+				free(pat);
+				free(q);
+				r = !strcmp(op, "!=") ? !m : m;
+			} else if (!strcmp(op, "=~")) {
+				unsigned char *q = NULL;
+				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *pat = expand_pattern(sh, raw, &q);
+				free(raw);
+				r = regex_test(sh, a, pat, q);
+				free(pat);
+				free(q);
+			} else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
+				char *b = expand_operand(sh, b_s, b_e);
+				r = file_cmp(a, op, b);
+				free(b);
+			} else {
+				char *b = expand_operand(sh, b_s, b_e);
+				int ok = 1;
+				r = arith_cmp(sh, a, op, b, &ok);
+				free(b);
+			}
+			free(a);
+			free(a_raw);
+			free(op);
+			return r;
+		}
+		if (c->type == CT_LT || c->type == CT_GT) {
+			int is_lt = c->type == CT_LT;
+			c_next(c);
+			if (c->type != CT_WORD) {
+				free(a_raw);
+				return 0;
+			}
+			char *a = expand_operand(sh, a_s, a_e);
+			char *b = expand_operand(sh, c->ts, c->te);
+			c_next(c);
+			int r = is_lt ? strcmp(a, b) < 0 : strcmp(a, b) > 0;
+			free(a);
+			free(b);
+			free(a_raw);
+			return r;
+		}
+		if (is_unary_op(a_s, (size_t)(a_e - a_s)) && c->type == CT_WORD) {
+			char *arg = expand_operand(sh, c->ts, c->te);
+			c_next(c);
+			int r = unary_test(sh, a_raw, arg);
+			free(a_raw);
+			free(arg);
+			return r;
+		}
+		char *a = expand_operand(sh, a_s, a_e);
+		int r = a[0] != 0;
+		free(a);
+		free(a_raw);
+		return r;
+	}
+	return 0;
+}
+
+static int c_not(cctx *c)
+{
+	if (c->type == CT_BANG) {
+		c_next(c);
+		return !c_not(c);
+	}
+	return c_primary(c);
+}
+
+static int c_and(cctx *c)
+{
+	int v = c_not(c);
+	while (c->type == CT_AND) {
+		c_next(c);
+		int r = c_not(c);
+		v = v && r;
+	}
+	return v;
+}
+
+static int c_or(cctx *c)
+{
+	int v = c_and(c);
+	while (c->type == CT_OR) {
+		c_next(c);
+		int r = c_and(c);
+		v = v || r;
+	}
+	return v;
+}
+
+int cond_eval(shell *sh, const char *text)
+{
+	cctx c;
+	memset(&c, 0, sizeof(c));
+	c.sh = sh;
+	c.p = text;
+	c.end = text + strlen(text);
+	c_next(&c);
+	if (c.type == CT_END)
+		return 0;
+	return c_or(&c);
+}

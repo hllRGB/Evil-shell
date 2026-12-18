@@ -1,0 +1,11 @@
+# build output
+/build/
+
+# unpacked reference sources (bash, dash, coreutils)
+/ref/
+
+# object files
+*.o
+
+# clangd cache
+/.cache/

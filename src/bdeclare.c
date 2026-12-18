@@ -1,0 +1,549 @@
+#include "builtins.h"
+
+#include "arith.h"
+#include "exec.h"
+#include "expand.h"
+
+static int attr_bit(char c)
+{
+	switch (c) {
+	case 'a': return V_ARRAY;
+	case 'A': return V_ASSOC;
+	case 'i': return V_INTEGER;
+	case 'l': return V_LOWER;
+	case 'u': return V_UPPER;
+	case 'n': return V_NAMEREF;
+	case 'r': return V_READONLY;
+	case 't': return V_TRACE;
+	case 'x': return V_EXPORT;
+	default: return 0;
+	}
+}
+
+static void attr_letters(int attrs, char *buf, size_t n)
+{
+	size_t k = 0;
+	if (attrs & V_ASSOC)
+		buf[k++] = 'A';
+	else if (attrs & V_ARRAY)
+		buf[k++] = 'a';
+	if (attrs & V_INTEGER)
+		buf[k++] = 'i';
+	if (attrs & V_LOWER)
+		buf[k++] = 'l';
+	if (attrs & V_NAMEREF)
+		buf[k++] = 'n';
+	if (attrs & V_READONLY)
+		buf[k++] = 'r';
+	if (attrs & V_TRACE)
+		buf[k++] = 't';
+	if (attrs & V_UPPER)
+		buf[k++] = 'u';
+	if (attrs & V_EXPORT)
+		buf[k++] = 'x';
+	buf[k] = 0;
+	(void)n;
+}
+
+static void print_quoted(const char *s)
+{
+	putchar('"');
+	for (; s && *s; s++) {
+		if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
+			putchar('\\');
+		putchar(*s);
+	}
+	putchar('"');
+}
+
+static void print_decl(var *v)
+{
+	char letters[16];
+	attr_letters(v->attrs, letters, sizeof(letters));
+	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
+	if (v->attrs & V_ARRAY) {
+		printf("=(");
+		for (size_t i = 0; i < v->array_len; i++) {
+			if (!v->array[i])
+				continue;
+			printf("[%zu]=", i);
+			print_quoted(v->array[i]);
+			putchar(' ');
+		}
+		printf(")");
+	} else if (v->attrs & V_ASSOC) {
+		printf("=(");
+		for (size_t i = 0; i < v->assoc_len; i++) {
+			printf("[%s]=", v->assoc[i].key);
+			print_quoted(v->assoc[i].val);
+			putchar(' ');
+		}
+		printf(")");
+	} else if (v->value) {
+		putchar('=');
+		print_quoted(v->value);
+	}
+	putchar('\n');
+}
+
+static void convert_to_array(var *v)
+{
+	if (v->attrs & V_ARRAY)
+		return;
+	char *old = v->value;
+	v->value = NULL;
+	if (v->attrs & V_ASSOC) {
+		/* leave assoc data, just switch */
+		v->attrs &= ~V_ASSOC;
+	} 
+	v->attrs |= V_ARRAY;
+	if (old) {
+		var_array_set(v, 0, old);
+		free(old);
+	}
+}
+
+static void convert_to_assoc(var *v)
+{
+	if (v->attrs & V_ASSOC)
+		return;
+	if (v->value) {
+		char *old = v->value;
+		v->value = NULL;
+		v->attrs |= V_ASSOC;
+		v->attrs &= ~V_ARRAY;
+		var_assoc_set(v, "0", old);
+		free(old);
+		return;
+	}
+	v->attrs |= V_ASSOC;
+	v->attrs &= ~V_ARRAY;
+}
+
+static int apply_attrs(shell *sh, var *v, int set_mask, int clear_mask)
+{
+	if ((v->attrs & V_READONLY) && (set_mask || clear_mask)) {
+		warnx_("%s: readonly variable", v->name);
+		return 1;
+	}
+	if (set_mask & V_ARRAY)
+		convert_to_array(v);
+	if (set_mask & V_ASSOC)
+		convert_to_assoc(v);
+	v->attrs |= set_mask;
+	v->attrs &= ~clear_mask;
+	(void)sh;
+	return 0;
+}
+
+static var *declare_target(shell *sh, const char *name, var_scope **scope_out, int global, int create, int raw)
+{
+	var_scope *scope = NULL;
+	if (!global && sh->func_depth > 0)
+		scope = sh->function_scope;
+	*scope_out = scope;
+	var *v;
+	if (raw)
+		v = var_find_raw(sh->scope, name);
+	else
+		v = scope ? var_find_local(scope, name) : var_find(sh->scope, name);
+	if (!v && create) {
+		if (scope)
+			v = var_create(scope, name);
+		else
+			v = var_create(sh->globals, name);
+	}
+	return v;
+}
+
+static int assign_to_var(shell *sh, var *v, const char *sub, int append, const char *value)
+{
+	char *val = xstrdup(value);
+	if (v->attrs & V_INTEGER) {
+		int err = 0;
+		intmax_t iv = arith_eval(sh, val, &err);
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%jd", iv);
+		free(val);
+		val = xstrdup(buf);
+	}
+	if (v->attrs & V_UPPER) {
+		for (char *p = val; *p; p++)
+			*p = (char)toupper((unsigned char)*p);
+	} else if (v->attrs & V_LOWER) {
+		for (char *p = val; *p; p++)
+			*p = (char)tolower((unsigned char)*p);
+	}
+	if (sub) {
+		if (v->attrs & V_ASSOC) {
+			if (append) {
+				char *old = var_assoc_get(v, sub);
+				strbuf b;
+				sb_init(&b);
+				sb_puts(&b, old ? old : "");
+				sb_puts(&b, val);
+				char *nv = sb_finish(&b);
+				var_assoc_set(v, sub, nv);
+				free(nv);
+			} else {
+				var_assoc_set(v, sub, val);
+			}
+		} else {
+			int err = 0;
+			char *subexp = expand_to_string(sh, sub);
+			intmax_t idx = arith_eval(sh, subexp, &err);
+			free(subexp);
+			if (idx < 0)
+				idx = 0;
+			if (append) {
+				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
+				strbuf b;
+				sb_init(&b);
+				sb_puts(&b, old ? old : "");
+				sb_puts(&b, val);
+				char *nv = sb_finish(&b);
+				var_array_set(v, (size_t)idx, nv);
+				free(nv);
+			} else {
+				var_array_set(v, (size_t)idx, val);
+			}
+		}
+	} else if (v->attrs & V_ARRAY) {
+		if (append)
+			var_array_set(v, v->array_len, val);
+		else
+			var_array_set(v, 0, val);
+	} else if (v->attrs & V_ASSOC) {
+		if (append) {
+			char *old = var_assoc_get(v, "0");
+			strbuf b;
+			sb_init(&b);
+			sb_puts(&b, old ? old : "");
+			sb_puts(&b, val);
+			char *nv = sb_finish(&b);
+			var_assoc_set(v, "0", nv);
+			free(nv);
+		} else {
+			var_assoc_set(v, "0", val);
+		}
+	} else if (append) {
+		char *nv = xmalloc(strlen(v->value ? v->value : "") + strlen(val) + 1);
+		strcpy(nv, v->value ? v->value : "");
+		strcat(nv, val);
+		free(v->value);
+		v->value = nv;
+	} else {
+		free(v->value);
+		v->value = xstrdup(val);
+	}
+	free(val);
+	return 0;
+}
+
+/* returns 1 if arg was a name=value assignment */
+static int split_assign(const char *arg, char **name_out, char **sub_out, int *append_out, const char **val_out)
+{
+	const char *s = arg;
+	if (!(isalpha((unsigned char)*s) || *s == '_'))
+		return 0;
+	while (isalnum((unsigned char)*s) || *s == '_')
+		s++;
+	const char *name_end = s;
+	const char *sub_s = NULL, *sub_e = NULL;
+	if (*s == '[') {
+		int depth = 0;
+		sub_s = s + 1;
+		while (*s) {
+			if (*s == '[')
+				depth++;
+			else if (*s == ']') {
+				depth--;
+				if (depth == 0) {
+					sub_e = s;
+					s++;
+					break;
+				}
+			}
+			s++;
+		}
+		if (!sub_e)
+			return 0;
+		name_end = sub_s - 1;
+	}
+	int append = 0;
+	if (*s == '+') {
+		append = 1;
+		s++;
+	}
+	if (*s != '=')
+		return 0;
+	*name_out = xstrndup(arg, (size_t)(name_end - arg));
+	*sub_out = sub_s ? xstrndup(sub_s, (size_t)(sub_e - sub_s)) : NULL;
+	*append_out = append;
+	*val_out = s + 1;
+	return 1;
+}
+
+static int declare_core(shell *sh, int argc, char **argv, int local_mode, int export_mode, int readonly_mode)
+{
+	int set_mask = 0, clear_mask = 0;
+	int global = 0, print_mode = 0, func_mode = 0, func_name_only = 0;
+	int argi = 1;
+
+	if (local_mode && sh->func_depth == 0) {
+		warnx_("local: can only be used in a function");
+		return 1;
+	}
+
+	for (; argi < argc; argi++) {
+		char *a = argv[argi];
+		if (a[0] != '-' && a[0] != '+')
+			break;
+		if (!strcmp(a, "--")) {
+			argi++;
+			break;
+		}
+		int sign = a[0] == '-';
+		for (char *q = a + 1; *q; q++) {
+			char c = *q;
+			if (c == 'p') {
+				print_mode = sign;
+				continue;
+			}
+			if (c == 'f') {
+				func_mode = sign;
+				continue;
+			}
+			if (c == 'F') {
+				func_mode = sign;
+				func_name_only = sign;
+				continue;
+			}
+			if (c == 'g') {
+				global = sign;
+				continue;
+			}
+			if (export_mode && c == 'n') {
+				if (sign)
+					clear_mask |= V_EXPORT;
+				else
+					set_mask |= V_EXPORT;
+				continue;
+			}
+			int bit = attr_bit(c);
+			if (!bit) {
+				warnx_("declare: -%c: invalid option", c);
+				return 2;
+			}
+			if (sign)
+				set_mask |= bit;
+			else
+				clear_mask |= bit;
+		}
+	}
+	if (export_mode)
+		set_mask |= V_EXPORT;
+	if (readonly_mode)
+		set_mask |= V_READONLY;
+
+	int status = 0;
+
+	if (func_mode) {
+		if (argi >= argc) {
+			for (func_entry *f = sh->functions; f; f = f->next)
+				printf("%s\n", f->name);
+			return 0;
+		}
+		for (; argi < argc; argi++) {
+			func_entry *f = sh_find_function(sh, argv[argi]);
+			if (!f) {
+				status = 1;
+				continue;
+			}
+			if (func_name_only)
+				printf("%s\n", f->name);
+			else
+				printf("%s ()\n{\n\t...\n}\n", f->name);
+		}
+		return status;
+	}
+
+	if (argi >= argc) {
+		if (local_mode)
+			return 0;
+		/* list all variables */
+		strvec seen;
+		sv_init(&seen);
+		for (var_scope *s = sh->scope; s; s = s->parent) {
+			for (size_t i = 0; i < s->nbuckets; i++) {
+				for (var *v = s->buckets[i]; v; v = v->next) {
+					int dup = 0;
+					for (size_t k = 0; k < seen.len; k++)
+						if (!strcmp(seen.v[k], v->name)) {
+							dup = 1;
+							break;
+						}
+					if (dup)
+						continue;
+					sv_push(&seen, xstrdup(v->name));
+					if (set_mask && (v->attrs & set_mask) != set_mask)
+						continue;
+					if (print_mode || export_mode || readonly_mode || set_mask) {
+						if (export_mode && !(v->attrs & V_EXPORT))
+							continue;
+						if (readonly_mode && !(v->attrs & V_READONLY))
+							continue;
+						print_decl(v);
+					} else {
+						printf("%s=%s\n", v->name, v->value ? v->value : "");
+					}
+				}
+			}
+		}
+		sv_free(&seen);
+		return 0;
+	}
+
+	for (; argi < argc; argi++) {
+		char *arg = argv[argi];
+		char *name = NULL, *sub = NULL;
+		const char *val = NULL;
+		int append = 0;
+		var_scope *scope = NULL;
+		var *v;
+		if (split_assign(arg, &name, &sub, &append, &val)) {
+			v = declare_target(sh, name, &scope, global, 1, (set_mask & V_NAMEREF) != 0);
+			if (apply_attrs(sh, v, set_mask, clear_mask)) {
+				status = 1;
+				free(name);
+				free(sub);
+				continue;
+			}
+			assign_to_var(sh, v, sub, append, val);
+			free(name);
+			free(sub);
+			continue;
+		}
+		/* plain name */
+		v = declare_target(sh, arg, &scope, global, !print_mode, print_mode || (set_mask & V_NAMEREF));
+		if (!v) {
+			status = 1;
+			continue;
+		}
+		if (apply_attrs(sh, v, set_mask, clear_mask))
+			status = 1;
+		if (print_mode)
+			print_decl(v);
+	}
+	return status;
+}
+
+int bi_declare(shell *sh, int argc, char **argv)
+{
+	return declare_core(sh, argc, argv, 0, 0, 0);
+}
+
+int bi_typeset(shell *sh, int argc, char **argv)
+{
+	return declare_core(sh, argc, argv, 0, 0, 0);
+}
+
+int bi_local(shell *sh, int argc, char **argv)
+{
+	return declare_core(sh, argc, argv, 1, 0, 0);
+}
+
+int bi_export(shell *sh, int argc, char **argv)
+{
+	return declare_core(sh, argc, argv, 0, 1, 0);
+}
+
+int bi_readonly(shell *sh, int argc, char **argv)
+{
+	return declare_core(sh, argc, argv, 0, 0, 1);
+}
+
+int bi_unset(shell *sh, int argc, char **argv)
+{
+	int mode_f = 0, mode_v = 0, mode_n = 0;
+	int argi = 1;
+	for (; argi < argc; argi++) {
+		if (argv[argi][0] != '-')
+			break;
+		if (!strcmp(argv[argi], "--")) {
+			argi++;
+			break;
+		}
+		for (char *q = argv[argi] + 1; *q; q++) {
+			if (*q == 'f')
+				mode_f = 1;
+			else if (*q == 'v')
+				mode_v = 1;
+			else if (*q == 'n')
+				mode_n = 1;
+			else {
+				warnx_("unset: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	(void)mode_n;
+	int status = 0;
+	for (; argi < argc; argi++) {
+		char *name = argv[argi];
+		char *sub = NULL;
+		char *br = strchr(name, '[');
+		if (br && !mode_f) {
+			char *rb = strrchr(br, ']');
+			if (rb) {
+				*rb = 0;
+				sub = br + 1;
+				*br = 0;
+			}
+		}
+		var *v = mode_n ? var_find_raw(sh->scope, name) : var_find(sh->scope, name);
+		if (!mode_f && v) {
+			if (v->attrs & V_READONLY) {
+				warnx_("%s: cannot unset: readonly variable", name);
+				status = 1;
+			} else if (sub) {
+				if (v->attrs & V_ASSOC) {
+					for (size_t i = 0; i < v->assoc_len; i++) {
+						if (!strcmp(v->assoc[i].key, sub)) {
+							free(v->assoc[i].key);
+							free(v->assoc[i].val);
+							memmove(&v->assoc[i], &v->assoc[i + 1],
+								(v->assoc_len - i - 1) * sizeof(*v->assoc));
+							v->assoc_len--;
+							break;
+						}
+					}
+				} else {
+					int err = 0;
+					char *subexp = expand_to_string(sh, sub);
+					intmax_t idx = arith_eval(sh, subexp, &err);
+					free(subexp);
+					if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
+						for (size_t i = 0; i < v->array_len; i++) {
+							free(v->array[i]);
+							v->array[i] = NULL;
+						}
+					} else if (idx >= 0 && (size_t)idx < v->array_len) {
+						free(v->array[idx]);
+						v->array[idx] = NULL;
+					}
+				}
+			} else {
+				for (var_scope *s = sh->scope; s; s = s->parent) {
+					if (var_find_local(s, name)) {
+						var_remove(s, name);
+						break;
+					}
+				}
+			}
+		} else if (mode_f || !mode_v) {
+			sh_unset_function(sh, name);
+		}
+	}
+	return status;
+}

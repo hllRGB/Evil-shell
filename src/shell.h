@@ -1,0 +1,109 @@
+#ifndef SH_SHELL_H
+#define SH_SHELL_H
+
+#include "ast.h"
+#include "var.h"
+
+enum { EXN_NONE = 0, EXN_EXIT, EXN_RETURN, EXN_BREAK, EXN_CONTINUE, EXN_ERREXIT, EXN_FATAL, EXN_CMDERR };
+
+typedef struct exn_frame {
+	jmp_buf jb;
+	struct exn_frame *prev;
+	int redir_depth; /* active redirect saves to unwind on catch */
+} exn_frame;
+
+typedef struct func_entry {
+	char *name;
+	command *body;
+	redirect *redirs;
+	struct func_entry *next;
+} func_entry;
+
+typedef struct job {
+	pid_t pid;
+	int status;
+	int done;
+	struct job *next;
+} job;
+
+enum {
+	TRAP_EXIT = 0,
+	TRAP_ERR = -1,
+	TRAP_DEBUG = -2,
+	TRAP_RETURN = -3,
+};
+
+#define SH_MAX_SIG 64
+
+typedef struct trap_entry {
+	int sig;
+	char *action;
+} trap_entry;
+
+typedef struct shell {
+	var_scope *globals;
+	var_scope *scope;
+
+	int last_status;
+	pid_t last_bg_pid;
+	pid_t shell_pid;
+
+	int pipefail;
+	int errexit_ignore;
+
+	char *argv0;
+	char **argv; /* positional parameters */
+	int argc;
+	char **saved_argv;
+	int saved_argc;
+
+	int func_depth;
+	int source_depth;
+	int loop_depth;
+	int interactive;
+	int in_subshell;
+
+	exn_frame *exn;
+	int exn_kind;
+	int exn_code;
+	int exn_count;
+
+	func_entry *functions;
+	job *jobs;
+
+	trap_entry traps[SH_MAX_SIG + 8];
+	int ntrap_entries;
+	volatile sig_atomic_t signal_pending[SH_MAX_SIG];
+
+	int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
+	int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
+	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
+	int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
+	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe;
+	int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
+	int shopt_huponexit;
+
+	unsigned int rand_state;
+	time_t start_time;
+
+	/* hooks into exec.c (avoid header cycles) */
+	char *(*cmdsub)(struct shell *sh, const char *text);
+	pid_t (*spawn_text)(struct shell *sh, const char *text, int in_fd, int out_fd);
+	int (*run_text)(struct shell *sh, const char *text);
+
+	char *last_arg;
+	const char *funcname;
+
+	/* misc runtime state */
+	int subst_status;
+	var_scope *function_scope;
+	arena *cur_arena;
+	int arena_keep;
+} shell;
+
+/* implemented in exec.c: print error and abort current command */
+void sh_error(shell *sh, int status, const char *fmt, ...) PRINTF_FMT(3, 4);
+/* like sh_error but only aborts the current command, not the shell */
+void sh_cmd_error(shell *sh, int status, const char *fmt, ...) PRINTF_FMT(3, 4);
+
+#endif

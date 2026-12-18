@@ -1,0 +1,184 @@
+// vim: set sw=8 ts=8 et:
+/* evil shell 内存管理 (ported from legacy sh-dev) */
+
+#include "memm.h"
+
+static void memory_abort(const char *nonnull name)
+{
+	perror(name);
+	abort();
+}
+
+static void memory_error(const char *nonnull msg)
+{
+	fputs(msg, stderr);
+	abort();
+}
+
+/* discard ok */ static size_t stfreeblocks(STBLOCK_T *nonnull block)
+{
+	auto this = block;
+	auto next = block->next;
+	size_t total_size = 0;
+	while (next) {
+		total_size += this->capa - this->body;
+		xfree(this);
+		this = next;
+		next = this->next;
+	}
+	total_size += this->capa - this->body;
+	xfree(this);
+	return total_size;
+}
+
+/* body is 8-byte aligned (libc malloc guarantee, STBLOCK_T is 4*8 bytes) */
+nodiscard static STBLOCK_T *nonnull stnewblk(size_t size)
+{
+	STBLOCK_T *nonnull block = xmalloc(sizeof(STBLOCK_T) + size);
+	block->capa = (block->body = (uint8_t *nonnull)(block + 1)) + size;
+	block->next = nullptr;
+	block->top = block->body;
+	return block;
+}
+
+// ----------------------------------------------------------------------------------------------------
+
+nodiscard STAREA_T *nonnull stnew(void)
+{
+	auto area = (STAREA_T *nonnull)xmalloc(sizeof(STAREA_T));
+	area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
+	area->flush_size = STALLOC_BLOCK_SIZE;
+	return area;
+}
+
+void stinit(STAREA_T *nonnull area)
+{
+	area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
+	area->flush_size = STALLOC_BLOCK_SIZE;
+}
+
+void stclear(STAREA_T *nonnull area)
+{
+	if (area->blocks)
+		stfreeblocks(area->blocks);
+	area->blocks = nullptr;
+	area->lastblock = nullptr;
+	area->flush_size = 0;
+}
+
+/* no size overflow handling: triggering it is too hard. */
+nodiscard void *nonnull stalloc(STAREA_T *nonnull area, size_t size)
+{
+	if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
+		if (UNLIKELY(area->lastblock->next) &&
+		    LIKELY(area->lastblock->next->body + size <= area->lastblock->next->capa)) {
+			// for checkpoint: every rewound block has top == body
+			area->lastblock = area->lastblock->next;
+		} else {
+			auto subsequent = area->lastblock->next;
+			area->lastblock = area->lastblock->next = stnewblk(size > area->flush_size ? size : area->flush_size);
+			area->lastblock->next = subsequent;
+		}
+	}
+	auto ptr = area->lastblock->top;
+	area->lastblock->top += size;
+	return ptr;
+}
+
+nodiscard STCHECKPOINT_T stcheckpoint(STAREA_T *nonnull area)
+{
+	return (STCHECKPOINT_T){ area->lastblock, area->lastblock->top };
+}
+
+void strewind(STAREA_T *nonnull area, STCHECKPOINT_T cp)
+{
+	area->lastblock = cp.blk;
+	area->lastblock->top = cp.ptr;
+	auto theblock = area->lastblock->next;
+	while (theblock) {
+		theblock->top = theblock->body;
+		theblock = theblock->next;
+	}
+}
+
+/* like stalloc but returns nullptr instead of chaining a new block.
+ * only valid for the most recent stalloc/stgrow region. */
+nodiscard void *nullable stgrow(STAREA_T *nonnull area, size_t size)
+{
+	if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
+		return nullptr;
+	}
+	auto ptr = area->lastblock->top;
+	area->lastblock->top += size;
+	return ptr;
+}
+
+/* Note: 1 <= align <= 8 (new blocks are 8-byte aligned) */
+nodiscard always_inline void *nonnull stalignalloc(STAREA_T *nonnull area, size_t size, uint8_t align)
+{
+	area->lastblock->top = (uint8_t *nonnull)(((uint64_t)area->lastblock->top + align - 1) & ~(align - 1));
+	// align first, then try to allocate
+	// if it does not fit, a fresh block is 8-byte aligned anyway, hence 1 <= align <= 8
+	return stalloc(area, size);
+}
+
+void stflush(STAREA_T *nonnull area)
+{
+	if (UNLIKELY(area->blocks->next)) {
+		area->flush_size = stfreeblocks(area->blocks);
+		area->flush_size = area->flush_size > (8UL << 20) ? (8UL << 20) : area->flush_size;
+		area->lastblock = area->blocks = stnewblk(area->flush_size);
+	} else {
+		area->blocks->top = area->blocks->body;
+	}
+}
+
+always_inline void stdestroy(STAREA_T *nonnull area)
+{
+	stfreeblocks(area->blocks);
+	xfree(area);
+}
+
+nodiscard always_inline void *nonnull xmalloc(size_t size)
+{
+	void *ptr = malloc(size);
+	if (UNLIKELY(ptr == nullptr)) {
+		memory_abort("xmalloc");
+	}
+	return ptr;
+}
+
+nodiscard always_inline void *nonnull xaligned_alloc(size_t alignment, size_t size)
+{
+	void *ptr = aligned_alloc(alignment, size);
+	if (UNLIKELY(ptr == nullptr)) {
+		memory_abort("xaligned_alloc");
+	}
+	return ptr;
+}
+
+nodiscard always_inline void *nonnull xcalloc(size_t count, size_t size)
+{
+	void *ptr = calloc(count, size);
+	if (ptr == nullptr) {
+		memory_abort("xcalloc");
+	}
+	return ptr;
+}
+
+nodiscard always_inline void *nonnull xrealloc(void *nonnull ptr, size_t size)
+{
+	if (UNLIKELY(size == 0)) {
+		memory_error("xmalloc: size cannot be zero.");
+	}
+	void *new_ptr = realloc(ptr, size);
+	if (UNLIKELY(new_ptr == nullptr)) {
+		memory_abort("xrealloc");
+	}
+	return new_ptr;
+}
+
+always_inline void xfree(void *nonnull ptr)
+{
+	free(ptr);
+}

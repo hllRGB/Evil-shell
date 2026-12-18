@@ -1,0 +1,273 @@
+#include "builtins.h"
+
+#include "expand.h"
+#include "var.h"
+
+#include <inttypes.h>
+
+static void utf8_put(strbuf *out, unsigned long v)
+{
+	if (v < 0x80) {
+		sb_putc(out, (int)v);
+	} else if (v < 0x800) {
+		sb_putc(out, 0xC0 | (int)(v >> 6));
+		sb_putc(out, 0x80 | (int)(v & 0x3F));
+	} else if (v < 0x10000) {
+		sb_putc(out, 0xE0 | (int)(v >> 12));
+		sb_putc(out, 0x80 | (int)((v >> 6) & 0x3F));
+		sb_putc(out, 0x80 | (int)(v & 0x3F));
+	} else {
+		sb_putc(out, 0xF0 | (int)(v >> 18));
+		sb_putc(out, 0x80 | (int)((v >> 12) & 0x3F));
+		sb_putc(out, 0x80 | (int)((v >> 6) & 0x3F));
+		sb_putc(out, 0x80 | (int)(v & 0x3F));
+	}
+}
+
+/* decode one backslash escape at *pp; returns 1 if \c was seen (stop output) */
+static int put_escape(const char **pp, strbuf *out)
+{
+	const char *p = *pp;
+	p++; /* backslash */
+	char c = *p;
+	if (!c) {
+		sb_putc(out, '\\');
+		*pp = p;
+		return 0;
+	}
+	p++;
+	switch (c) {
+	case 'a': sb_putc(out, '\a'); break;
+	case 'b': sb_putc(out, '\b'); break;
+	case 'e':
+	case 'E': sb_putc(out, 27); break;
+	case 'f': sb_putc(out, '\f'); break;
+	case 'n': sb_putc(out, '\n'); break;
+	case 'r': sb_putc(out, '\r'); break;
+	case 't': sb_putc(out, '\t'); break;
+	case 'v': sb_putc(out, '\v'); break;
+	case '\\': sb_putc(out, '\\'); break;
+	case '"': sb_putc(out, '"'); break;
+	case '\'': sb_putc(out, '\''); break;
+	case 'c':
+		*pp = p;
+		return 1;
+	case 'x': {
+		int v = 0, k = 0;
+		while (k < 2 && isxdigit((unsigned char)*p)) {
+			v = v * 16 + (isdigit((unsigned char)*p) ? *p - '0' : tolower((unsigned char)*p) - 'a' + 10);
+			p++;
+			k++;
+		}
+		sb_putc(out, v);
+		break;
+	}
+	case 'u':
+	case 'U': {
+		int max = c == 'u' ? 4 : 8;
+		unsigned long v = 0;
+		int k = 0;
+		while (k < max && isxdigit((unsigned char)*p)) {
+			v = v * 16 + (isdigit((unsigned char)*p) ? *p - '0' : tolower((unsigned char)*p) - 'a' + 10);
+			p++;
+			k++;
+		}
+		utf8_put(out, v);
+		break;
+	}
+	default:
+		if (c >= '0' && c <= '7') {
+			int v = c - '0';
+			int k = 1;
+			while (k < 3 && *p >= '0' && *p <= '7') {
+				v = v * 8 + (*p - '0');
+				p++;
+				k++;
+			}
+			sb_putc(out, v);
+		} else {
+			sb_putc(out, '\\');
+			sb_putc(out, c);
+		}
+	}
+	*pp = p;
+	return 0;
+}
+
+static char *q_quote(const char *s)
+{
+	if (!*s)
+		return xstrdup("''");
+	int has_ctrl = 0;
+	for (const char *p = s; *p; p++)
+		if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+			has_ctrl = 1;
+			break;
+		}
+	if (has_ctrl) {
+		strbuf b;
+		sb_init(&b);
+		sb_puts(&b, "$'");
+		for (const char *p = s; *p; p++) {
+			char c = *p;
+			switch (c) {
+			case '\n': sb_puts(&b, "\\n"); break;
+			case '\t': sb_puts(&b, "\\t"); break;
+			case '\r': sb_puts(&b, "\\r"); break;
+			case '\a': sb_puts(&b, "\\a"); break;
+			case '\b': sb_puts(&b, "\\b"); break;
+			case '\f': sb_puts(&b, "\\f"); break;
+			case '\v': sb_puts(&b, "\\v"); break;
+			case '\\': sb_puts(&b, "\\\\"); break;
+			case '\'': sb_puts(&b, "\\'"); break;
+			default:
+				if ((unsigned char)c < 0x20 || c == 0x7f)
+					sb_printf(&b, "\\%03o", (unsigned char)c);
+				else
+					sb_putc(&b, c);
+				break;
+			}
+		}
+		sb_putc(&b, '\'');
+		return sb_finish(&b);
+	}
+	strbuf b;
+	sb_init(&b);
+	for (const char *p = s; *p; p++) {
+		if (!(isalnum((unsigned char)*p) || strchr("_@%+=:,./-", *p)))
+			sb_putc(&b, '\\');
+		sb_putc(&b, *p);
+	}
+	return sb_finish(&b);
+}
+
+int bi_printf(shell *sh, int argc, char **argv)
+{
+	if (argc < 2) {
+		warnx_("printf: usage: printf [-v var] format [arguments]");
+		return 2;
+	}
+	int argi = 1;
+	const char *varname = NULL;
+	if (argi < argc && !strcmp(argv[argi], "--")) {
+		argi++;
+	} else if (argi + 1 < argc && !strcmp(argv[argi], "-v")) {
+		varname = argv[argi + 1];
+		argi += 2;
+	}
+	if (argi >= argc) {
+		warnx_("printf: usage: printf [-v var] format [arguments]");
+		return 2;
+	}
+	const char *fmt = argv[argi++];
+	strbuf out;
+	sb_init(&out);
+
+	do {
+		const char *p = fmt;
+		while (*p) {
+			if (*p == '\\') {
+				if (put_escape(&p, &out))
+					goto done;
+				continue;
+			}
+			if (*p != '%') {
+				sb_putc(&out, *p++);
+				continue;
+			}
+			if (p[1] == '%') {
+				sb_putc(&out, '%');
+				p += 2;
+				continue;
+			}
+			char spec[64];
+			int n = 0;
+			spec[n++] = '%';
+			p++;
+			while (*p && strchr("#0-+ '", *p))
+				spec[n++] = *p++;
+			while (*p && isdigit((unsigned char)*p))
+				spec[n++] = *p++;
+			if (*p == '.') {
+				spec[n++] = *p++;
+				while (*p && isdigit((unsigned char)*p))
+					spec[n++] = *p++;
+			}
+			while (*p && strchr("hlLjzt", *p))
+				p++;
+			char conv = *p ? *p++ : 0;
+			const char *arg = argi < argc ? argv[argi++] : "";
+			char *endp = NULL;
+			switch (conv) {
+			case 's':
+				spec[n++] = 's';
+				spec[n] = 0;
+				sb_printf(&out, spec, arg);
+				break;
+			case 'b': {
+				const char *q = arg;
+				while (*q) {
+					if (*q == '\\') {
+						if (put_escape(&q, &out))
+							break;
+					} else {
+						sb_putc(&out, *q++);
+					}
+				}
+				break;
+			}
+			case 'q': {
+				char *qq = q_quote(arg);
+				sb_puts(&out, qq);
+				free(qq);
+				break;
+			}
+			case 'd':
+			case 'i':
+				spec[n++] = 'j';
+				spec[n++] = 'd';
+				spec[n] = 0;
+				sb_printf(&out, spec, (intmax_t)strtoimax(arg, &endp, 0));
+				break;
+			case 'u':
+			case 'o':
+			case 'x':
+			case 'X':
+				spec[n++] = 'j';
+				spec[n++] = conv;
+				spec[n] = 0;
+				sb_printf(&out, spec, (uintmax_t)strtoumax(arg, &endp, 0));
+				break;
+			case 'c':
+				sb_putc(&out, arg[0]);
+				break;
+			case 'f':
+			case 'F':
+			case 'e':
+			case 'E':
+			case 'g':
+			case 'G':
+				spec[n++] = conv == 'F' ? 'f' : conv;
+				spec[n] = 0;
+				sb_printf(&out, spec, strtod(arg, &endp));
+				break;
+			default:
+				sb_putc(&out, '%');
+				if (conv)
+					sb_putc(&out, conv);
+				break;
+			}
+		}
+	} while (argi < argc);
+
+done:
+	if (varname) {
+		assign_name_value(sh, varname, out.s ? out.s : "");
+	} else {
+		if (out.len)
+			fwrite(out.s, 1, out.len, stdout);
+	}
+	sb_free(&out);
+	fflush(stdout);
+	return 0;
+}
