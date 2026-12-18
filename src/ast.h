@@ -4,7 +4,8 @@
 #include "util.h"
 
 typedef struct word {
-	char *text; /* raw text, quotes preserved */
+	char *text;	       /* raw text, quotes preserved */
+	struct word *alt_next; /* brace-expanded alternatives (parse time) */
 } word;
 
 typedef struct word_list {

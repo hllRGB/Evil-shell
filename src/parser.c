@@ -1,5 +1,7 @@
 #include "parser.h"
 
+#include "brace.h"
+
 #include <stdarg.h>
 
 typedef struct stopset {
@@ -172,7 +174,25 @@ static word *new_word(parser *p, const char *text)
 {
 	word *w = arena_alloc(p->a, sizeof(*w));
 	w->text = arena_strdup(p->a, text);
+	w->alt_next = NULL;
 	return w;
+}
+
+/* brace-expanded alternatives of one word (context decides whether
+ * brace expansion applies at all) */
+static word *new_word_braced(parser *p, const char *text)
+{
+	strvec alts;
+	sv_init(&alts);
+	brace_expand(text, &alts);
+	word *head = NULL, **tail = &head;
+	for (size_t i = 0; i < alts.len; i++) {
+		word *w = new_word(p, alts.v[i]);
+		*tail = w;
+		tail = &w->alt_next;
+	}
+	sv_free(&alts);
+	return head;
 }
 
 static word_list *new_word_list(parser *p, word *w)
@@ -226,6 +246,7 @@ static command *parse_pipeline(parser *p);
 static command *parse_command(parser *p);
 static command *parse_simple_command(parser *p);
 static redirect *parse_redirect(parser *p);
+static void append_braced_words(parser *p, word_list ***tailp, const char *text);
 static void parse_trailing_redirects(parser *p, command *c);
 
 /* ---------- redirects ---------- */
@@ -303,7 +324,11 @@ static redirect *parse_redirect(parser *p)
 	advance(p);
 	if (p->tok.type != TOK_WORD)
 		perror_tok(p, &p->tok, "expected word after redirection, got %s", tok_name(&p->tok));
-	r->target = new_word(p, p->tok.text);
+	/* heredoc delimiters and here-strings are not brace-expanded */
+	if (r->type == REDIR_HEREDOC || r->type == REDIR_HERESTR)
+		r->target = new_word(p, p->tok.text);
+	else
+		r->target = new_word_braced(p, p->tok.text);
 	if (r->type == REDIR_HEREDOC) {
 		r->hdoc_expand = !p->tok.quoted;
 		if (p->hdq_len == p->hdq_cap) {
@@ -437,9 +462,7 @@ static word_list *parse_word_items(parser *p)
 {
 	word_list *head = NULL, **tail = &head;
 	while (p->tok.type == TOK_WORD) {
-		word_list *wl = new_word_list(p, new_word(p, p->tok.text));
-		*tail = wl;
-		tail = &wl->next;
+		append_braced_words(p, &tail, p->tok.text);
 		advance(p);
 	}
 	return head;
@@ -939,6 +962,47 @@ static int is_array_assign_word(const char *text)
 	return q[0] == '=' && q[1] == '\0';
 }
 
+/* name=, name+=, name[sub]= ... (prefix assignment shape) */
+static int word_is_assignment(const char *s)
+{
+	if (!(isalpha((unsigned char)*s) || *s == '_'))
+		return 0;
+	while (isalnum((unsigned char)*s) || *s == '_')
+		s++;
+	if (*s == '[') {
+		int depth = 0;
+		while (*s) {
+			if (*s == '[') {
+				depth++;
+			} else if (*s == ']') {
+				depth--;
+				if (depth == 0) {
+					s++;
+					break;
+				}
+			}
+			s++;
+		}
+	}
+	if (*s == '+')
+		s++;
+	return *s == '=';
+}
+
+/* append each brace alternative as its own word_list node */
+static void append_braced_words(parser *p, word_list ***tailp, const char *text)
+{
+	word *chain = new_word_braced(p, text);
+	while (chain) {
+		word *next = chain->alt_next;
+		chain->alt_next = NULL;
+		word_list *wl = new_word_list(p, chain);
+		**tailp = wl;
+		*tailp = &wl->next;
+		chain = next;
+	}
+}
+
 static elem *parse_array_assign(parser *p)
 {
 	char *name = arena_strdup(p->a, p->tok.text);
@@ -962,9 +1026,7 @@ static elem *parse_array_assign(parser *p)
 		}
 		if (p->tok.type != TOK_WORD)
 			perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
-		word_list *wl = new_word_list(p, new_word(p, p->tok.text));
-		*tail = wl;
-		tail = &wl->next;
+		append_braced_words(p, &tail, p->tok.text);
 		advance(p);
 	}
 	advance(p); /* ) */
@@ -980,6 +1042,7 @@ static elem *parse_array_assign(parser *p)
 static command *parse_simple_command(parser *p)
 {
 	elem *head = NULL, **tail = &head;
+	int have_cmd = 0;
 	for (;;) {
 		if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
 			redirect *r = parse_redirect(p);
@@ -1000,7 +1063,10 @@ static command *parse_simple_command(parser *p)
 				tail = &e->next;
 				continue;
 			}
-			word *w = new_word(p, cur.text);
+			int is_assign = !have_cmd && word_is_assignment(cur.text);
+			word *w = is_assign ? new_word(p, cur.text) : new_word_braced(p, cur.text);
+			if (!is_assign)
+				have_cmd = 1;
 			advance(p);
 			elem *e = arena_alloc(p->a, sizeof(*e));
 			memset(e, 0, sizeof(*e));

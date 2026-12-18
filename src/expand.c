@@ -1,6 +1,7 @@
 #include "expand.h"
 
 #include "arith.h"
+#include "brace.h"
 #include "pattern.h"
 
 #include <glob.h>
@@ -304,6 +305,16 @@ static void split_amble(const char *text, size_t start, size_t end, int dotdot, 
 }
 
 static void brace_expand_rec(const char *text, size_t len, strvec *out, int depth, int *count);
+
+void brace_expand(const char *text, strvec *out)
+{
+	if (!strchr(text, '{')) {
+		sv_push(out, xstrdup(text));
+		return;
+	}
+	int count = 0;
+	brace_expand_rec(text, strlen(text), out, 0, &count);
+}
 
 static void brace_expand_add(const char *text, size_t len, strvec *out, int depth, int *count)
 {
@@ -2184,16 +2195,9 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 
 void expand_word(shell *sh, const char *text, int flags, strvec *out)
 {
-	strvec bwords;
-	sv_init(&bwords);
-	int count = 0;
-	if (strchr(text, '{'))
-		brace_expand_rec(text, strlen(text), &bwords, 0, &count);
-	else
-		sv_push(&bwords, xstrdup(text));
-
-	for (size_t bi = 0; bi < bwords.len; bi++) {
-		const char *w = bwords.v[bi];
+	/* brace expansion happens at parse time (parser.c); no re-scan here */
+	{
+		const char *w = text;
 		xfields xf = { 0 };
 		expctx e = {
 			.sh = sh,
@@ -2232,7 +2236,6 @@ void expand_word(shell *sh, const char *text, int flags, strvec *out)
 		xf_free(&xf);
 		xf_free(&split);
 	}
-	sv_free(&bwords);
 }
 
 char *expand_pattern(shell *sh, const char *text, unsigned char **qmask)

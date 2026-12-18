@@ -419,7 +419,8 @@ static char *expand_redirect_target(shell *sh, word *w, int split)
 	int flags = XF_TILDE;
 	if (split)
 		flags |= XF_SPLIT | XF_GLOB;
-	expand_word(sh, w->text, flags, &v);
+	for (word *alt = w; alt; alt = alt->alt_next)
+		expand_word(sh, alt->text, flags, &v);
 	if (v.len > 1) {
 		sv_free(&v);
 		warnx_("%s: ambiguous redirect", w->text);
@@ -1769,16 +1770,15 @@ static int exec_simple(shell *sh, command *c)
 			}
 			continue;
 		}
-		word *w = e->u.w;
-		if (!cmd_seen && assignment_eq(w->text)) {
-			assign_item *ai = make_assign_item(sh, w->text);
-			*atail = ai;
-			atail = &ai->next;
-			continue;
-		}
-		if (cmd_seen && words.len > 0) {
-			const char *cn = words.v[0];
-			if (is_decl_builtin(cn) && assignment_eq(w->text)) {
+		for (word *w = e->u.w; w; w = w->alt_next) {
+			if (!cmd_seen && assignment_eq(w->text)) {
+				assign_item *ai = make_assign_item(sh, w->text);
+				*atail = ai;
+				atail = &ai->next;
+				continue;
+			}
+			if (cmd_seen && words.len > 0 && is_decl_builtin(words.v[0]) &&
+			    assignment_eq(w->text)) {
 				/* assignment arguments to declaration builtins:
 				 * no field splitting / globbing */
 				const char *eq = assignment_eq(w->text);
@@ -1791,9 +1791,9 @@ static int exec_simple(shell *sh, command *c)
 				free(rhs);
 				continue;
 			}
+			cmd_seen = 1;
+			expand_word(sh, w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
 		}
-		cmd_seen = 1;
-		expand_word(sh, w->text, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
 	}
 
 	if (sh->opt_xtrace) {

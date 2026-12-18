@@ -66,17 +66,19 @@ static void print_decl(var *v)
 		for (size_t i = 0; i < v->array_len; i++) {
 			if (!v->array[i])
 				continue;
+			if (i)
+				putchar(' ');
 			printf("[%zu]=", i);
 			print_quoted(v->array[i]);
-			putchar(' ');
 		}
 		printf(")");
 	} else if (v->attrs & V_ASSOC) {
 		printf("=(");
 		for (size_t i = 0; i < v->assoc_len; i++) {
+			if (i)
+				putchar(' ');
 			printf("[%s]=", v->assoc[i].key);
 			print_quoted(v->assoc[i].val);
-			putchar(' ');
 		}
 		printf(")");
 	} else if (v->value) {
