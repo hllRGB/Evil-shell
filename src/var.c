@@ -145,6 +145,8 @@ var *var_find_local(var_scope *s, const char *name)
 	return var_deref(s, var_find_local_raw(s, name));
 }
 
+static unsigned long var_id_counter;
+
 var *var_create(var_scope *s, const char *name)
 {
 	var *v = var_find_local(s, name);
@@ -153,6 +155,7 @@ var *var_create(var_scope *s, const char *name)
 	unsigned long h = hash_str(name) % s->nbuckets;
 	v = xcalloc(1, sizeof(*v));
 	v->name = xstrdup(name);
+	v->id = ++var_id_counter;
 	v->next = s->buckets[h];
 	s->buckets[h] = v;
 	s->count++;

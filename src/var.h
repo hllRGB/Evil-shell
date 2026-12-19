@@ -28,6 +28,7 @@ typedef struct var {
 	size_t assoc_len;
 	size_t assoc_cap;
 	int attrs;
+	unsigned long id; /* unique per var, guards stale pointers */
 	struct var *next;
 } var;
 

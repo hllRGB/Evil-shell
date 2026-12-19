@@ -1384,11 +1384,17 @@ typedef struct arr_save {
 	char **arr;
 	size_t len;
 	var *v;
+	const char *name;
+	char **installed; /* array this frame installed in v */
+	unsigned long id; /* v's id at push time */
 } arr_save;
 
 static arr_save arr_push(shell *sh, const char *varname, const char *value)
 {
 	arr_save sv = { 0 };
+	/* unset FUNCNAME disables it for good (bash) */
+	if (!strcmp(varname, "FUNCNAME") && sh->funcname_disabled)
+		return sv;
 	var *bsv = var_find(sh->scope, varname);
 	if (bsv && (bsv->attrs & V_ARRAY)) {
 		sv.arr = bsv->array;
@@ -1404,19 +1410,27 @@ static arr_save arr_push(shell *sh, const char *varname, const char *value)
 	bsv->array = na;
 	bsv->array_len = sv.len + 1;
 	sv.v = bsv;
+	sv.name = varname;
+	sv.installed = na;
+	sv.id = bsv->id;
 	return sv;
 }
 
 static void arr_pop(shell *sh, arr_save *sv)
 {
-	(void)sh;
 	if (!sv->v)
 		return;
-	for (size_t i = 0; i < sv->v->array_len; i++)
-		free(sv->v->array[i]);
-	free(sv->v->array);
-	sv->v->array = sv->arr;
-	sv->v->array_len = sv->len;
+	/* the variable may have been unset or rebound since: never touch a
+	 * stale pointer, and never free an array someone else owns */
+	var *cur = var_find_raw(sh->scope, sv->name);
+	if (!cur || cur != sv->v || cur->id != sv->id ||
+	    cur->array != sv->installed)
+		return;
+	for (size_t i = 0; i < cur->array_len; i++)
+		free(cur->array[i]);
+	free(cur->array);
+	cur->array = sv->arr;
+	cur->array_len = sv->len;
 }
 
 static int procsub_mark(shell *sh);

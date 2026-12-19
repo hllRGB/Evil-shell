@@ -700,6 +700,17 @@ int bi_unset(shell *sh, int argc, char **argv)
 				*br = 0;
 			}
 		}
+		if (!mode_f && !sub && !strcmp(name, "BASH_SOURCE")) {
+			warnx_("unset: %s: cannot unset", name);
+			status = 1;
+			continue;
+		}
+		if (!mode_f && !mode_n && !sub && !strcmp(name, "FUNCNAME")) {
+			/* bash: FUNCNAME is gone for good */
+			sh->funcname_disabled = 1;
+			unset_entry(sh, name, 0);
+			continue;
+		}
 	/* unset of a nameref unsets the referenced variable (bash) */
 		var *raw = var_find_raw(sh->scope, name);
 		if (!mode_f && !mode_n && raw && (raw->attrs & V_NAMEREF)) {

@@ -129,4 +129,14 @@ echo "== special option strings =="
 echo "bashopts-set=${BASHOPTS:+yes}"
 echo "shellopts-set=${SHELLOPTS:+yes}"
 
+echo "== unset: FUNCNAME is gone for good =="
+( unset FUNCNAME; f_uf() { echo "in=[${FUNCNAME[*]}]"; }; f_uf; echo "out=[${FUNCNAME[*]}]" )
+echo "parent=[${FUNCNAME[*]}]"
+
+echo "== unset: BASH_SOURCE cannot be unset =="
+( unset BASH_SOURCE; echo "st=$?" )
+
+echo "== unset: -n FUNCNAME keeps it =="
+( unset -n FUNCNAME; f_un() { echo "n=${FUNCNAME[0]}"; }; f_un )
+
 echo done
