@@ -2470,6 +2470,11 @@ int exec_command(shell *sh, command *c)
 			c->type != CMD_SELECT && c->type != CMD_TIME &&
 			c->type != CMD_COPROC;
 	sh->last_status = st;
+	/* bash refreshes PIPESTATUS for simple commands, subshells and
+	 * arithmetic/conditional commands (pipelines set it themselves) */
+	if (c->type == CMD_SIMPLE || c->type == CMD_SUBSHELL ||
+	    c->type == CMD_ARITH || c->type == CMD_COND)
+		set_pipestatus(sh, &st, 1);
 	if (check && st != 0 && !sh->errexit_ignore) {
 		if (err_check)
 			run_err_trap(sh);

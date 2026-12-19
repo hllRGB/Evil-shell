@@ -188,6 +188,15 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== PIPESTATUS after simple/compound commands =="
+false; echo "${PIPESTATUS[@]}"
+if false; then :; fi; echo "${PIPESTATUS[@]}"
+true; ( false ); echo "${PIPESTATUS[@]}"
+(( 0 )); echo "${PIPESTATUS[@]}"
+! false; echo "${PIPESTATUS[@]}"
+x=1; echo "${PIPESTATUS[@]}"
+false | true; echo "${PIPESTATUS[@]}"
+
 echo "== shopt: query status =="
 ( shopt extglob >/dev/null; echo "st=$?" )
 ( shopt -s extglob; shopt extglob >/dev/null; echo "st=$?" )
