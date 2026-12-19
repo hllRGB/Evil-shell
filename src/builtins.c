@@ -938,18 +938,43 @@ int bi_kill(shell *sh, int argc, char **argv)
 	int sig = SIGTERM;
 	int i = 1;
 	if (i < argc && (!strcmp(argv[i], "-l") || !strcmp(argv[i], "-L"))) {
-		if (i + 1 < argc) {
-			int n = atoi(argv[i + 1]);
-			if (n > 0)
-				printf("%s\n", signal_name(n));
-			else
-				printf("%d\n", n);
-		} else {
+		i++;
+		if (i >= argc) {
 			for (size_t k = 0; k < sizeof(signames) / sizeof(signames[0]); k++)
 				printf("%s ", signames[k].name);
 			printf("\n");
+			return 0;
 		}
-		return 0;
+		int status = 0;
+		for (; i < argc; i++) {
+			const char *a = argv[i];
+			char *end = NULL;
+			long n = strtol(a, &end, 10);
+			if (*a && end && !*end) {
+				if (n == 0) {
+					printf("EXIT\n");
+					continue;
+				}
+				if (n > 128)
+					n -= 128; /* exit status 128+N */
+				const char *nm = (n > 0 && n < 128) ? signal_name((int)n) : "?";
+				if (!strcmp(nm, "?")) {
+					warnx_("kill: %s: invalid signal specification", a);
+					status = 1;
+				} else {
+					printf("%s\n", nm);
+				}
+			} else {
+				int sn = parse_trap_signal(a);
+				if (sn == -999) {
+					warnx_("kill: %s: invalid signal specification", a);
+					status = 1;
+				} else {
+					printf("%d\n", sn);
+				}
+			}
+		}
+		return status;
 	}
 	if (i < argc && !strcmp(argv[i], "-s") && i + 1 < argc) {
 		int s = parse_trap_signal(argv[i + 1]);
