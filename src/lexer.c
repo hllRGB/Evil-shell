@@ -42,6 +42,15 @@ static const char *scan_word_end(lexer *lx, const char *p, const char *end)
 		} else if (c == '`') {
 			p = scan_skip_bt(p, end);
 		} else if (c == '$') {
+			if (p + 2 < end && p[1] == '{' && funsub_char((unsigned char)p[2]) &&
+			    lx->scan_funsub) {
+				size_t start = (size_t)(p - lx->input);
+				size_t r = lx->scan_funsub(lx->owner, start);
+				if (r > start && r <= lx->len) {
+					p = lx->input + r;
+					continue;
+				}
+			}
 			if (p + 1 < end && p[1] == '(' && !(p + 2 < end && p[2] == '(') &&
 			    lx->scan_cmdsub) {
 				size_t start = (size_t)(p - lx->input);
@@ -249,6 +258,14 @@ token lexer_next(lexer *lx)
 
 		size_t start = lx->pos;
 		char c = lx->input[lx->pos];
+
+		if (lx->funsub_mode && c == '}') {
+			/* the closing brace of \${ command; } */
+			lx->pos++;
+			token tok = make_token(lx, TOK_WORD, start, lx->pos);
+			tok.text = arena_strndup(lx->a, "}", 1);
+			return tok;
+		}
 
 		if (c == '\n') {
 			lx->pos++;

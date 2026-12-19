@@ -67,11 +67,13 @@ typedef struct lexer {
 
 	int expect_hd;
 	int expect_hd_strip;
+	int funsub_mode; /* inside \${ command; }: leading '}' is its own word */
 
 	/* optional parser hook: returns the absolute offset just past the
 	 * matching `)' of a `$(` at `start', or 0 when it cannot tell. */
 	void *owner;
 	size_t (*scan_cmdsub)(void *owner, size_t start);
+	size_t (*scan_funsub)(void *owner, size_t start);
 } lexer;
 
 void lexer_init(lexer *nonnull lx, arena *nonnull a, const char *nonnull input, size_t len);

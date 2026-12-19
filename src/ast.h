@@ -29,6 +29,7 @@ typedef struct word_part {
 	struct word_part *next;
 	we_type type;
 	unsigned quoted : 1; /* produced inside double quotes */
+	unsigned nofork : 1; /* \${| cmd; }: run in the current shell */
 	union {
 		struct {
 			char *text;

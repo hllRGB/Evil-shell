@@ -60,6 +60,12 @@ size_t mb_char_bytes(const char *s);
 size_t mb_str_len(const char *s);
 size_t mb_byte_off(const char *s, size_t char_idx);
 
+/* first char after ${ that makes it a command substitution (bash) */
+static inline int funsub_char(int c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '|' || c == '(';
+}
+
 /* ---- escape decoding ---- */
 char *decode_escapes(const char *s);
 /* decode a $'...' body; p points after the opening quote, out_end after close */

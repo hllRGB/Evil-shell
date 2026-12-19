@@ -1253,6 +1253,30 @@ static int parse_sub_ast(parser *p, const char *text, size_t len, size_t inner_o
 	return 1;
 }
 
+/* parse a ${ command; } funsub body; stops at the closing } */
+static int parse_sub_ast_funsub(parser *p, const char *text, size_t len, size_t inner_off,
+				size_t *close_out, command **ast_out)
+{
+	arena_checkpoint cp = arena_save(p->a);
+	parser sp;
+	parser_init(&sp, p->a, text + inner_off, len - inner_off);
+	sp.lx.funsub_mode = 1;
+	static const char *const stopw[] = { "}", NULL };
+	stopset ss = { stopw, NULL };
+	if (setjmp(sp.jb)) {
+		arena_restore(p->a, cp);
+		return 0;
+	}
+	command *ast = parse_list(&sp, &ss);
+	if (!is_word(&sp.tok, "}")) {
+		arena_restore(p->a, cp);
+		return 0;
+	}
+	*close_out = inner_off + sp.tok.start;
+	*ast_out = ast;
+	return 1;
+}
+
 /* lexer hook: speculatively parse a $(...) to find its real end.
  * The arena is rewound; the ast is discarded (compile_word re-parses). */
 static size_t parser_scan_cmdsub(void *owner, size_t start)
@@ -1262,6 +1286,19 @@ static size_t parser_scan_cmdsub(void *owner, size_t start)
 	size_t close = 0;
 	command *ast = NULL;
 	int ok = parse_sub_ast(p, p->input + start, p->len - start, 2, &close, 0, &ast);
+	arena_restore(p->a, cp);
+	return ok ? start + close + 1 : 0;
+}
+
+/* lexer hook: same for the ${ command; } form */
+static size_t parser_scan_funsub(void *owner, size_t start)
+{
+	parser *p = owner;
+	arena_checkpoint cp = arena_save(p->a);
+	size_t close = 0;
+	command *ast = NULL;
+	size_t inner = (start + 2 < p->len && p->input[start + 2] == '|') ? 3 : 2;
+	int ok = parse_sub_ast_funsub(p, p->input + start, p->len - start, inner, &close, &ast);
 	arena_restore(p->a, cp);
 	return ok ? start + close + 1 : 0;
 }
@@ -1314,6 +1351,19 @@ static const char *compile_dollar(cwctx *c, const char *s, const char *end)
 		return q;
 	}
 
+	if (n == '{' && s + 2 < end && funsub_char((unsigned char)s[2])) {
+		/* ${ command; }: command substitution */
+		size_t inner = s[2] == '|' ? 3 : 2;
+		size_t close = 0;
+		command *ast = NULL;
+		if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast)) {
+			word_part *part = cw_emit(c, WE_CMDSUB);
+			part->u.cmdsub.ast = ast;
+			if (s[2] == '|')
+				part->nofork = 1;
+			return s + close + 1;
+		}
+	}
 	if (n == '{') {
 		const char *close = s + 2;
 		int depth = 0;
@@ -1620,6 +1670,7 @@ void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base
 		p->lx.line = base_line; /* line numbers inherit from the caller */
 	p->lx.owner = p;
 	p->lx.scan_cmdsub = parser_scan_cmdsub;
+	p->lx.scan_funsub = parser_scan_funsub;
 	next_token(p);
 }
 

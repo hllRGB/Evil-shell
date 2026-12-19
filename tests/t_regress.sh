@@ -120,4 +120,9 @@ echo "empty-arith=$(( ))"
 x=abcdef
 echo "empty-offset=[${x::2}]"
 
+echo "== funsub =="
+x=${ echo hi; }; echo "[$x]"
+echo "[${ echo a; echo b; }]"
+v=1; ${| v=2; }; echo "nofork=$v"
+
 echo done

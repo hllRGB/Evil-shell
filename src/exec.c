@@ -2696,6 +2696,56 @@ static char *cmd_substitute_ast(shell *sh, command *ast)
 	return capture_output(sh, NULL, ast);
 }
 
+/* ${| cmd; }: run in the current shell, capturing stdout via a memfd */
+static int run_ast_capture(shell *sh, command *ast, char **out)
+{
+	*out = NULL;
+	int fd = memfd_create("funsub", MFD_CLOEXEC);
+	if (fd < 0)
+		return 1;
+	fflush(NULL);
+	int saved = dup(1);
+	if (saved < 0) {
+		close(fd);
+		return 1;
+	}
+	dup2(fd, 1);
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_command(sh, ast);
+	} else {
+		fflush(NULL);
+		dup2(saved, 1);
+		close(saved);
+		close(fd);
+		sh->exn = f.prev;
+		rethrow(sh);
+	}
+	fflush(NULL);
+	dup2(saved, 1);
+	close(saved);
+	sh->exn = f.prev;
+	lseek(fd, 0, SEEK_SET);
+	strbuf b;
+	sb_init(&b);
+	char buf[4096];
+	ssize_t r;
+	while ((r = read(fd, buf, sizeof(buf))) > 0)
+		sb_putn(&b, buf, (size_t)r);
+	close(fd);
+	char *res = sb_finish(&b);
+	size_t len = strlen(res);
+	while (len && res[len - 1] == '\n')
+		res[--len] = 0;
+	*out = res;
+	sh->subst_status = st;
+	return st;
+}
+
 static pid_t spawn_subshell(shell *sh, const char *text, command *ast, int in_fd, int out_fd)
 {
 	fflush(NULL);
@@ -2954,6 +3004,7 @@ void shell_init(shell *sh, char **envp)
 	sh->run_text = run_text_current;
 	sh->cmdsub_ast = cmd_substitute_ast;
 	sh->spawn_ast = spawn_ast_subshell;
+	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
 	sh->subst_status = -1;
 	for (char **e = envp; e && *e; e++) {

@@ -2039,6 +2039,18 @@ static const char *expand_dollar(expctx *e, const char *p, const char *end)
 			close++;
 		}
 		int terminated = close < end;
+		if (terminated && p + 2 < end && funsub_char((unsigned char)p[2])) {
+			/* ${ command; }: command substitution */
+			size_t ioff = p[2] == '|' ? 3 : 2;
+			char *text = xstrndup(p + ioff, (size_t)(close - (p + ioff)));
+			char *res = sh->cmdsub ? sh->cmdsub(sh, text) : xstrdup("");
+			free(text);
+			xf_puts(e->xf, res, e->in_dq);
+			if (e->in_dq)
+				xf_mark_quoted(e->xf);
+			free(res);
+			return close + 1;
+		}
 		char *inner = xstrndup(p + 2, (size_t)(close - p - 2));
 		expand_param(e, inner, strlen(inner), terminated);
 		free(inner);
@@ -2538,6 +2550,15 @@ static void expand_parts(expctx *e, word_part *parts)
 			expand_arith_part(e, parts->u.arith.text, parts->u.arith.len);
 			break;
 		case WE_CMDSUB: {
+			if (parts->nofork && e->sh->run_ast_capture) {
+				char *res = NULL;
+				e->sh->run_ast_capture(e->sh, parts->u.cmdsub.ast, &res);
+				xf_puts(e->xf, res ? res : "", e->in_dq);
+				if (e->in_dq)
+					xf_mark_quoted(e->xf);
+				free(res);
+				break;
+			}
 			word *ft = NULL;
 			if (ast_is_input_redirect(parts->u.cmdsub.ast, &ft)) {
 				strvec fv;

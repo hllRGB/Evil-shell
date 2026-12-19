@@ -119,6 +119,7 @@ typedef struct shell {
 	int (*run_text)(struct shell *sh, const char *text);
 	char *(*cmdsub_ast)(struct shell *sh, command *ast);
 	pid_t (*spawn_ast)(struct shell *sh, command *ast, int in_fd, int out_fd);
+	int (*run_ast_capture)(struct shell *sh, command *ast, char **out);
 
 	char *last_arg;
 	const char *funcname;
