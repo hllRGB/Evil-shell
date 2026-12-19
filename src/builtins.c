@@ -1309,6 +1309,14 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	}
 	const char *optstring = argv[1];
 	const char *name = argv[2];
+	int ok = name[0] == '_' || isalpha((unsigned char)name[0]);
+	for (const char *s = name + 1; ok && *s; s++)
+		if (!(*s == '_' || isalnum((unsigned char)*s)))
+			ok = 0;
+	if (!ok) {
+		warnx_("getopts: `%s': not a valid identifier", name);
+		return 1;
+	}
 	int nargs;
 	char **args;
 	if (argc > 3) {
@@ -1417,7 +1425,12 @@ int bi_getopts(shell *sh, int argc, char **argv)
 			ov->value = NULL;
 		}
 	}
-	var *nv = var_set(sh->scope, name);
+	var *nv = var_find(sh->scope, name);
+	if (nv && (nv->attrs & V_READONLY)) {
+		warnx_("%s: readonly variable", name);
+		return 2;
+	}
+	nv = var_set(sh->scope, name);
 	free(nv->value);
 	nv->value = xmalloc(2);
 	nv->value[0] = optchar;

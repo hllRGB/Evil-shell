@@ -254,6 +254,11 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== getopts: name validation =="
+( getopts a "x-y" -a ); echo "st=$?"
+( readonly o=v; getopts a o -a ); echo "st=$?"
+( getopts a o -a; echo "st=$? o=$o" )
+
 echo "== exec: options =="
 ( exec -a renamed "$BASH" -c 'echo $0' )
 ( MYVAR=1; exec -c "$BASH" -c 'echo ${MYVAR-unset}' )
