@@ -2463,10 +2463,17 @@ static void glob_walk(shell *sh, const char *pat, const unsigned char *q, const 
 	struct dirent *de;
 	while ((de = readdir(d))) {
 		const char *nm = de->d_name;
-		if (!strcmp(nm, ".") || !strcmp(nm, ".."))
+		if (!strcmp(nm, ".") || !strcmp(nm, "..")) {
+			/* . and .. match only patterns that can begin with a
+			 * literal dot, and never with globskipdots (bash) */
+			int allow = !sh->shopt_globskipdots &&
+				    (comp[0] == '.' ||
+				     (strchr("?*+@!", comp[0]) && strchr(comp, '.')));
+			if (!allow)
+				continue;
+		} else if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob) {
 			continue;
-		if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob)
-			continue;
+		}
 		int m = sh->shopt_extglob ? sh_match_extglob(comp, cq, nm) : sh_match(comp, cq, nm);
 		if (!m)
 			continue;
@@ -2543,13 +2550,15 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 		for (size_t i = 0; i < g.gl_pathc; i++) {
 			const char *p = g.gl_pathv[i];
 			size_t l = strlen(p);
-			/* bash never matches . or .. */
-			if (!strcmp(p, ".") || !strcmp(p, ".."))
-				continue;
-			if (l >= 2 && !strcmp(p + l - 2, "/."))
-				continue;
-			if (l >= 3 && !strcmp(p + l - 3, "/.."))
-				continue;
+			if (sh->shopt_globskipdots) {
+				/* bash never matches . or .. then */
+				if (!strcmp(p, ".") || !strcmp(p, ".."))
+					continue;
+				if (l >= 2 && !strcmp(p + l - 2, "/."))
+					continue;
+				if (l >= 3 && !strcmp(p + l - 3, "/.."))
+					continue;
+			}
 			sv_push(out, xstrdup(p));
 			kept++;
 		}

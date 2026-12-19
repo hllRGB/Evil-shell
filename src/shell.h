@@ -108,7 +108,7 @@ typedef struct shell {
 	int procsub_fds[256];
 	int procsub_n;
 	int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
-	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe;
+	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe, shopt_globskipdots;
 	int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
 	int shopt_huponexit, shopt_nocasematch;
 

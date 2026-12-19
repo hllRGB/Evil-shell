@@ -3070,6 +3070,7 @@ void shell_init(shell *sh, char **envp)
 	sh->spawn_ast = spawn_ast_subshell;
 	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
+	sh->shopt_globskipdots = 1; /* bash default */
 	shopt_init_defaults();
 	/* bash honors inherited BASHOPTS/SHELLOPTS at startup */
 	const char *bo = getenv("BASHOPTS");

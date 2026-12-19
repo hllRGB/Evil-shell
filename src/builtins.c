@@ -627,6 +627,7 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "inherit_errexit", &sh->shopt_inherit_errexit };
 		tab[k++] = (struct shopt_entry){ "huponexit", &sh->shopt_huponexit };
 		tab[k++] = (struct shopt_entry){ "nocasematch", &sh->shopt_nocasematch };
+		tab[k++] = (struct shopt_entry){ "globskipdots", &sh->shopt_globskipdots };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];
@@ -2004,7 +2005,7 @@ void shopt_init_defaults(void)
 	static const char *const defaults[] = { "checkwinsize", "cmdhist",
 					       "complete_fullquote", "extquote",
 					       "force_fignore", "globasciiranges",
-					       "globskipdots", "hostcomplete",
+					       "hostcomplete",
 					       "interactive_comments", "patsub_replacement",
 					       "progcomp", "promptvars", "sourcepath", NULL };
 	for (int i = 0; defaults[i]; i++) {
