@@ -755,10 +755,12 @@ static command *parse_function_keyword(parser *p)
 	c->u.func.name = arena_strdup(p->a, p->tok.text);
 	advance(p);
 	if (p->tok.type == TOK_LPAREN) {
-		advance(p);
-		if (p->tok.type != TOK_RPAREN)
-			perror_tok(p, &p->tok, "expected `)'");
-		advance(p);
+		/* only `()' belongs to the definition; `( ... )' is the body */
+		token t2 = peek_token(p);
+		if (t2.type == TOK_RPAREN) {
+			advance(p); /* ( */
+			advance(p); /* ) */
+		}
 	}
 	skip_newlines(p);
 	c->u.func.body = parse_command(p);

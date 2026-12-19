@@ -95,6 +95,11 @@ i=0
 while ((i<1000)); do read _x < <(echo hi); ((i++)); done
 echo "fd-count-small=$([[ $(ls /proc/$$/fd | wc -l) -lt 20 ]] && echo yes || echo no)"
 
+echo "== function syntax =="
+function fa() { echo fa; }; fa
+function fb ( ) { echo fb; }; fb
+function fc { echo fc; }; fc
+
 echo "== arith: file mode resumes after error =="
 echo $((1/0))
 echo resumed-after-error
