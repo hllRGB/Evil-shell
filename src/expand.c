@@ -861,6 +861,20 @@ static void remove_suffix(shell *sh, char **sp, const char *pat, const unsigned 
 	*sp = n;
 }
 
+static void sb_put_repl(strbuf *out, const char *repl, const char *match, size_t mlen)
+{
+	for (const char *p = repl; *p; p++) {
+		if (*p == '\\' && p[1] == '&') {
+			sb_putc(out, '&');
+			p++;
+		} else if (*p == '&') {
+			sb_putn(out, match, mlen);
+		} else {
+			sb_putc(out, *p);
+		}
+	}
+}
+
 static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned char *q,
 			const char *repl, int global, int mode)
 {
@@ -879,7 +893,7 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 				break;
 			}
 		if (best != SIZE_MAX) {
-			sb_puts(&out, repl);
+			sb_put_repl(&out, repl, s, best);
 			sb_puts(&out, s + best);
 			free(s);
 			free(bd);
@@ -899,7 +913,7 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 			}
 		if (best != SIZE_MAX) {
 			sb_putn(&out, s, best);
-			sb_puts(&out, repl);
+			sb_put_repl(&out, repl, s + best, total - best);
 			free(s);
 			free(bd);
 			*sp = sb_finish(&out);
@@ -921,7 +935,7 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 				break;
 			}
 		if (mcj) {
-			sb_puts(&out, repl);
+			sb_put_repl(&out, repl, s + i, bd[mcj] - i);
 			ci = mcj;
 			changed = 1;
 			if (!global) {
@@ -1105,8 +1119,7 @@ static char *case_convert_str(const char *s, int upper, int all)
 }
 
 /* $'...' style quoting for values with control characters */
-static char *ansi_c_quote(const char *s)
-{
+static char *ansi_c_quote(const char *s){
 	strbuf b;
 	sb_init(&b);
 	sb_puts(&b, "$'");
@@ -1129,6 +1142,188 @@ static char *ansi_c_quote(const char *s)
 		}
 	}
 	sb_puts(&b, "'");
+	return sb_finish(&b);
+}
+
+static void sb_dq_escape(strbuf *b, const char *s)
+{
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
+			sb_putc(b, '\\');
+		sb_putc(b, *s);
+	}
+}
+
+static void sb_sq_quote(strbuf *b, const char *s)
+{
+	sb_putc(b, '\'');
+	for (; *s; s++) {
+		if (*s == '\'')
+			sb_puts(b, "'\\''");
+		else
+			sb_putc(b, *s);
+	}
+	sb_putc(b, '\'');
+}
+
+/* declare-style rendering for ${var@A} */
+static char *param_declaration(const char *name, var *vv)
+{
+	strbuf b;
+	sb_init(&b);
+	char attrs[16];
+	attrs[0] = 0;
+	if (vv) {
+		char *al = attr_letters(vv);
+		snprintf(attrs, sizeof(attrs), "%s", al);
+		free(al);
+	}
+	if (!vv) {
+		sb_printf(&b, "%s=", name);
+		sb_sq_quote(&b, "");
+	} else if (vv->attrs & V_ASSOC) {
+		sb_printf(&b, "declare -%s %s", attrs, name);
+	} else if (vv->attrs & V_ARRAY) {
+		sb_printf(&b, "declare -%s %s=(", attrs, name);
+		int first = 1;
+		for (size_t i = 0; i < vv->array_len; i++) {
+			if (!vv->array[i])
+				continue;
+			if (!first)
+				sb_putc(&b, ' ');
+			first = 0;
+			sb_printf(&b, "[%zu]=\"", i);
+			sb_dq_escape(&b, vv->array[i]);
+			sb_putc(&b, '"');
+		}
+		sb_puts(&b, ")");
+	} else if (!attrs[0]) {
+		sb_printf(&b, "%s=", name);
+		sb_sq_quote(&b, vv->value ? vv->value : "");
+	} else {
+		sb_printf(&b, "declare -%s %s=\"", attrs, name);
+		sb_dq_escape(&b, vv->value ? vv->value : "");
+		sb_putc(&b, '"');
+	}
+	return sb_finish(&b);
+}
+
+/* key/value rendering for ${var@K} */
+static char *param_kv(var *vv)
+{
+	strbuf b;
+	sb_init(&b);
+	if (!vv)
+		return sb_finish(&b);
+	int first = 1;
+	if (vv->attrs & V_ASSOC) {
+		for (size_t i = 0; i < vv->assoc_len; i++) {
+			if (!first)
+				sb_putc(&b, ' ');
+			first = 0;
+			sb_printf(&b, "%s \"", vv->assoc[i].key);
+			sb_dq_escape(&b, vv->assoc[i].val);
+			sb_putc(&b, '"');
+		}
+	} else if (vv->attrs & V_ARRAY) {
+		for (size_t i = 0; i < vv->array_len; i++) {
+			if (!vv->array[i])
+				continue;
+			if (!first)
+				sb_putc(&b, ' ');
+			first = 0;
+			sb_printf(&b, "%zu \"", i);
+			sb_dq_escape(&b, vv->array[i]);
+			sb_putc(&b, '"');
+		}
+	} else if (vv->value) {
+		sb_printf(&b, "0 \"");
+		sb_dq_escape(&b, vv->value);
+		sb_putc(&b, '"');
+	}
+	return sb_finish(&b);
+}
+
+/* basic prompt-string expansion for ${var@P} */
+static char *prompt_expand(shell *sh, const char *s)
+{
+	strbuf b;
+	sb_init(&b);
+	char host[256] = "";
+	gethostname(host, sizeof(host));
+	for (const char *p = s; *p; p++) {
+		if (*p != '\\' || !p[1]) {
+			sb_putc(&b, *p);
+			continue;
+		}
+		p++;
+		switch (*p) {
+		case 'u': {
+			const char *u = var_get_str(sh->scope, "USER");
+			sb_puts(&b, u ? u : "");
+			break;
+		}
+		case 'h':
+		case 'H': {
+			char h[256];
+			snprintf(h, sizeof(h), "%s", host);
+			if (*p == 'h') {
+				char *dot = strchr(h, '.');
+				if (dot)
+					*dot = 0;
+			}
+			sb_puts(&b, h);
+			break;
+		}
+		case 'w':
+		case 'W': {
+			const char *pwd = var_get_str(sh->scope, "PWD");
+			if (!pwd)
+				pwd = ".";
+			const char *home = var_get_str(sh->scope, "HOME");
+			strbuf t;
+			sb_init(&t);
+			if (home && *home && !strncmp(pwd, home, strlen(home)))
+				sb_printf(&t, "~%s", pwd + strlen(home));
+			else
+				sb_puts(&t, pwd);
+			char *full = sb_finish(&t);
+			if (*p == 'W') {
+				char *slash = strrchr(full, '/');
+				sb_puts(&b, slash && slash[1] ? slash + 1 : full);
+			} else {
+				sb_puts(&b, full);
+			}
+			free(full);
+			break;
+		}
+		case '$':
+			sb_putc(&b, geteuid() == 0 ? '#' : '$');
+			break;
+		case 'n':
+			sb_putc(&b, '\n');
+			break;
+		case 'e':
+			sb_putc(&b, 27);
+			break;
+		case '\\':
+			sb_putc(&b, '\\');
+			break;
+		case 's':
+			sb_puts(&b, "evsh");
+			break;
+		case 'v':
+			sb_puts(&b, "0.1");
+			break;
+		case '[':
+		case ']':
+			break;
+		default:
+			sb_putc(&b, '\\');
+			sb_putc(&b, *p);
+			break;
+		}
+	}
 	return sb_finish(&b);
 }
 
@@ -1375,19 +1570,31 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			pat = patalloc;
 		}
 		for (size_t k = 0; k < v->n; k++) {
-			char *s = v->v[k];
-			for (size_t j = 0; s[j]; j++) {
-				char one[2] = { s[j], 0 };
+			const char *s = v->v[k];
+			strbuf out;
+			sb_init(&out);
+			const char *p = s;
+			while (*p) {
+				size_t adv = mb_char_bytes(p);
+				char *one = xstrndup(p, adv);
 				int m = q ? pattern_match(sh, pat, q, one) : 1;
-				if (!m)
-					continue;
-				if (upper)
-					s[j] = (char)toupper((unsigned char)s[j]);
-				else
-					s[j] = (char)tolower((unsigned char)s[j]);
+				free(one);
+				if (m) {
+					size_t used = 0;
+					char *conv = mb_convert_char(p, &used, upper);
+					sb_puts(&out, conv);
+					free(conv);
+					p += used;
+				} else {
+					sb_putn(&out, p, adv);
+					p += adv;
+				}
 				if (!all)
 					break;
 			}
+			if (!all)
+				sb_puts(&out, p);
+			pval_set(v, k, sb_finish(&out));
 		}
 		free(q);
 		free(patalloc);
@@ -1395,11 +1602,36 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 	}
 
 	if (op[0] == '@') {
+		if (op[1] == 'a' || op[1] == 'A' || op[1] == 'K' || op[1] == 'P') {
+			var *vv = var_find(sh->scope, r->name);
+			char *res;
+			if (op[1] == 'P')
+				res = prompt_expand(sh, vv && vv->value ? vv->value : "");
+			else if (op[1] == 'a')
+				res = vv ? attr_letters(vv) : xstrdup("");
+			else if (op[1] == 'A')
+				res = param_declaration(r->name, vv);
+			else
+				res = param_kv(vv);
+			pval_free(v);
+			pval_push_owned(v, res);
+			return;
+		}
 		for (size_t k = 0; k < v->n; k++) {
 			char *s = v->v[k];
 			char *ns = NULL;
 			switch (op[1]) {
 			case 'Q': {
+				int ctrl = 0;
+				for (const char *sp = s; *sp; sp++)
+					if ((unsigned char)*sp < 0x20 || *sp == 0x7f) {
+						ctrl = 1;
+						break;
+					}
+				if (ctrl) {
+					ns = ansi_c_quote(s);
+					break;
+				}
 				/* bash @Q always single-quotes */
 				strbuf qb;
 				sb_init(&qb);
@@ -1417,36 +1649,15 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			case 'E':
 				ns = decode_escapes(s);
 				break;
-			case 'U': {
-				ns = xstrdup(s);
-				for (char *p = ns; *p; p++)
-					*p = (char)toupper((unsigned char)*p);
+			case 'U':
+				ns = case_convert_str(s, 1, 1);
 				break;
-			}
 			case 'u':
-				ns = xstrdup(s);
-				if (*ns)
-					ns[0] = (char)toupper((unsigned char)ns[0]);
+				ns = case_convert_str(s, 1, 0);
 				break;
-			case 'L': {
-				ns = xstrdup(s);
-				for (char *p = ns; *p; p++)
-					*p = (char)tolower((unsigned char)*p);
+			case 'L':
+				ns = case_convert_str(s, 0, 1);
 				break;
-			}
-			case 'a': {
-				var *vv = var_find(sh->scope, r->name);
-				ns = vv ? attr_letters(vv) : xstrdup("");
-				break;
-			}
-			case 'A': {
-				var *vv = var_find(sh->scope, r->name);
-				strbuf b;
-				sb_init(&b);
-				sb_printf(&b, "declare -%s %s=\"%s\"", vv ? attr_letters(vv) : "--", r->name, s);
-				ns = sb_finish(&b);
-				break;
-			}
 			default:
 				ns = xstrdup(s);
 				break;
