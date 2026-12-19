@@ -188,6 +188,13 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== exit: numeric validation =="
+( exit abc ); echo "st=$?"
+( exit 1 2 ); echo "st=$?"
+( exit 99999999999999999999999 ); echo "st=$?"
+( exit -1 ); echo "st=$?"
+( exit -- 3 ); echo "st=$?"
+
 echo "== times: real values and options =="
 times | grep -cE '^[0-9]+m[0-9]+\.[0-9]{3}s [0-9]+m[0-9]+\.[0-9]{3}s$'
 ( times -x ); echo "st=$?"

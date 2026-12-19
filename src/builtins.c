@@ -408,8 +408,25 @@ int bi_pwd(shell *sh, int argc, char **argv)
 int bi_exit(shell *sh, int argc, char **argv)
 {
 	int code = sh->last_status;
-	if (argc > 1)
-		code = (int)(strtol(argv[1], NULL, 10) & 0xff);
+	int idx = 1;
+	if (idx < argc && !strcmp(argv[idx], "--"))
+		idx++;
+	if (idx < argc) {
+		const char *a = argv[idx];
+		char *end = NULL;
+		errno = 0;
+		long long v = strtoll(a, &end, 10);
+		if (!*a || (end && *end) || errno == ERANGE) {
+			warnx_("exit: %s: numeric argument required", a);
+			sh_throw(sh, EXN_EXIT, 2, 0);
+		}
+		if (idx + 1 < argc) {
+			/* bash's no_args(): report and discard with EX_BADUSAGE */
+			warnx_("exit: too many arguments");
+			sh_throw(sh, EXN_EXIT, 2, 0);
+		}
+		code = (int)(v & 0xff);
+	}
 	sh_throw(sh, EXN_EXIT, code, 0);
 	return 0;
 }
