@@ -1003,11 +1003,13 @@ int bi_shopt(shell *sh, int argc, char **argv)
 	int status = 0;
 	for (; i < argc; i++) {
 		int *p = set_o_mode ? set_option_ptr(sh, argv[i]) : shopt_ptr(sh, argv[i]);
-		if (!p)
+		if (!p && !set_o_mode)
 			p = extra_opt_ptr(argv[i], 0); /* never invent options */
 		if (!p) {
-			warnx_("shopt: %s: invalid shell option name", argv[i]);
-			status = 1;
+			warnx_("shopt: %s: invalid %soption name", argv[i],
+			       set_o_mode ? "" : "shell ");
+			if (!set_o_mode) /* bash quirk: -o errors keep status 0 */
+				status = 1;
 			continue;
 		}
 		if (action == 1) {

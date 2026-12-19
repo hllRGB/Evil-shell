@@ -296,6 +296,13 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+echo "== shopt -o namespace =="
+( shopt -o braceexpand | cat -A )
+( shopt -o braceexpand; echo "st=$?" )
+( shopt -so braceexpand; echo "st=$?" )
+( shopt -so extglob; echo "st=$?" )
+( shopt -o pipefail; echo "st=$?" )
+
 echo "== [[ -o ]] option set =="
 ( set -a; [[ -o allexport ]]; echo "st=$?"; [[ -o hashall ]]; echo "st=$?"; [[ -o extglob ]]; echo "st=$?"; [[ -o nosuchopt ]]; echo "st=$?"; set +a )
 
