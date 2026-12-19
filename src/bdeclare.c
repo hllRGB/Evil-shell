@@ -278,13 +278,25 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 		if (v->attrs & V_ASSOC) {
 			if (append) {
 				char *old = var_assoc_get(v, sub);
-				strbuf b;
-				sb_init(&b);
-				sb_puts(&b, old ? old : "");
-				sb_puts(&b, val);
-				char *nv = sb_finish(&b);
-				var_assoc_set(v, sub, nv);
-				free(nv);
+				if (v->attrs & V_INTEGER) {
+					strbuf eb;
+					sb_init(&eb);
+					sb_printf(&eb, "%s + (%s)", old ? old : "0", val);
+					int err = 0;
+					intmax_t iv = arith_eval(sh, eb.s, &err);
+					sb_free(&eb);
+					char nb[32];
+					snprintf(nb, sizeof(nb), "%jd", iv);
+					var_assoc_set(v, sub, nb);
+				} else {
+					strbuf b;
+					sb_init(&b);
+					sb_puts(&b, old ? old : "");
+					sb_puts(&b, val);
+					char *nv = sb_finish(&b);
+					var_assoc_set(v, sub, nv);
+					free(nv);
+				}
 			} else {
 				var_assoc_set(v, sub, val);
 			}
@@ -301,13 +313,25 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 				sh_error(sh, 1, "%s: bad array subscript", v->name);
 			if (append) {
 				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
-				strbuf b;
-				sb_init(&b);
-				sb_puts(&b, old ? old : "");
-				sb_puts(&b, val);
-				char *nv = sb_finish(&b);
-				var_array_set(v, (size_t)idx, nv);
-				free(nv);
+				if (v->attrs & V_INTEGER) {
+					strbuf eb;
+					sb_init(&eb);
+					sb_printf(&eb, "%s + (%s)", old ? old : "0", val);
+					int err2 = 0;
+					intmax_t iv = arith_eval(sh, eb.s, &err2);
+					sb_free(&eb);
+					char nb[32];
+					snprintf(nb, sizeof(nb), "%jd", iv);
+					var_array_set(v, (size_t)idx, nb);
+				} else {
+					strbuf b;
+					sb_init(&b);
+					sb_puts(&b, old ? old : "");
+					sb_puts(&b, val);
+					char *nv = sb_finish(&b);
+					var_array_set(v, (size_t)idx, nv);
+					free(nv);
+				}
 			} else {
 				var_array_set(v, (size_t)idx, val);
 			}

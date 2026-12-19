@@ -254,6 +254,11 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== declare: integer append on elements =="
+( declare -ia a=(1); declare a[0]+=3; declare -p a )
+( declare -iA A; A[k]=1; declare A[k]+=3; declare -p A )
+( declare -i n=5; n+=3; echo $n )
+
 echo "== declare: -i arithmetic errors =="
 declare -i x_ar=1/0
 echo "st=$?"
