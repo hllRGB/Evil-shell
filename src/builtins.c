@@ -488,12 +488,33 @@ int bi_continue(shell *sh, int argc, char **argv)
 
 int bi_shift(shell *sh, int argc, char **argv)
 {
-	int n = argc > 1 ? atoi(argv[1]) : 1;
-	if (n < 0 || n > sh->argc) {
-		return 1;
+	int idx = 1;
+	if (idx < argc && !strcmp(argv[idx], "--"))
+		idx++;
+	long n = 1;
+	if (idx < argc) {
+		const char *a = argv[idx];
+		char *end = NULL;
+		errno = 0;
+		long v = strtol(a, &end, 10);
+		if (!*a || (end && *end) || errno == ERANGE) {
+			warnx_("shift: %s: numeric argument required", a);
+			return 2;
+		}
+		if (idx + 1 < argc) {
+			warnx_("shift: too many arguments");
+			return 2;
+		}
+		if (v < 0) {
+			warnx_("shift: %s: shift count out of range", a);
+			return 1;
+		}
+		n = v;
 	}
+	if (n > sh->argc)
+		return 1;
 	sh->argv += n;
-	sh->argc -= n;
+	sh->argc -= (int)n;
 	return 0;
 }
 
