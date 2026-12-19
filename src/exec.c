@@ -1737,7 +1737,7 @@ static int exec_node_inner(shell *sh, command *c)
 		int err = 0;
 		intmax_t v = arith_eval(sh, exp, &err);
 		if (err)
-			sh_cmd_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+			sh_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
 		return v == 0 ? 1 : 0;
 	}
