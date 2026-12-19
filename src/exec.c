@@ -1969,12 +1969,32 @@ static int exec_catching_arith(shell *sh, command *c)
 	return st;
 }
 
+/* Run a condition with errexit suppressed, restoring the suppression
+ * depth even when it exits non-locally (return/break/continue). */
+static int exec_cond(shell *sh, command *c)
+{
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int save_ei = sh->errexit_ignore++;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_catching_arith(sh, c);
+	} else {
+		unwind_redirects(f.redir_depth);
+		sh->errexit_ignore = save_ei;
+		sh->exn = f.prev;
+		rethrow(sh);
+	}
+	sh->errexit_ignore = save_ei;
+	sh->exn = f.prev;
+	return st;
+}
+
 static int exec_if(shell *sh, command *c)
 {
-	int st;
-	sh->errexit_ignore++;
-	st = exec_catching_arith(sh, c->u.if_cmd.cond);
-	sh->errexit_ignore--;
+	int st = exec_cond(sh, c->u.if_cmd.cond);
 	if (st == 0)
 		return exec_command(sh, c->u.if_cmd.then_part);
 	if (c->u.if_cmd.else_part)
@@ -1990,12 +2010,16 @@ static int run_loop_body(shell *sh, command *body, int *st, int catch_arith)
 	f.prev = sh->exn;
 	f.redir_depth = g_save_n;
 	sh->exn = &f;
+	int save_ei = sh->errexit_ignore;
+	if (catch_arith)
+		sh->errexit_ignore++; /* condition is exempt from errexit */
 	int res = 0;
 	if (setjmp(f.jb) == 0) {
 		*st = catch_arith ? exec_catching_arith(sh, body)
 				  : exec_command(sh, body);
 	} else {
 		unwind_redirects(f.redir_depth);
+		sh->errexit_ignore = save_ei;
 		if (sh->exn_kind == EXN_BREAK) {
 			/* break N with fewer than N loops breaks out of all of
 			 * them and continues after the outermost one */
@@ -2015,6 +2039,7 @@ static int run_loop_body(shell *sh, command *body, int *st, int catch_arith)
 			rethrow(sh);
 		}
 	}
+	sh->errexit_ignore = save_ei;
 	sh->exn = f.prev;
 	return res;
 }
@@ -2026,11 +2051,9 @@ static int exec_loop(shell *sh, command *c, int until)
 		/* the condition is part of the loop: break/continue work
 		 * there too (bash increments loop_level for the test) */
 		int cs = 0;
-		sh->errexit_ignore++;
 		sh->loop_depth++;
 		int lr = run_loop_body(sh, c->u.loop.cond, &cs, 1);
 		sh->loop_depth--;
-		sh->errexit_ignore--;
 		if (lr == 1)
 			break;
 		if (until ? (cs == 0) : (cs != 0))
