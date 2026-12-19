@@ -322,6 +322,7 @@ int main(int argc, char **argv)
 	exn_frame f;
 	f.prev = NULL;
 	sh.exn = &f;
+	sh.last_status = status;
 	if (setjmp(f.jb) == 0) {
 		sh_run_exit_trap(&sh);
 	} else {

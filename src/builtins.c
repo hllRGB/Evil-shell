@@ -696,13 +696,28 @@ int bi_shopt(shell *sh, int argc, char **argv)
 
 /* ================= trap ================= */
 
+static const char *trap_sig_name(int sig)
+{
+	static char buf[32];
+	if (sig == TRAP_EXIT)
+		return "EXIT";
+	if (sig == TRAP_ERR)
+		return "ERR";
+	if (sig == TRAP_DEBUG)
+		return "DEBUG";
+	if (sig == TRAP_RETURN)
+		return "RETURN";
+	snprintf(buf, sizeof(buf), "SIG%s", signal_name(sig));
+	return buf;
+}
+
 int bi_trap(shell *sh, int argc, char **argv)
 {
 	if (argc == 1) {
 		for (int i = 0; i < sh->ntrap_entries; i++) {
 			if (!sh->traps[i].action)
 				continue;
-			printf("trap -- '%s' %s\n", sh->traps[i].action, signal_name(sh->traps[i].sig));
+			printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
 		}
 		return 0;
 	}
@@ -716,7 +731,7 @@ int bi_trap(shell *sh, int argc, char **argv)
 			for (int i = 0; i < sh->ntrap_entries; i++) {
 				if (!sh->traps[i].action)
 					continue;
-				printf("trap -- '%s' %s\n", sh->traps[i].action, signal_name(sh->traps[i].sig));
+				printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
 			}
 			return 0;
 		}
@@ -724,7 +739,7 @@ int bi_trap(shell *sh, int argc, char **argv)
 			int sig = parse_trap_signal(argv[i]);
 			const char *act = sh_get_trap(sh, sig);
 			if (act)
-				printf("trap -- '%s' %s\n", act, signal_name(sig));
+				printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
 		}
 		return 0;
 	}

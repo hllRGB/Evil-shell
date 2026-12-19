@@ -37,6 +37,7 @@ enum {
 
 typedef struct trap_entry {
 	int sig;
+	int set_depth; /* function depth when the trap was set */
 	char *action;
 } trap_entry;
 

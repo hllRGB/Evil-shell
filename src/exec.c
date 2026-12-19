@@ -122,18 +122,16 @@ static void add_job(shell *sh, pid_t pid)
 
 static void reset_child_signals(shell *sh)
 {
-	(void)sh;
+	/* signals ignored via `trap \"\" SIG' stay ignored in subshells */
 	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = SIG_DFL;
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGQUIT, &sa, NULL);
-	sigaction(SIGTERM, &sa, NULL);
-	sigaction(SIGCHLD, &sa, NULL);
-	sigaction(SIGPIPE, &sa, NULL);
-	sigaction(SIGTSTP, &sa, NULL);
-	sigaction(SIGTTIN, &sa, NULL);
-	sigaction(SIGTTOU, &sa, NULL);
+	int sigs[] = { SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU };
+	for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+		const char *tr = sh_get_trap(sh, sigs[i]);
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = (tr && !*tr) ? SIG_IGN : SIG_DFL;
+		sigemptyset(&sa.sa_mask);
+		sigaction(sigs[i], &sa, NULL);
+	}
 	sigset_t empty;
 	sigemptyset(&empty);
 	sigprocmask(SIG_SETMASK, &empty, NULL);
@@ -184,8 +182,8 @@ static void child_run(shell *sh, command *c, int in_fd, int out_fd)
 		}
 	}
 	sh->in_subshell++;
-	reset_subshell(sh);
 	reset_child_signals(sh);
+	reset_subshell(sh);
 	exn_frame f;
 	f.prev = NULL;
 	sh->exn = &f;
@@ -1102,6 +1100,7 @@ void sh_set_trap(shell *sh, int sig, const char *action)
 		sh->traps[i].action = NULL;
 		sh->ntrap_entries++;
 	}
+	sh->traps[i].set_depth = sh->func_depth;
 	free(sh->traps[i].action);
 	sh->traps[i].action = action ? xstrdup(action) : NULL;
 	if (sig > 0)
@@ -1153,10 +1152,7 @@ void sh_run_pending_traps(shell *sh)
 		const char *action = sh_get_trap(sh, sig);
 		if (!action || !*action || action[0] == '-')
 			continue;
-		int save_ignore = sh->errexit_ignore;
-		sh->errexit_ignore++;
 		sh_exec_text(sh, action);
-		sh->errexit_ignore = save_ignore;
 	}
 	sh->in_trap = 0;
 }
@@ -1174,7 +1170,12 @@ void sh_run_exit_trap(shell *sh)
 
 static void run_err_trap(shell *sh)
 {
-	if (sh->func_depth > 0 && !sh->opt_errtrace)
+	int err_depth = 0;
+	for (int i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].sig == TRAP_ERR)
+			err_depth = sh->traps[i].set_depth;
+	/* the ERR trap is not inherited by functions without errtrace */
+	if (sh->func_depth > err_depth && !sh->opt_errtrace)
 		return;
 	const char *action = sh_get_trap(sh, TRAP_ERR);
 	if (!action || !*action || action[0] == '-')
@@ -1223,6 +1224,28 @@ int sh_run_builtin_argv(shell *sh, int argc, char **argv)
 	return bi->fn(sh, argc, argv);
 }
 
+/* DEBUG trap: runs before each simple command with $1 = line number */
+static void run_debug_trap(shell *sh, int line)
+{
+	const char *action = sh_get_trap(sh, TRAP_DEBUG);
+	if (!action || !*action || action[0] == '-' || sh->in_trap)
+		return;
+	char **save_argv = sh->argv;
+	int save_argc = sh->argc;
+	char buf[32];
+	char *args[1] = { buf };
+	snprintf(buf, sizeof(buf), "%d", line);
+	sh->argv = args;
+	sh->argc = 1;
+	int save = sh->last_status;
+	sh->in_trap = 1;
+	sh_exec_text(sh, action);
+	sh->in_trap = 0;
+	sh->last_status = save;
+	sh->argv = save_argv;
+	sh->argc = save_argc;
+}
+
 static int is_decl_builtin(const char *name)
 {
 	return !strcmp(name, "declare") || !strcmp(name, "typeset") ||
@@ -1265,6 +1288,20 @@ static int exec_async(shell *sh, command *c)
 	add_job(sh, pid);
 	sh->last_bg_pid = pid;
 	return 0;
+}
+
+/* `a; b & c': only b is backgrounded; earlier list elements run normally */
+static int exec_bg_last(shell *sh, command *c)
+{
+	if (c && c->type == CMD_LIST && c->u.list.right) {
+		if (c->u.list.conn == CONN_AMP) {
+			exec_bg_last(sh, c->u.list.left);
+			return exec_async(sh, c->u.list.right);
+		}
+		exec_command(sh, c->u.list.left);
+		return exec_bg_last(sh, c->u.list.right);
+	}
+	return exec_async(sh, c);
 }
 
 /* ================= pipelines ================= */
@@ -1753,12 +1790,12 @@ int exec_command(shell *sh, command *c)
 	}
 	sh->exn = f.prev;
 	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE;
+	sh->last_status = st;
 	if (check && st != 0 && !sh->errexit_ignore) {
 		run_err_trap(sh);
 		if (sh->opt_errexit && sh->exn)
 			sh_throw(sh, EXN_ERREXIT, st, 0);
 	}
-	sh->last_status = st;
 	sh_run_pending_traps(sh);
 	return st;
 }
@@ -1787,7 +1824,7 @@ static int exec_node_inner(shell *sh, command *c)
 	case CMD_LIST: {
 		int st;
 		if (c->u.list.conn == CONN_AMP) {
-			st = exec_async(sh, c->u.list.left);
+			st = exec_bg_last(sh, c->u.list.left);
 			if (c->u.list.right)
 				st = exec_command(sh, c->u.list.right);
 			return st;
@@ -1907,6 +1944,7 @@ static int exec_node_inner(shell *sh, command *c)
 static int exec_simple(shell *sh, command *c)
 {
 	int pmark = procsub_mark(sh);
+	run_debug_trap(sh, c->line);
 	strvec words;
 	sv_init(&words);
 	redirect *redirs = NULL, **rtail = &redirs;
