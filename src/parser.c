@@ -1606,11 +1606,18 @@ static word *compile_word(parser *p, const char *text, size_t len, int flags)
 
 void parser_init(parser *p, arena *a, const char *input, size_t len)
 {
+	parser_init_at(p, a, input, len, 1);
+}
+
+void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base_line)
+{
 	memset(p, 0, sizeof(*p));
 	p->a = a;
 	p->input = input;
 	p->len = len;
 	lexer_init(&p->lx, a, input, len);
+	if (base_line > 1)
+		p->lx.line = base_line; /* line numbers inherit from the caller */
 	p->lx.owner = p;
 	p->lx.scan_cmdsub = parser_scan_cmdsub;
 	next_token(p);

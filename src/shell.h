@@ -82,6 +82,7 @@ typedef struct shell {
 	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
 	int in_trap;
 	volatile sig_atomic_t last_signal;
+	int exit_trap_armed; /* caught fatal signals to run EXIT trap */
 
 	/* process-substitution fds owned by the current command */
 	int procsub_fds[256];
@@ -105,6 +106,7 @@ typedef struct shell {
 	const char *funcname;
 	int resume_top; /* resume after arithmetic errors at top-level commands */
 	int resume_abort; /* ... and after assignment-abort errors (file units) */
+	int current_line; /* line of the command being executed */
 
 	/* misc runtime state */
 	int subst_status;

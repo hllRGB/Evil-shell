@@ -657,6 +657,13 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 		return r;
 	}
 
+	if (!sub && !strcmp(name, "LINENO")) {
+		/* always dynamic: the line of the command being executed */
+		char lbuf[32];
+		snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line > 0 ? sh->current_line : 0);
+		pval_push(&r, lbuf);
+		return r;
+	}
 	if (!sub) {
 		if (!strcmp(name, "?")) {
 			pval_push(&r, itoa_s(sh->last_status));

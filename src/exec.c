@@ -1193,6 +1193,23 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 
 static void install_signal_trap(shell *sh, int sig, const char *action);
 
+static void install_signal_trap(shell *sh, int sig, const char *action);
+static void trap_handler(int sig);
+
+static const int fatal_sigs[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
+
+/* when an EXIT trap exists, catch fatal signals so it can run first */
+static void arm_exit_trap_signals(shell *sh, int arm)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = arm ? trap_handler : SIG_DFL;
+	sigemptyset(&sa.sa_mask);
+	for (size_t i = 0; i < sizeof(fatal_sigs) / sizeof(fatal_sigs[0]); i++)
+		sigaction(fatal_sigs[i], &sa, NULL);
+	sh->exit_trap_armed = arm;
+}
+
 void sh_set_trap(shell *sh, int sig, const char *action)
 {
 	int i;
@@ -1211,6 +1228,8 @@ void sh_set_trap(shell *sh, int sig, const char *action)
 	sh->traps[i].action = action ? xstrdup(action) : NULL;
 	if (sig > 0)
 		install_signal_trap(sh, sig, action);
+	if (sig == TRAP_EXIT)
+		arm_exit_trap_signals(sh, action && *action && action[0] != '-');
 }
 
 const char *sh_get_trap(shell *sh, int sig)
@@ -1256,8 +1275,24 @@ void sh_run_pending_traps(shell *sh)
 			continue;
 		sh->signal_pending[sig] = 0;
 		const char *action = sh_get_trap(sh, sig);
-		if (!action || !*action || action[0] == '-')
+		if (!action || !*action || action[0] == '-') {
+			if (sh->exit_trap_armed && (!action || action[0] == '-')) {
+				sh_run_exit_trap(sh);
+				/* re-raise with the default action */
+				struct sigaction sa;
+				memset(&sa, 0, sizeof(sa));
+				sa.sa_handler = SIG_DFL;
+				sigemptyset(&sa.sa_mask);
+				sigaction(sig, &sa, NULL);
+				sigset_t set;
+				sigemptyset(&set);
+				sigaddset(&set, sig);
+				sigprocmask(SIG_UNBLOCK, &set, NULL);
+				raise(sig);
+				_exit(128 + sig);
+			}
 			continue;
+		}
 		sh_exec_text(sh, action);
 	}
 	sh->in_trap = 0;
@@ -1990,6 +2025,7 @@ int exec_command(shell *sh, command *c)
 {
 	if (!c)
 		return 0;
+	sh->current_line = c->line;
 	exn_frame f;
 	f.prev = sh->exn;
 	f.redir_depth = g_save_n;
@@ -2008,6 +2044,8 @@ int exec_command(shell *sh, command *c)
 	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE;
 	if (c->type == CMD_PIPELINE && c->u.pipeline.negate)
 		check = 0; /* `! pipeline' is exempt from errexit */
+	if (c->type == CMD_PIPELINE && c->u.pipeline.n == 1)
+		check = 0; /* the element's own exec_command already checked */
 	sh->last_status = st;
 	if (check && st != 0 && !sh->errexit_ignore) {
 		run_err_trap(sh);
@@ -2451,7 +2489,8 @@ static int run_text_current(shell *sh, const char *text)
 	return exec_text_core(sh, text);
 }
 
-static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_mode)
+static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_mode,
+				int line_base)
 {
 	if (!text)
 		return 0;
@@ -2471,7 +2510,7 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	sh->resume_abort = resume_mode >= 2;
 
 	parser p;
-	parser_init(&p, a, text, strlen(text));
+	parser_init_at(&p, a, text, strlen(text), line_base);
 	command *c = parse_script(&p);
 	if (c) {
 		for (command *q = c; q && q->type == CMD_LIST; q = q->u.list.left)
@@ -2506,12 +2545,12 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 
 static int exec_text_core(shell *sh, const char *text)
 {
-	return exec_text_core_arena(sh, text, NULL, 0);
+	return exec_text_core_arena(sh, text, NULL, 0, 1);
 }
 
 int sh_exec_text_reuse(shell *sh, const char *text, int resume_mode)
 {
-	return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0);
+	return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, 1);
 }
 
 int sh_exec_text_eval(shell *sh, const char *text)
@@ -2522,7 +2561,7 @@ int sh_exec_text_eval(shell *sh, const char *text)
 	sh->exn = &f;
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
-		st = exec_text_core_arena(sh, text, NULL, 1);
+		st = exec_text_core_arena(sh, text, NULL, 1, sh->current_line);
 	} else {
 		unwind_redirects(f.redir_depth);
 		sh->exn = f.prev;
@@ -2597,7 +2636,7 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	sh->exn = &f;
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
-		st = exec_text_core_arena(sh, text, NULL, 2);
+		st = exec_text_core_arena(sh, text, NULL, 2, 1);
 	} else {
 		unwind_redirects(f.redir_depth);
 		if (sh->exn_kind == EXN_RETURN) {
