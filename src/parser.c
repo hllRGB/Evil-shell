@@ -458,6 +458,16 @@ static command *parse_if(parser *p)
 	return c;
 }
 
+/* a command list with no actual command: NULL, `{ }', `( )' ... */
+static int null_list(const command *c)
+{
+	if (!c)
+		return 1;
+	if (c->type == CMD_GROUP || c->type == CMD_SUBSHELL)
+		return null_list(c->u.group.sub);
+	return 0;
+}
+
 static command *parse_loop(parser *p, int until)
 {
 	static const char *const stop_do[] = { "do", NULL };
@@ -465,9 +475,15 @@ static command *parse_loop(parser *p, int until)
 	advance(p); /* while/until */
 	stopset s1 = { stop_do, NULL };
 	command *cond = parse_list(p, &s1);
+	if (null_list(cond))
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	expect_word(p, "do");
 	stopset s2 = { stop_done, NULL };
 	command *body = parse_list(p, &s2);
+	if (null_list(body))
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	expect_word(p, "done");
 	command *c = new_cmd(p, until ? CMD_UNTIL : CMD_WHILE);
 	c->u.loop.cond = cond;

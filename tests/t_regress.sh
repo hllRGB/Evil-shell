@@ -153,4 +153,12 @@ echo "== arith: INTMAX_MIN /= -1 wraps =="
 a=$(( -9223372036854775807 - 1 )); (( a /= -1 )); echo "a=$a"
 b=$(( -9223372036854775807 - 1 )); (( b %= -1 )); echo "b=$b"
 
+echo "== parse: empty loop condition/body is an error =="
+for snip in 'while ; do :; done' 'while do :; done' 'until do :; done' 'while true; do done' 'while true; do; done'; do
+	timeout 3 "$BASH" -c "$snip"
+	echo "st=$?"
+done
+( while false; do :; done; echo loop-ok )
+( until true; do :; done; echo loop-ok )
+
 echo done
