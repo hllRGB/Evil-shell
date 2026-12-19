@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== times: real values and options =="
+times | grep -cE '^[0-9]+m[0-9]+\.[0-9]{3}s [0-9]+m[0-9]+\.[0-9]{3}s$'
+( times -x ); echo "st=$?"
+times -- > /dev/null; echo "st=$?"
+
 echo "== PIPESTATUS after simple/compound commands =="
 false; echo "${PIPESTATUS[@]}"
 if false; then :; fi; echo "${PIPESTATUS[@]}"

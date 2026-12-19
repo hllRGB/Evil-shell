@@ -9,6 +9,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/times.h>
 
 /* ================= helpers ================= */
 
@@ -1605,12 +1606,40 @@ int bi_ulimit(shell *sh, int argc, char **argv)
 	return 0;
 }
 
+static void print_timeval(struct timeval tv)
+{
+	printf("%ldm%.3fs", (long)tv.tv_sec / 60,
+	       (double)(tv.tv_sec % 60) + (double)tv.tv_usec / 1e6);
+}
+
 int bi_times(shell *sh, int argc, char **argv)
 {
 	(void)sh;
-	(void)argc;
-	(void)argv;
-	printf("0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n");
+	if (argc > 1 && argv[1][0] == '-' && argv[1][1] &&
+	    strcmp(argv[1], "--") && strcmp(argv[1], "-")) {
+		warnx_("times: %s: invalid option", argv[1]);
+		return 2;
+	}
+	struct rusage self, kids;
+	if (getrusage(RUSAGE_SELF, &self) == 0 &&
+	    getrusage(RUSAGE_CHILDREN, &kids) == 0) {
+		print_timeval(self.ru_utime);
+		putchar(' ');
+		print_timeval(self.ru_stime);
+		putchar('\n');
+		print_timeval(kids.ru_utime);
+		putchar(' ');
+		print_timeval(kids.ru_stime);
+		putchar('\n');
+		return 0;
+	}
+	struct tms t;
+	times(&t);
+	printf("%ldm%.3fs %ldm%.3fs\n%ldm%.3fs %ldm%.3fs\n",
+	       (long)t.tms_utime / 100 / 60, (double)(t.tms_utime / 100 % 60) + (t.tms_utime % 100) / 100.0,
+	       (long)t.tms_stime / 100 / 60, (double)(t.tms_stime / 100 % 60) + (t.tms_stime % 100) / 100.0,
+	       (long)t.tms_cutime / 100 / 60, (double)(t.tms_cutime / 100 % 60) + (t.tms_cutime % 100) / 100.0,
+	       (long)t.tms_cstime / 100 / 60, (double)(t.tms_cstime / 100 % 60) + (t.tms_cstime % 100) / 100.0);
 	return 0;
 }
 
