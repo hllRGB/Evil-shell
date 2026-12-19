@@ -17,6 +17,7 @@ const char *nullable sh_get_trap(shell *nonnull sh, int sig);
 int sh_is_special_builtin(const char *nonnull name);
 func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
 void sh_unset_function(shell *nonnull sh, const char *nonnull name);
+void sh_print_func_def(func_entry *nonnull f);
 int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interactive_mode);
 /* top-level entry: reuses the shell's persistent arena (flush after use).
  * resume_top_level: continue at the next top-level command after an

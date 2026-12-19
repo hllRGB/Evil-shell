@@ -188,6 +188,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== type/command: alias, keyword, function =="
+( alias aa='echo x'; type aa; echo "st=$?"; shopt -s expand_aliases; type aa; type -t aa; command -v aa; command -V aa )
+( type if; type -t if; command -v if; command -V if )
+( f_t(){ :; }; type -t f_t; command -V f_t > /dev/null; echo "st=$?" )
+( type -t ls; command -v ls > /dev/null; echo "st=$?" )
+( type -a ls > /dev/null; echo "st=$?" )
+( type -a nosuch > /dev/null; echo "st=$?" )
+
 echo "== break/continue: counts =="
 ( while true; do break 0; done; echo "st=$?" )
 ( while true; do continue 0; done; echo "st=$?" )

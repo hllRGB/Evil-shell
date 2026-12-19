@@ -1231,11 +1231,45 @@ int bi_getopts(shell *sh, int argc, char **argv)
 
 /* ================= command / type / hash ================= */
 
+typedef struct alias_entry {
+	char *name;
+	char *value;
+	struct alias_entry *next;
+} alias_entry;
+
+static alias_entry *g_aliases;
+
+static const char *const shell_keywords[] = {
+	"!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi",
+	"for", "function", "if", "in", "select", "then", "time", "until",
+	"while", "[[", "]]", NULL
+};
+
+static int is_shell_keyword(const char *name)
+{
+	for (int i = 0; shell_keywords[i]; i++)
+		if (!strcmp(shell_keywords[i], name))
+			return 1;
+	return 0;
+}
+
+static const char *alias_value(const char *name)
+{
+	for (alias_entry *a = g_aliases; a; a = a->next)
+		if (!strcmp(a->name, name))
+			return a->value;
+	return NULL;
+}
+
 static const char *command_desc(shell *sh, const char *name, char **path_out)
 {
 	*path_out = NULL;
 	if (sh_find_function(sh, name))
 		return "function";
+	if (sh->shopt_expand_aliases && alias_value(name))
+		return "alias";
+	if (is_shell_keyword(name))
+		return "keyword";
 	if (find_builtin(name))
 		return "builtin";
 	char *p = search_path(sh, name);
@@ -1274,15 +1308,27 @@ int bi_command(shell *sh, int argc, char **argv)
 			const char *kind = command_desc(sh, argv[i], &path);
 			if (!kind) {
 				if (V_mode)
-					printf("%s: not found\n", argv[i]);
+					warnx_("%s: not found", argv[i]);
 				status = 1;
 				continue;
 			}
 			if (v_mode) {
-				printf("%s\n", strcmp(kind, "file") ? argv[i] : path);
+				if (!strcmp(kind, "file"))
+					printf("%s\n", path);
+				else if (!strcmp(kind, "alias"))
+					printf("alias %s='%s'\n", argv[i], alias_value(argv[i]));
+				else
+					printf("%s\n", argv[i]);
 			} else {
-				if (!strcmp(kind, "function"))
+				if (!strcmp(kind, "function")) {
 					printf("%s is a function\n", argv[i]);
+					func_entry *fe = sh_find_function(sh, argv[i]);
+					if (fe)
+						sh_print_func_def(fe);
+				} else if (!strcmp(kind, "alias"))
+					printf("%s is aliased to `%s'\n", argv[i], alias_value(argv[i]));
+				else if (!strcmp(kind, "keyword"))
+					printf("%s is a shell keyword\n", argv[i]);
 				else if (!strcmp(kind, "builtin"))
 					printf("%s is a shell builtin\n", argv[i]);
 				else
@@ -1306,6 +1352,69 @@ int bi_builtin(shell *sh, int argc, char **argv)
 	return sh_run_builtin_argv(sh, argc - 1, argv + 1);
 }
 
+/* print every match for name (type -a); returns the number printed */
+static int type_print_all(shell *sh, const char *name, int t_mode)
+{
+	int found = 0;
+	const char *av = sh->shopt_expand_aliases ? alias_value(name) : NULL;
+	if (av) {
+		if (t_mode)
+			printf("alias\n");
+		else
+			printf("%s is aliased to `%s'\n", name, av);
+		found++;
+	}
+	if (is_shell_keyword(name)) {
+		if (t_mode)
+			printf("keyword\n");
+		else
+			printf("%s is a shell keyword\n", name);
+		found++;
+	}
+	if (sh_find_function(sh, name)) {
+		if (t_mode) {
+			printf("function\n");
+		} else {
+			printf("%s is a function\n", name);
+			func_entry *fe = sh_find_function(sh, name);
+			if (fe)
+				sh_print_func_def(fe);
+		}
+		found++;
+	}
+	if (find_builtin(name)) {
+		if (t_mode)
+			printf("builtin\n");
+		else
+			printf("%s is a shell builtin\n", name);
+		found++;
+	}
+	const char *pe = var_get_str(sh->scope, "PATH");
+	char *copy = xstrdup(pe ? pe : "");
+	for (char *dir = strtok(copy, ":"); dir; dir = strtok(NULL, ":")) {
+		if (!*dir)
+			dir = ".";
+		strbuf b;
+		sb_init(&b);
+		sb_puts(&b, dir);
+		sb_putc(&b, '/');
+		sb_puts(&b, name);
+		char *full = sb_finish(&b);
+		struct stat st;
+		if (access(full, X_OK) == 0 && stat(full, &st) == 0 &&
+		    S_ISREG(st.st_mode)) {
+			if (t_mode)
+				printf("file\n");
+			else
+				printf("%s is %s\n", name, full);
+			found++;
+		}
+		free(full);
+	}
+	free(copy);
+	return found;
+}
+
 int bi_type(shell *sh, int argc, char **argv)
 {
 	int t_mode = 0, p_mode = 0, all = 0;
@@ -1325,7 +1434,6 @@ int bi_type(shell *sh, int argc, char **argv)
 		} else
 			break;
 	}
-	(void)all;
 	int status = 0;
 	for (; i < argc; i++) {
 		if (p_mode) {
@@ -1339,19 +1447,31 @@ int bi_type(shell *sh, int argc, char **argv)
 			free(sp);
 			continue;
 		}
+		if (all) {
+			if (type_print_all(sh, argv[i], t_mode) == 0)
+				status = 1;
+			continue;
+		}
 		char *path = NULL;
 		const char *kind = command_desc(sh, argv[i], &path);
 		if (!kind) {
 			if (!t_mode)
-				printf("%s: not found\n", argv[i]);
+				warnx_("type: %s: not found", argv[i]);
 			status = 1;
 			continue;
 		}
 		if (t_mode) {
 			printf("%s\n", kind);
 		} else {
-			if (!strcmp(kind, "function"))
+			if (!strcmp(kind, "function")) {
 				printf("%s is a function\n", argv[i]);
+				func_entry *fe = sh_find_function(sh, argv[i]);
+				if (fe)
+					sh_print_func_def(fe);
+			} else if (!strcmp(kind, "alias"))
+				printf("%s is aliased to `%s'\n", argv[i], alias_value(argv[i]));
+			else if (!strcmp(kind, "keyword"))
+				printf("%s is a shell keyword\n", argv[i]);
 			else if (!strcmp(kind, "builtin"))
 				printf("%s is a shell builtin\n", argv[i]);
 			else
@@ -1388,14 +1508,6 @@ int bi_let(shell *sh, int argc, char **argv)
 }
 
 /* ================= alias ================= */
-
-typedef struct alias_entry {
-	char *name;
-	char *value;
-	struct alias_entry *next;
-} alias_entry;
-
-static alias_entry *g_aliases;
 
 int bi_alias(shell *sh, int argc, char **argv)
 {

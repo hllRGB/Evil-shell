@@ -383,7 +383,7 @@ static int valid_ref_target(const char *s)
 	return *s == 0;
 }
 
-static void print_func_def(func_entry *f)
+void sh_print_func_def(func_entry *f)
 {
 	if (f->source_text) {
 		/* original definition text, kept out of the parser arena */
@@ -475,7 +475,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				if (func_name_only)
 					printf("%s\n", f->name);
 				else
-					print_func_def(f);
+					sh_print_func_def(f);
 			}
 			return 0;
 		}
@@ -488,7 +488,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			if (func_name_only)
 				printf("%s\n", f->name);
 			else
-				print_func_def(f);
+				sh_print_func_def(f);
 		}
 		return status;
 	}
