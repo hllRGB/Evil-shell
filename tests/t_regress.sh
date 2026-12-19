@@ -254,6 +254,9 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== unset: readonly specials =="
+for v in UID EUID PPID BASH_VERSINFO; do ( unset $v ); echo "$v st=$?"; done
+
 echo "== dirs/pushd/popd =="
 mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( cd /tmp; pushd /tmp/evil_regress_d1; pushd /tmp/evil_regress_d2; dirs; dirs -v; dirs -p; echo "p1=$(dirs +1)"; echo "m1=$(dirs -1)"; popd; dirs; pushd; dirs; popd +1; dirs; pushd -n /tmp; dirs; echo "DS0=${DIRSTACK[0]}" )

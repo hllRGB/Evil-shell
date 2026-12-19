@@ -3529,7 +3529,7 @@ void shell_init(shell *sh, char **envp)
 		var *v = var_create(sh->globals, "BASH_VERSION");
 		v->value = xstrdup("5.3.0(1)-release");
 		v = var_create(sh->globals, "BASH_VERSINFO");
-		v->attrs |= V_ARRAY;
+		v->attrs |= V_ARRAY | V_READONLY;
 		var_array_set(v, 0, "5");
 		var_array_set(v, 1, "3");
 		var_array_set(v, 2, "0");

@@ -759,6 +759,14 @@ int bi_unset(shell *sh, int argc, char **argv)
 			status = 1;
 			continue;
 		}
+		if (!mode_f && !sub && (!strcmp(name, "UID") ||
+					!strcmp(name, "EUID") ||
+					!strcmp(name, "PPID") ||
+					!strcmp(name, "BASH_VERSINFO"))) {
+			warnx_("%s: cannot unset: readonly variable", name);
+			status = 1;
+			continue;
+		}
 		if (!mode_f && !mode_n && !sub && !strcmp(name, "FUNCNAME")) {
 			/* bash: FUNCNAME is gone for good */
 			sh->funcname_disabled = 1;
