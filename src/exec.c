@@ -3076,6 +3076,23 @@ void shell_init(shell *sh, char **envp)
 	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
 	shopt_init_defaults();
+	/* bash honors inherited BASHOPTS/SHELLOPTS at startup */
+	const char *bo = getenv("BASHOPTS");
+	if (bo) {
+		char *cp = xstrdup(bo);
+		char *sv = NULL;
+		for (char *t = strtok_r(cp, ":", &sv); t; t = strtok_r(NULL, ":", &sv))
+			shopt_set_by_name(sh, t, 1);
+		free(cp);
+	}
+	const char *so = getenv("SHELLOPTS");
+	if (so) {
+		char *cp = xstrdup(so);
+		char *sv = NULL;
+		for (char *t = strtok_r(cp, ":", &sv); t; t = strtok_r(NULL, ":", &sv))
+			setopt_set_by_name(sh, t, 1);
+		free(cp);
+	}
 	sh->subst_status = -1;
 	for (char **e = envp; e && *e; e++) {
 		const char *eq = strchr(*e, '=');

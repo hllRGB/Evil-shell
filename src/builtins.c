@@ -1910,6 +1910,10 @@ int bi_export(shell *, int, char **);
 int bi_readonly(shell *, int, char **);
 int bi_unset(shell *, int, char **);
 
+/* apply an option by name (used for inherited BASHOPTS/SHELLOPTS) */
+void shopt_set_by_name(shell *sh, const char *name, int on);
+void setopt_set_by_name(shell *sh, const char *name, int on);
+
 static const builtin builtins[] = {
 	{ ":", bi_colon, 1 },
 	{ ".", bi_source, 1 },
@@ -1981,8 +1985,7 @@ const builtin *find_builtin(const char *name)
 	return NULL;
 }
 
-void shopt_all(shell *sh, strvec *out)
-{
+void shopt_all(shell *sh, strvec *out){
 	for (int k = 0;; k++) {
 		struct shopt_entry e = shopt_table(sh, k);
 		if (!e.name)
@@ -2008,4 +2011,24 @@ void shopt_init_defaults(void)
 		int *p = extra_opt_ptr(defaults[i], 1);
 		*p = 1;
 	}
+}
+
+void shopt_set_by_name(shell *sh, const char *name, int on)
+{
+	int *p = shopt_ptr(sh, name);
+	if (!p)
+		p = extra_opt_ptr(name, 1);
+	if (p)
+		*p = on;
+}
+
+void setopt_set_by_name(shell *sh, const char *name, int on)
+{
+	int *p = set_option_ptr(sh, name);
+	if (p) {
+		*p = on;
+		return;
+	}
+	int found = 0;
+	shopt_extra_set(name, on, &found);
 }
