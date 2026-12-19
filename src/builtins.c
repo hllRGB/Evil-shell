@@ -1511,10 +1511,19 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 
 int bi_eval(shell *sh, int argc, char **argv)
 {
+	int argi = 1;
+	if (argi < argc && argv[argi][0] == '-') {
+		if (!strcmp(argv[argi], "--"))
+			argi++; /* end of options */
+		else if (strcmp(argv[argi], "-")) {
+			warnx_("eval: %s: invalid option", argv[argi]);
+			return 2;
+		}
+	}
 	strbuf b;
 	sb_init(&b);
-	for (int i = 1; i < argc; i++) {
-		if (i > 1)
+	for (int i = argi; i < argc; i++) {
+		if (i > argi)
 			sb_putc(&b, ' ');
 		sb_puts(&b, argv[i]);
 	}
