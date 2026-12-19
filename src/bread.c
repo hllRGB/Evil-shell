@@ -1,30 +1,42 @@
 #include "builtins.h"
 
+#include "exec.h"
 #include "expand.h"
 
 #include <poll.h>
 #include <termios.h>
 #include <wchar.h>
 
-static int read_one(int fd, char *c, int timeout_ms)
+static int read_one(shell *sh, int fd, char *c, int timeout_ms)
 {
-	if (timeout_ms >= 0) {
-		struct pollfd pfd = { .fd = fd, .events = POLLIN };
-		int r = poll(&pfd, 1, timeout_ms);
-		if (r == 0)
-			return -2; /* timeout */
-		if (r < 0 && errno != EINTR)
-			return -1;
-	}
 	for (;;) {
+		if (timeout_ms >= 0) {
+			struct pollfd pfd = { .fd = fd, .events = POLLIN };
+			int r = poll(&pfd, 1, timeout_ms);
+			if (r == 0)
+				return -2; /* timeout */
+			if (r < 0) {
+				if (errno != EINTR)
+					return -1;
+				goto interrupted;
+			}
+		}
 		ssize_t n = read(fd, c, 1);
 		if (n == 1)
 			return 1;
 		if (n == 0)
 			return 0;
-		if (errno == EINTR)
-			continue;
-		return -1;
+		if (errno != EINTR)
+			return -1;
+interrupted:
+		{
+			int sig = (int)sh->last_signal;
+			sh->last_signal = 0;
+			sh_run_pending_traps(sh);
+			if (sig == SIGINT || sig == SIGQUIT || sig == SIGTERM)
+				return -3; /* interrupted by the user */
+			/* other trapped signal: retry */
+		}
 	}
 }
 
@@ -194,9 +206,13 @@ int bi_read(shell *sh, int argc, char **argv)
 		if (maxchars >= 0 && nread >= maxchars)
 			break;
 		char c;
-		int r = read_one(fd, &c, timeout_ms);
+		int r = read_one(sh, fd, &c, timeout_ms);
 		if (r == -2) {
 			status = 142;
+			break;
+		}
+		if (r == -3) {
+			status = 130;
 			break;
 		}
 		if (r <= 0) {
@@ -220,7 +236,11 @@ int bi_read(shell *sh, int argc, char **argv)
 					break;
 				}
 				char c2;
-				int r2 = read_one(fd, &c2, timeout_ms);
+				int r2 = read_one(sh, fd, &c2, timeout_ms);
+				if (r2 == -3) {
+					status = 130;
+					break;
+				}
 				if (r2 <= 0) {
 					eof = 1;
 					if (r2 < 0)
@@ -230,6 +250,8 @@ int bi_read(shell *sh, int argc, char **argv)
 				if (chn < sizeof(chbuf))
 					chbuf[chn++] = c2;
 			}
+			if (status == 130)
+				break;
 			if (!exact && chn == 1 && chbuf[0] == delim)
 				break;
 			for (size_t k = 0; k < chn; k++)
@@ -241,7 +263,11 @@ int bi_read(shell *sh, int argc, char **argv)
 			break;
 		if (!raw && c == '\\') {
 			char d;
-			int r2 = read_one(fd, &d, timeout_ms);
+			int r2 = read_one(sh, fd, &d, timeout_ms);
+			if (r2 == -3) {
+				status = 130;
+				break;
+			}
 			if (r2 <= 0) {
 				eof = 1;
 				break;

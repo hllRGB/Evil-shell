@@ -1044,8 +1044,10 @@ const char *sh_get_trap(shell *sh, int sig)
 
 static void trap_handler(int sig)
 {
-	if (g_sig_shell && sig >= 0 && sig < SH_MAX_SIG)
+	if (g_sig_shell && sig >= 0 && sig < SH_MAX_SIG) {
 		g_sig_shell->signal_pending[sig] = 1;
+		g_sig_shell->last_signal = sig;
+	}
 }
 
 static void install_signal_trap(shell *sh, int sig, const char *action)
@@ -1058,7 +1060,8 @@ static void install_signal_trap(shell *sh, int sig, const char *action)
 		sa.sa_handler = SIG_DFL;
 	} else {
 		sa.sa_handler = trap_handler;
-		sa.sa_flags = SA_RESTART;
+		/* no SA_RESTART: blocking reads must be interruptible so the
+		 * pending trap (e.g. SIGINT -> quitting=1) can run */
 	}
 	sigemptyset(&sa.sa_mask);
 	sigaction(sig, &sa, NULL);
