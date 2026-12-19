@@ -388,6 +388,11 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			argi++;
 			break;
 		}
+		if (local_mode && !strcmp(a, "-")) {
+			/* `local -': make shell options local to the function */
+			sh_save_options(sh);
+			continue;
+		}
 		int sign = a[0] == '-';
 		for (char *q = a + 1; *q; q++) {
 			char c = *q;

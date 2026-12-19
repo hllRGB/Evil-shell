@@ -461,6 +461,53 @@ static void terminal_take(shell *sh)
 	tcsetpgrp(sh->tty_fd, sh->shell_pgid);
 }
 
+void sh_save_options(shell *sh)
+{
+	sh_opt_save *s = xmalloc(sizeof(*s));
+	s->depth = sh->func_depth;
+	s->errexit = sh->opt_errexit;
+	s->errtrace = sh->opt_errtrace;
+	s->nounset = sh->opt_nounset;
+	s->xtrace = sh->opt_xtrace;
+	s->verbose = sh->opt_verbose;
+	s->noglob = sh->opt_noglob;
+	s->noexec = sh->opt_noexec;
+	s->allexport = sh->opt_allexport;
+	s->monitor = sh->opt_monitor;
+	s->notify = sh->opt_notify;
+	s->noclobber = sh->opt_noclobber;
+	s->physical = sh->opt_physical;
+	s->pipefail = sh->pipefail;
+	s->onecmd = sh->opt_onecmd;
+	s->posix = sh->opt_posix;
+	s->next = sh->opt_saves;
+	sh->opt_saves = s;
+}
+
+void sh_restore_options(shell *sh)
+{
+	while (sh->opt_saves && sh->opt_saves->depth >= sh->func_depth) {
+		sh_opt_save *s = sh->opt_saves;
+		sh->opt_saves = s->next;
+		sh->opt_errexit = s->errexit;
+		sh->opt_errtrace = s->errtrace;
+		sh->opt_nounset = s->nounset;
+		sh->opt_xtrace = s->xtrace;
+		sh->opt_verbose = s->verbose;
+		sh->opt_noglob = s->noglob;
+		sh->opt_noexec = s->noexec;
+		sh->opt_allexport = s->allexport;
+		sh->opt_monitor = s->monitor;
+		sh->opt_notify = s->notify;
+		sh->opt_noclobber = s->noclobber;
+		sh->opt_physical = s->physical;
+		sh->pipefail = s->pipefail;
+		sh->opt_onecmd = s->onecmd;
+		sh->opt_posix = s->posix;
+		free(s);
+	}
+}
+
 int sh_job_bg(shell *sh, job *j)
 {
 	pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
@@ -1326,6 +1373,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->exn = f.prev;
 			sh->loop_depth = save_loop;
 			sh->funcname = save_fn;
+			sh_restore_options(sh);
 			sh->func_depth--;
 			sh->scope = save_scope;
 			sh->function_scope = save_fscope;
@@ -1350,6 +1398,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->exn = f.prev;
 			sh->loop_depth = save_loop;
 			sh->funcname = save_fn;
+			sh_restore_options(sh);
 			sh->func_depth--;
 			sh->scope = save_scope;
 			sh->function_scope = save_fscope;
@@ -1371,6 +1420,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 
 	sh->loop_depth = save_loop;
 	sh->funcname = save_fn;
+	sh_restore_options(sh);
 	sh->func_depth--;
 	sh->scope = save_scope;
 	sh->function_scope = save_fscope;

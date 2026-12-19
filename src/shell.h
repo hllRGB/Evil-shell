@@ -37,6 +37,14 @@ static inline void job_free(job *j)
 	free(j);
 }
 
+/* saved shell options for `local -' */
+typedef struct sh_opt_save {
+	int depth;
+	int errexit, errtrace, nounset, xtrace, verbose, noglob, noexec;
+	int allexport, monitor, notify, noclobber, physical, pipefail, onecmd, posix;
+	struct sh_opt_save *next;
+} sh_opt_save;
+
 enum {
 	TRAP_EXIT = 0,
 	TRAP_ERR = -1,
@@ -119,6 +127,7 @@ typedef struct shell {
 	int current_line; /* line of the command being executed */
 	pid_t shell_pgid;
 	int tty_fd;
+	sh_opt_save *opt_saves;
 
 	/* misc runtime state */
 	int subst_status;
