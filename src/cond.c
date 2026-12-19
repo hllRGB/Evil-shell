@@ -266,7 +266,9 @@ static int unary_test(shell *sh, const char *op, const char *arg, int *error)
 			char *sub = rb ? xstrndup(br + 1, (size_t)(rb - br - 1)) : xstrdup("");
 			int res;
 			if (v->attrs & V_ASSOC) {
-				res = var_assoc_get(v, sub) != NULL;
+				char *key = expand_to_string(sh, sub);
+				res = var_assoc_get(v, key) != NULL;
+				free(key);
 			} else if (!(v->attrs & V_ARRAY)) {
 				/* a scalar counts as [0] */
 				if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
