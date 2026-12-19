@@ -125,6 +125,23 @@ static int match_bracket(pat *pp, const char **spp)
 	int matched = 0, first = 1;
 	while (i < p.len && (first || !(!p.q[i] && p.s[i] == ']'))) {
 		first = 0;
+		if (i + 1 < p.len && !p.q[i] && p.s[i] == '[' &&
+		    (p.s[i + 1] == '.' || p.s[i + 1] == '=')) {
+			/* collating element [.x.] / equivalence class [=x=] */
+			char kind = p.s[i + 1];
+			size_t j = i + 2;
+			while (j + 1 < p.len && !(p.s[j] == kind && p.s[j + 1] == ']'))
+				j++;
+			if (j + 1 < p.len) {
+				wchar_t cw;
+				size_t cwlen = decode_wc(p.s + i + 2, &cw);
+				size_t clen = j - (i + 2);
+				if (clen == cwlen && cw == wc)
+					matched = 1;
+				i = j + 2;
+				continue;
+			}
+		}
 		if (i + 1 < p.len && !p.q[i] && p.s[i] == '[' && p.s[i + 1] == ':') {
 			size_t j = i + 2;
 			while (j + 1 < p.len && !(p.s[j] == ':' && p.s[j + 1] == ']'))

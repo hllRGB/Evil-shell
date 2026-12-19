@@ -504,6 +504,16 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				free(sub);
 				continue;
 			}
+			if (local_mode && !(set_mask & V_NAMEREF)) {
+				/* bash: \`local ref=v' on an existing local nameref
+				 * creates a plain local, it does not write through */
+				var *rv = var_find_local_raw(sh->function_scope, name);
+				if (rv && (rv->attrs & V_NAMEREF)) {
+					rv->attrs &= ~V_NAMEREF;
+					free(rv->value);
+					rv->value = NULL;
+				}
+			}
 			v = declare_target(sh, name, &scope, global, 1, (set_mask & V_NAMEREF) != 0);
 			if (apply_attrs(sh, v, set_mask, clear_mask)) {
 				status = 1;
