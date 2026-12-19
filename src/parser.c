@@ -1,6 +1,7 @@
 #include "parser.h"
 
 #include "brace.h"
+#include "param.h"
 
 #include <stdarg.h>
 
@@ -1216,6 +1217,19 @@ static size_t parser_scan_cmdsub(void *owner, size_t start)
 	return ok ? start + close + 1 : 0;
 }
 
+static int param_op_takes_word(const char *op)
+{
+	if (!op[0])
+		return 0;
+	if (op[0] == '/' || op[0] == '#' || op[0] == '%' || op[0] == '^' || op[0] == ',')
+		return 1;
+	if (op[0] == ':' && op[1] && strchr("-=?+", op[1]))
+		return 1;
+	if (strchr("-=?+", op[0]))
+		return 1;
+	return 0;
+}
+
 static const char *compile_dollar(cwctx *c, const char *s, const char *end)
 {
 	parser *p = c->p;
@@ -1280,6 +1294,53 @@ static const char *compile_dollar(cwctx *c, const char *s, const char *end)
 		word_part *part = cw_emit(c, WE_PARAM);
 		part->u.param.text = arena_strndup(p->a, s + 2, inner_len);
 		part->u.param.len = inner_len;
+		SH_PARAM_REF pr;
+		sh_param_parse(part->u.param.text, inner_len, &pr);
+		part->u.param.name = arena_strdup(p->a, pr.name);
+		if (pr.has_sub)
+			part->u.param.sub = arena_strdup(p->a, pr.sub);
+		part->u.param.length = (unsigned)pr.length;
+		part->u.param.indirect = (unsigned)pr.indirect;
+		part->u.param.op_start = pr.op_start;
+		part->u.param.arg_start = pr.arg_start;
+		{
+			char op[3];
+			size_t ai = sh_param_op(part->u.param.text, inner_len, pr.op_start, op);
+			if (op[0]) {
+				part->u.param.arg_start = ai;
+				const char *arg = part->u.param.text + ai;
+				size_t arglen = inner_len - ai;
+				if (op[0] == '/') {
+					size_t split = SIZE_MAX;
+					int depth2 = 0;
+					for (size_t k = 0; k < arglen; k++) {
+						char ch2 = arg[k];
+						if (ch2 == '\\' && k + 1 < arglen) {
+							k++;
+							continue;
+						}
+						if (ch2 == '[') {
+							depth2++;
+						} else if (ch2 == ']') {
+							depth2--;
+						} else if (ch2 == '/' && depth2 == 0) {
+							split = k;
+							break;
+						}
+					}
+					size_t plen = split == SIZE_MAX ? arglen : split;
+					part->u.param.argword =
+						compile_word(p, arg, plen, WCF_TILDE | WCF_PROCSUB);
+					if (split != SIZE_MAX)
+						part->u.param.replword = compile_word(
+							p, arg + split + 1, arglen - split - 1,
+							WCF_TILDE | WCF_PROCSUB);
+				} else if (param_op_takes_word(op)) {
+					part->u.param.argword =
+						compile_word(p, arg, arglen, WCF_TILDE | WCF_PROCSUB);
+				}
+			}
+		}
 		return (close < end) ? close + 1 : close;
 	}
 
@@ -1317,6 +1378,9 @@ static const char *compile_dollar(cwctx *c, const char *s, const char *end)
 		word_part *part = cw_emit(c, WE_PARAM);
 		part->u.param.len = (size_t)(q - (s + 1));
 		part->u.param.text = arena_strndup(p->a, s + 1, part->u.param.len);
+		part->u.param.name = part->u.param.text;
+		part->u.param.op_start = part->u.param.len;
+		part->u.param.arg_start = part->u.param.len;
 		return q;
 	}
 

@@ -2,6 +2,7 @@
 
 #include "arith.h"
 #include "brace.h"
+#include "param.h"
 #include "pattern.h"
 
 #include <glob.h>
@@ -536,81 +537,7 @@ static char *option_string(shell *sh)
 
 /* ================= parameter references ================= */
 
-typedef struct pref {
-	char name[256];
-	char sub[1024];
-	int has_sub;
-	int length;
-	int indirect;
-	size_t op_start;
-	size_t arg_start;
-} pref;
-
-static void parse_pref(const char *s, size_t n, pref *r)
-{
-	memset(r, 0, sizeof(*r));
-	size_t i = 0;
-	if (i < n && s[i] == '!' && i + 1 < n) {
-		r->indirect = 1;
-		i++;
-	}
-	if (i < n && s[i] == '#' && i + 1 < n && s[i + 1] != '}') {
-		r->length = 1;
-		i++;
-	}
-	size_t ns = i;
-	if (i < n && (isalpha((unsigned char)s[i]) || s[i] == '_')) {
-		while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '_'))
-			i++;
-	} else if (i < n && isdigit((unsigned char)s[i])) {
-		while (i < n && isdigit((unsigned char)s[i]))
-			i++;
-	} else if (i < n && strchr("@*#?-$!0", s[i])) {
-		i++;
-	} else if (i < n && s[i] == '#') {
-		i++;
-	}
-	size_t nl = i - ns;
-	if (nl >= sizeof(r->name))
-		nl = sizeof(r->name) - 1;
-	memcpy(r->name, s + ns, nl);
-	r->name[nl] = 0;
-
-	if (i < n && s[i] == '[') {
-		size_t st = i + 1;
-		size_t j = st;
-		int depth = 0;
-		while (j < n) {
-			if (s[j] == '\\' && j + 1 < n) {
-				j += 2;
-				continue;
-			}
-			if (s[j] == '\'' || s[j] == '"') {
-				const char *q = (s[j] == '\'') ? scan_skip_sq(s + j, s + n)
-							      : scan_skip_dq(s + j, s + n);
-				j = (size_t)(q - s);
-				continue;
-			}
-			if (s[j] == '[')
-				depth++;
-			else if (s[j] == ']') {
-				if (depth == 0)
-					break;
-				depth--;
-			}
-			j++;
-		}
-		size_t sl = j - st;
-		if (sl >= sizeof(r->sub))
-			sl = sizeof(r->sub) - 1;
-		memcpy(r->sub, s + st, sl);
-		r->sub[sl] = 0;
-		r->has_sub = 1;
-		i = (j < n) ? j + 1 : j;
-	}
-	r->op_start = i;
-	r->arg_start = n;
-}
+typedef SH_PARAM_REF pref;
 
 static pval get_named(shell *sh, const char *name, const char *sub, int *at, int *star);
 
@@ -1000,34 +927,6 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 	*sp = sb_finish(&out);
 }
 
-static char *shell_quote(const char *s)
-{
-	if (!*s)
-		return xstrdup("''");
-	int safe = 1;
-	for (const char *p = s; *p; p++)
-		if (!(isalnum((unsigned char)*p) || strchr("_@%+=:,./-", *p))) {
-			safe = 0;
-			break;
-		}
-	if (safe)
-		return xstrdup(s);
-	strbuf b;
-	sb_init(&b);
-	for (const char *p = s; *p;) {
-		if (*p == '\'') {
-			sb_puts(&b, "'\\''");
-			p++;
-			continue;
-		}
-		sb_putc(&b, '\'');
-		while (*p && *p != '\'')
-			sb_putc(&b, *p++);
-		sb_putc(&b, '\'');
-	}
-	return sb_finish(&b);
-}
-
 static char *attr_letters(var *v)
 {
 	char buf[16];
@@ -1123,54 +1022,35 @@ static int top_level_colon(const char *s, size_t n, size_t from)
 	return -1;
 }
 
-static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, int *at, int *star)
+static char *oparg_string(expctx *e, word *argword, const char *fallback, size_t n)
+{
+	if (argword)
+		return expand_word_to_string_ir(e->sh, argword);
+	char *t = xstrndup(fallback, n);
+	char *r = expand_to_string(e->sh, t);
+	free(t);
+	return r;
+}
+
+static char *oparg_pattern(expctx *e, word *argword, const char *fallback, size_t n,
+			   unsigned char **q)
+{
+	if (argword)
+		return expand_pattern_word(e->sh, argword, q);
+	char *t = xstrndup(fallback, n);
+	char *r = expand_pattern(e->sh, t, q);
+	free(t);
+	return r;
+}
+
+static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *argword,
+		      word *replword, pval *v, int *at, int *star)
 {
 	shell *sh = e->sh;
-	size_t i = r->op_start;
 	char op[3] = { 0 };
-	if (i >= n)
+	size_t i = sh_param_op(inner, n, r->op_start, op);
+	if (!op[0])
 		return;
-	if (inner[i] == ':' && i + 1 < n && strchr("-=?+", inner[i + 1])) {
-		op[0] = ':';
-		op[1] = inner[i + 1];
-		i += 2;
-	} else if (inner[i] == ':') {
-		op[0] = ':';
-		i += 1;
-	} else if (strchr("-=?+", inner[i])) {
-		op[0] = inner[i];
-		i += 1;
-	} else if (inner[i] == '#' || inner[i] == '%') {
-		op[0] = inner[i];
-		i += 1;
-		if (i < n && inner[i] == op[0]) {
-			op[1] = op[0];
-			i += 1;
-		}
-	} else if (inner[i] == '/') {
-		op[0] = '/';
-		i += 1;
-		if (i < n && inner[i] == '/') {
-			op[1] = '/';
-			i += 1;
-		} else if (i < n && (inner[i] == '#' || inner[i] == '%')) {
-			op[1] = inner[i];
-			i += 1;
-		}
-	} else if (inner[i] == '^' || inner[i] == ',') {
-		op[0] = inner[i];
-		i += 1;
-		if (i < n && inner[i] == op[0]) {
-			op[1] = op[0];
-			i += 1;
-		}
-	} else if (inner[i] == '@' && i + 1 < n) {
-		op[0] = '@';
-		op[1] = inner[i + 1];
-		i += 2;
-	} else {
-		return;
-	}
 	r->arg_start = i;
 
 	if (op[0] == '-' || op[0] == '+' || op[0] == '=' || op[0] == '?' ||
@@ -1181,7 +1061,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 		int test = op[0] == ':' ? null : unset;
 		if (which == '-') {
 			if (test) {
-				char *w = expand_to_string(sh, xstrndup(inner + i, n - i));
+				char *w = oparg_string(e, argword, inner + i, n - i);
 				pval_free(v);
 				pval_push(v, w);
 				free(w);
@@ -1189,7 +1069,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 			}
 		} else if (which == '+') {
 			if (!test) {
-				char *w = expand_to_string(sh, xstrndup(inner + i, n - i));
+				char *w = oparg_string(e, argword, inner + i, n - i);
 				pval_free(v);
 				pval_push(v, w);
 				free(w);
@@ -1199,7 +1079,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 			}
 		} else if (which == '=') {
 			if (test) {
-				char *w = expand_to_string(sh, xstrndup(inner + i, n - i));
+				char *w = oparg_string(e, argword, inner + i, n - i);
 				assign_named(sh, r, w);
 				pval_free(v);
 				pval_push(v, w);
@@ -1208,7 +1088,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 			}
 		} else { /* ? */
 			if (test) {
-				char *w = expand_to_string(sh, xstrndup(inner + i, n - i));
+				char *w = oparg_string(e, argword, inner + i, n - i);
 				if (*w)
 					sh_error(sh, 1, "%s: %s", r->name, w);
 				else
@@ -1221,7 +1101,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 
 	if (!strcmp(op, "#") || !strcmp(op, "##") || !strcmp(op, "%") || !strcmp(op, "%%")) {
 		unsigned char *q = NULL;
-		char *pat = expand_pattern(sh, xstrndup(inner + i, n - i), &q);
+		char *pat = oparg_pattern(e, argword, inner + i, n - i, &q);
 		int longest = op[1] != 0;
 		int is_prefix = op[0] == '#';
 		for (size_t k = 0; k < v->n; k++) {
@@ -1236,36 +1116,43 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 	}
 
 	if (op[0] == '/') {
-		/* split arg into pattern/replacement at first unescaped top-level '/' */
-		size_t arglen = n - i;
-		size_t split = SIZE_MAX;
-		int depth = 0;
-		for (size_t k = 0; k < arglen; k++) {
-			char c = inner[i + k];
-			if (c == '\\' && k + 1 < arglen) {
-				k++;
-				continue;
-			}
-			if (c == '[') {
-				depth++;
-			} else if (c == ']') {
-				depth--;
-			} else if (c == '/' && depth == 0) {
-				split = k;
-				break;
-			}
-		}
-		char *patraw;
-		const char *replraw = "";
-		if (split == SIZE_MAX) {
-			patraw = xstrndup(inner + i, arglen);
-		} else {
-			patraw = xstrndup(inner + i, split);
-			replraw = inner + i + split + 1;
-		}
 		unsigned char *q = NULL;
-		char *pat = expand_pattern(sh, patraw, &q);
-		char *repl = expand_to_string(sh, replraw);
+		char *pat;
+		char *repl;
+		char *patraw = NULL;
+		if (argword) {
+			pat = expand_pattern_word(sh, argword, &q);
+			repl = replword ? expand_word_to_string_ir(sh, replword) : xstrdup("");
+		} else {
+			/* split arg into pattern/replacement at first unescaped top-level '/' */
+			size_t arglen = n - i;
+			size_t split = SIZE_MAX;
+			int depth = 0;
+			for (size_t k = 0; k < arglen; k++) {
+				char c = inner[i + k];
+				if (c == '\\' && k + 1 < arglen) {
+					k++;
+					continue;
+				}
+				if (c == '[') {
+					depth++;
+				} else if (c == ']') {
+					depth--;
+				} else if (c == '/' && depth == 0) {
+					split = k;
+					break;
+				}
+			}
+			const char *replraw = "";
+			if (split == SIZE_MAX) {
+				patraw = xstrndup(inner + i, arglen);
+			} else {
+				patraw = xstrndup(inner + i, split);
+				replraw = inner + i + split + 1;
+			}
+			pat = expand_pattern(sh, patraw, &q);
+			repl = expand_to_string(sh, replraw);
+		}
 		int global = op[1] == '/';
 		int mode = 0;
 		if (op[1] == '#')
@@ -1287,11 +1174,15 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 		char *offtxt = colon < 0 ? xstrndup(inner + i, n - i) : xstrndup(inner + i, (size_t)colon - i);
 		char *lentxt = colon < 0 ? NULL : xstrndup(inner + colon + 1, n - colon - 1);
 		int err = 0;
-		intmax_t off = arith_eval(sh, offtxt, &err);
+		char *offexp = expand_to_string(sh, offtxt);
+		intmax_t off = arith_eval(sh, offexp, &err);
+		free(offexp);
 		intmax_t llen = -1;
 		int has_len = 0;
 		if (lentxt) {
-			llen = arith_eval(sh, lentxt, &err);
+			char *lenexp = expand_to_string(sh, lentxt);
+			llen = arith_eval(sh, lenexp, &err);
+			free(lenexp);
 			has_len = 1;
 		}
 		free(offtxt);
@@ -1380,7 +1271,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 		unsigned char *q = NULL;
 		char *patalloc = NULL;
 		if (i < n) {
-			patalloc = expand_pattern(sh, xstrndup(inner + i, n - i), &q);
+			patalloc = oparg_pattern(e, argword, inner + i, n - i, &q);
 			pat = patalloc;
 		}
 		for (size_t k = 0; k < v->n; k++) {
@@ -1408,9 +1299,21 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, pval *v, 
 			char *s = v->v[k];
 			char *ns = NULL;
 			switch (op[1]) {
-			case 'Q':
-				ns = shell_quote(s);
+			case 'Q': {
+				/* bash @Q always single-quotes */
+				strbuf qb;
+				sb_init(&qb);
+				sb_putc(&qb, '\'');
+				for (const char *sp = s; *sp; sp++) {
+					if (*sp == '\'')
+						sb_puts(&qb, "'\\''");
+					else
+						sb_putc(&qb, *sp);
+				}
+				sb_putc(&qb, '\'');
+				ns = sb_finish(&qb);
 				break;
+			}
 			case 'E':
 				ns = decode_escapes(s);
 				break;
@@ -1460,7 +1363,7 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 	if (!terminated)
 		sh_error(sh, 2, "bad substitution: `${%s'", inner);
 	pref r;
-	parse_pref(inner, n, &r);
+	sh_param_parse(inner, n, &r);
 	int at = 0, star = 0;
 	char *indirect_name = NULL;
 
@@ -1554,10 +1457,37 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 	if (indirect_name)
 		snprintf(r.name, sizeof(r.name), "%s", indirect_name);
 
-	apply_ops(e, &r, inner, n, &v, &at, &star);
+	apply_ops(e, &r, inner, n, NULL, NULL, &v, &at, &star);
 	append_pval(e, &v, at, star);
 	pval_free(&v);
 	free(indirect_name);
+}
+
+/* expand a compiled ${...} part: the argument word comes from the IR */
+static void expand_param_part(expctx *e, word_part *part)
+{
+	if (part->u.param.length || part->u.param.indirect) {
+		/* length/indirect logic lives in the text path */
+		expand_param(e, part->u.param.text, part->u.param.len, 1);
+		return;
+	}
+	pref r;
+	memset(&r, 0, sizeof(r));
+	if (part->u.param.name)
+		snprintf(r.name, sizeof(r.name), "%s", part->u.param.name);
+	if (part->u.param.sub) {
+		snprintf(r.sub, sizeof(r.sub), "%s", part->u.param.sub);
+		r.has_sub = 1;
+	}
+	r.op_start = part->u.param.op_start;
+	r.arg_start = part->u.param.arg_start;
+
+	int at = 0, star = 0;
+	pval v = get_named(e->sh, r.name, r.has_sub ? r.sub : NULL, &at, &star);
+	apply_ops(e, &r, part->u.param.text, part->u.param.len, part->u.param.argword,
+		  part->u.param.replword, &v, &at, &star);
+	append_pval(e, &v, at, star);
+	pval_free(&v);
 }
 
 /* ================= dollar expansions ================= */
@@ -2128,6 +2058,49 @@ static void expand_tilde_part(expctx *e, const char *text)
 		xf_puts(e->xf, text, 0);
 }
 
+/* $(<file): bash reads the file without running a subshell */
+static int ast_is_input_redirect(command *ast, word **target)
+{
+	if (!ast || ast->type != CMD_SIMPLE)
+		return 0;
+	elem *e = ast->u.simple.elems;
+	if (!e || e->next || e->type != ELEM_REDIR)
+		return 0;
+	redirect *r = e->u.r;
+	if (r->next || r->type != REDIR_IN)
+		return 0;
+	*target = r->target;
+	return 1;
+}
+
+static char *read_file_strip_newlines(const char *path, int *status)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		warnx_("%s: %s", path, strerror(errno));
+		*status = 1;
+		return xstrdup("");
+	}
+	strbuf b;
+	sb_init(&b);
+	char buf[4096];
+	for (;;) {
+		ssize_t n = read(fd, buf, sizeof(buf));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		sb_putn(&b, buf, (size_t)n);
+	}
+	close(fd);
+	*status = 0;
+	char *r = sb_finish(&b);
+	size_t len = strlen(r);
+	while (len && r[len - 1] == '\n')
+		r[--len] = 0;
+	return r;
+}
+
 static void expand_parts(expctx *e, word_part *parts)
 {
 	for (; parts; parts = parts->next) {
@@ -2139,12 +2112,37 @@ static void expand_parts(expctx *e, word_part *parts)
 				xf_putc(e->xf, parts->u.lit.text[i], parts->quoted);
 			break;
 		case WE_PARAM:
-			expand_param(e, parts->u.param.text, parts->u.param.len, 1);
+			expand_param_part(e, parts);
 			break;
 		case WE_ARITH:
 			expand_arith_part(e, parts->u.arith.text, parts->u.arith.len);
 			break;
-		case WE_CMDSUB:
+		case WE_CMDSUB: {
+			word *ft = NULL;
+			if (ast_is_input_redirect(parts->u.cmdsub.ast, &ft)) {
+				strvec fv;
+				sv_init(&fv);
+				expand_word_ir(e->sh, ft, XF_TILDE, &fv);
+				const char *path = fv.len ? fv.v[0] : "";
+				int status = 1;
+				char *content = read_file_strip_newlines(path, &status);
+				e->sh->subst_status = status;
+				e->sh->last_status = status;
+				xf_puts(e->xf, content, e->in_dq);
+				if (e->in_dq)
+					xf_mark_quoted(e->xf);
+				free(content);
+				sv_free(&fv);
+				break;
+			}
+			char *res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
+						     : xstrdup("");
+			xf_puts(e->xf, res, e->in_dq);
+			if (e->in_dq)
+				xf_mark_quoted(e->xf);
+			free(res);
+			break;
+		}
 		case WE_BACKTICK: {
 			char *res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
 						     : xstrdup("");

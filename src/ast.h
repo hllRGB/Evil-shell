@@ -37,6 +37,14 @@ typedef struct word_part {
 		struct {
 			char *text; /* ${...} inner text (or name for $x) */
 			size_t len;
+			char *name;	/* parsed variable name */
+			char *sub;	/* raw subscript or NULL */
+			size_t op_start; /* operator offset in text */
+			size_t arg_start;
+			struct word *argword;	/* compiled operator argument */
+			struct word *replword;	/* compiled replacement (/ ops) */
+			unsigned length : 1;	/* ${#...} */
+			unsigned indirect : 1;	/* ${!...} */
 		} param;
 		struct {
 			char *text; /* $((...)) inner text */
