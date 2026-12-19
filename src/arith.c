@@ -96,6 +96,9 @@ static void a_next(ap *a)
 			int any = 0;
 			while (isalnum((unsigned char)*r) || *r == '@' || *r == '_') {
 				int d = digit_val((unsigned char)*r);
+				/* base <= 36: letters are case-insensitive */
+				if (base <= 36 && *r >= 'A' && *r <= 'Z')
+					d = *r - 'A' + 10;
 				if (d < 0 || d >= base) {
 					a->err = 1;
 					break;

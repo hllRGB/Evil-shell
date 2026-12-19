@@ -4,6 +4,7 @@
 #include "var.h"
 
 #include <inttypes.h>
+#include <wchar.h>
 
 static void utf8_put(strbuf *out, unsigned long v)
 {
@@ -141,6 +142,22 @@ static char *q_quote(const char *s)
 	return sb_finish(&b);
 }
 
+/* bash printf: an argument beginning with ' or " evaluates to the
+ * numeric value of the following character */
+static intmax_t printf_num_arg(const char *arg)
+{
+	if ((arg[0] == '\'' || arg[0] == '"') && arg[1]) {
+		mbstate_t st;
+		memset(&st, 0, sizeof(st));
+		wchar_t wc;
+		size_t r = mbrtowc(&wc, arg + 1, MB_CUR_MAX, &st);
+		if (r == (size_t)-1 || r == (size_t)-2 || r == 0)
+			return (unsigned char)arg[1];
+		return (intmax_t)wc;
+	}
+	return strtoimax(arg, NULL, 0);
+}
+
 int bi_printf(shell *sh, int argc, char **argv)
 {
 	if (argc < 2) {
@@ -179,6 +196,38 @@ int bi_printf(shell *sh, int argc, char **argv)
 				sb_putc(&out, '%');
 				p += 2;
 				continue;
+			}
+			if (p[1] == '(') {
+				/* %(strftime-format)T */
+				const char *fs = p + 2;
+				const char *fe = strchr(fs, ')');
+				if (fe && fe[1] == 'T') {
+					char tfmt[128];
+					size_t fl = (size_t)(fe - fs);
+					if (fl >= sizeof(tfmt))
+						fl = sizeof(tfmt) - 1;
+					memcpy(tfmt, fs, fl);
+					tfmt[fl] = 0;
+					p = fe + 2;
+					time_t tval;
+					if (argi < argc) {
+						const char *as = argv[argi++];
+						tval = (time_t)strtoll(as, NULL, 10);
+						if (tval == (time_t)-1)
+							tval = time(NULL);
+						else if (tval == (time_t)-2)
+							tval = sh->start_time;
+					} else {
+						tval = time(NULL);
+					}
+					struct tm tmv;
+					localtime_r(&tval, &tmv);
+					char tbuf[512];
+					size_t tl = strftime(tbuf, sizeof(tbuf), tfmt, &tmv);
+					if (tl)
+						sb_putn(&out, tbuf, tl);
+					continue;
+				}
 			}
 			char spec[64];
 			int n = 0;
@@ -227,7 +276,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 				spec[n++] = 'j';
 				spec[n++] = 'd';
 				spec[n] = 0;
-				sb_printf(&out, spec, (intmax_t)strtoimax(arg, &endp, 0));
+				sb_printf(&out, spec, printf_num_arg(arg));
 				break;
 			case 'u':
 			case 'o':
@@ -236,7 +285,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 				spec[n++] = 'j';
 				spec[n++] = conv;
 				spec[n] = 0;
-				sb_printf(&out, spec, (uintmax_t)strtoumax(arg, &endp, 0));
+				sb_printf(&out, spec, (uintmax_t)printf_num_arg(arg));
 				break;
 			case 'c':
 				sb_putc(&out, arg[0]);

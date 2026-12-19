@@ -1066,6 +1066,9 @@ static void install_signal_trap(shell *sh, int sig, const char *action)
 
 void sh_run_pending_traps(shell *sh)
 {
+	if (sh->in_trap)
+		return;
+	sh->in_trap = 1;
 	for (int sig = 1; sig < SH_MAX_SIG; sig++) {
 		if (!sh->signal_pending[sig])
 			continue;
@@ -1078,6 +1081,7 @@ void sh_run_pending_traps(shell *sh)
 		sh_exec_text(sh, action);
 		sh->errexit_ignore = save_ignore;
 	}
+	sh->in_trap = 0;
 }
 
 void sh_run_exit_trap(shell *sh)
@@ -1627,6 +1631,7 @@ int exec_command(shell *sh, command *c)
 			sh_throw(sh, EXN_ERREXIT, st, 0);
 	}
 	sh->last_status = st;
+	sh_run_pending_traps(sh);
 	return st;
 }
 

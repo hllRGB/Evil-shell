@@ -78,6 +78,7 @@ typedef struct shell {
 	int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
 	int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
 	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
+	int in_trap;
 	int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
 	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe;
 	int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
