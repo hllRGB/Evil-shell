@@ -161,4 +161,11 @@ done
 ( while false; do :; done; echo loop-ok )
 ( until true; do :; done; echo loop-ok )
 
+echo "== loop: break/continue in while/until condition =="
+( until break; do echo body; done; echo end )
+( until continue; do :; done; echo end )
+( while break; do :; done; echo st=$? )
+timeout 1 "$BASH" -c 'while continue; do break; done'
+echo "rc=$?"
+
 echo done

@@ -1982,16 +1982,18 @@ static int exec_if(shell *sh, command *c)
 	return 0;
 }
 
-/* run a loop body, catching break/continue; returns 1 if the loop should break */
-static int run_loop_body(shell *sh, command *body, int *st)
+/* run a loop body, catching break/continue.
+ * returns 0 for normal completion, 1 for break, 2 for continue */
+static int run_loop_body(shell *sh, command *body, int *st, int catch_arith)
 {
 	exn_frame f;
 	f.prev = sh->exn;
 	f.redir_depth = g_save_n;
 	sh->exn = &f;
-	int brk = 0;
+	int res = 0;
 	if (setjmp(f.jb) == 0) {
-		*st = exec_command(sh, body);
+		*st = catch_arith ? exec_catching_arith(sh, body)
+				  : exec_command(sh, body);
 	} else {
 		unwind_redirects(f.redir_depth);
 		if (sh->exn_kind == EXN_BREAK) {
@@ -2001,37 +2003,46 @@ static int run_loop_body(shell *sh, command *body, int *st)
 				sh->exn = f.prev;
 				rethrow(sh);
 			}
-			brk = 1;
+			res = 1;
 		} else if (sh->exn_kind == EXN_CONTINUE) {
 			if (--sh->exn_count > 0 && sh->loop_depth > 1) {
 				sh->exn = f.prev;
 				rethrow(sh);
 			}
+			res = 2;
 		} else {
 			sh->exn = f.prev;
 			rethrow(sh);
 		}
 	}
 	sh->exn = f.prev;
-	return brk;
+	return res;
 }
 
 static int exec_loop(shell *sh, command *c, int until)
 {
 	int st = 0;
 	for (;;) {
-		int cs;
+		/* the condition is part of the loop: break/continue work
+		 * there too (bash increments loop_level for the test) */
+		int cs = 0;
 		sh->errexit_ignore++;
-		cs = exec_catching_arith(sh, c->u.loop.cond);
+		sh->loop_depth++;
+		int lr = run_loop_body(sh, c->u.loop.cond, &cs, 1);
+		sh->loop_depth--;
 		sh->errexit_ignore--;
+		if (lr == 1)
+			break;
 		if (until ? (cs == 0) : (cs != 0))
 			break;
+		if (lr == 2)
+			continue; /* continue in the test skips the body (bash) */
 		if (!c->u.loop.body)
 			continue;
 		sh->loop_depth++;
-		int brk = run_loop_body(sh, c->u.loop.body, &st);
+		lr = run_loop_body(sh, c->u.loop.body, &st, 0);
 		sh->loop_depth--;
-		if (brk)
+		if (lr == 1)
 			break;
 	}
 	return st;
@@ -2060,9 +2071,9 @@ static int exec_for(shell *sh, command *c)
 			}
 			if (c->u.for_cmd.body) {
 				sh->loop_depth++;
-				int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+				int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
 				sh->loop_depth--;
-				if (brk)
+				if (brk == 1)
 					break;
 			}
 			if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
@@ -2117,9 +2128,9 @@ static int exec_for(shell *sh, command *c)
 			if (!c->u.for_cmd.body)
 				continue;
 			sh->loop_depth++;
-			int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+			int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
 			sh->loop_depth--;
-			if (brk)
+			if (brk == 1)
 				break;
 		}
 		sv_free(&words);
@@ -2133,9 +2144,9 @@ static int exec_for(shell *sh, command *c)
 		if (!c->u.for_cmd.body)
 			continue;
 		sh->loop_depth++;
-		int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+		int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
 		sh->loop_depth--;
-		if (brk)
+		if (brk == 1)
 			break;
 	}
 	sv_free(&words);
