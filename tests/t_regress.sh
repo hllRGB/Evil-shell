@@ -301,6 +301,14 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+echo "== ulimit =="
+( ulimit -p )
+( ulimit -c; ulimit -Hc )
+( ulimit -n 1024; echo "S=$(ulimit -Sn) H=$(ulimit -Hn)" )
+( ulimit -n unlimited; echo "S=$(ulimit -Sn)" )
+( ulimit -n abc ); echo "st=$?"
+( ulimit -Z ); echo "st=$?"
+
 echo "== nocaseglob =="
 mkdir -p /tmp/evil_regress_nc/Sub
 ( shopt -s nocaseglob; echo /tmp/evil_regress_nc/su*; echo /TMP/evil_regress_nc/Sub; echo /tmp/evil_regress_nc/SU[B] )

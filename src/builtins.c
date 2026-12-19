@@ -2112,77 +2112,151 @@ typedef struct {
 	const char *name;
 } ulimit_entry;
 
+struct ulimit_ent {
+	char opt;
+	int resource; /* -1: pipe size */
+	rlim_t factor;
+	const char *desc;
+	const char *units; /* NULL: no units */
+};
+
+static const struct ulimit_ent ulimit_table[] = {
+	{ 'R', RLIMIT_RTTIME, 1, "real-time non-blocking time", "microseconds" },
+	{ 'c', RLIMIT_CORE, 512, "core file size", "blocks" },
+	{ 'd', RLIMIT_DATA, 1024, "data seg size", "kbytes" },
+	{ 'e', RLIMIT_NICE, 1, "scheduling priority", NULL },
+	{ 'f', RLIMIT_FSIZE, 512, "file size", "blocks" },
+	{ 'i', RLIMIT_SIGPENDING, 1, "pending signals", NULL },
+	{ 'l', RLIMIT_MEMLOCK, 1024, "max locked memory", "kbytes" },
+	{ 'm', RLIMIT_RSS, 1024, "max memory size", "kbytes" },
+	{ 'n', RLIMIT_NOFILE, 1, "open files", NULL },
+	{ 'p', -1, 512, "pipe size", "512 bytes" },
+	{ 'q', RLIMIT_MSGQUEUE, 1, "POSIX message queues", "bytes" },
+	{ 'r', RLIMIT_RTPRIO, 1, "real-time priority", NULL },
+	{ 's', RLIMIT_STACK, 1024, "stack size", "kbytes" },
+	{ 't', RLIMIT_CPU, 1, "cpu time", "seconds" },
+	{ 'u', RLIMIT_NPROC, 1, "max user processes", NULL },
+	{ 'v', RLIMIT_AS, 1024, "virtual memory", "kbytes" },
+	{ 'x', RLIMIT_LOCKS, 1, "file locks", NULL },
+};
+
+static const struct ulimit_ent *ulimit_find(char c)
+{
+	for (size_t i = 0; i < sizeof(ulimit_table) / sizeof(ulimit_table[0]); i++)
+		if (ulimit_table[i].opt == c)
+			return &ulimit_table[i];
+	return NULL;
+}
+
+static rlim_t ulimit_value(const struct ulimit_ent *e, int hard)
+{
+	if (e->resource < 0) {
+		long r = pathconf(".", _PC_PIPE_BUF);
+		return r >= 0 ? (rlim_t)r : 0;
+	}
+	struct rlimit rl;
+	if (getrlimit(e->resource, &rl) < 0)
+		return RLIM_INFINITY;
+	return hard ? rl.rlim_max : rl.rlim_cur;
+}
+
+static void ulimit_print_val(rlim_t v, rlim_t factor)
+{
+	if (v == RLIM_INFINITY)
+		printf("unlimited\n");
+	else
+		printf("%llu\n", (unsigned long long)(v / factor));
+}
+
 int bi_ulimit(shell *sh, int argc, char **argv)
 {
+	(void)sh;
 	int hard = 0, soft = 0, all = 0;
-	int res = RLIMIT_FSIZE;
-	rlim_t factor = 512;
-	const char *rname = "file size";
+	const struct ulimit_ent *sel = ulimit_find('f');
 	int argi = 1;
 	for (; argi < argc; argi++) {
 		char *a = argv[argi];
 		if (a[0] != '-')
 			break;
-		if (!strcmp(a, "-a")) {
-			all = 1;
-			continue;
-		}
-		if (!strcmp(a, "-H")) {
-			hard = 1;
-			continue;
-		}
-		if (!strcmp(a, "-S")) {
-			soft = 1;
-			continue;
-		}
 		for (char *q = a + 1; *q; q++) {
-			switch (*q) {
-			case 'n': res = RLIMIT_NOFILE; factor = 1; rname = "open files"; break;
-			case 'c': res = RLIMIT_CORE; factor = 512; rname = "core file size"; break;
-			case 'f': res = RLIMIT_FSIZE; factor = 512; rname = "file size"; break;
-			case 's': res = RLIMIT_STACK; factor = 1024; rname = "stack size"; break;
-			case 'v': res = RLIMIT_AS; factor = 1024; rname = "virtual memory"; break;
-			case 'u': res = RLIMIT_NPROC; factor = 1; rname = "max user processes"; break;
-			case 't': res = RLIMIT_CPU; factor = 1; rname = "cpu time"; break;
-			case 'm': res = RLIMIT_RSS; factor = 1024; rname = "max memory size"; break;
-			case 'l': res = RLIMIT_MEMLOCK; factor = 1024; rname = "max locked memory"; break;
-			case 'q': res = RLIMIT_MSGQUEUE; factor = 1; rname = "POSIX message queues"; break;
-			case 'r': res = RLIMIT_RTPRIO; factor = 1; rname = "real-time priority"; break;
-			case 'p': res = RLIMIT_NICE; factor = 1; rname = "pipe size"; break;
-			case 'd': res = RLIMIT_DATA; factor = 1024; rname = "data seg size"; break;
-			case 'e': res = RLIMIT_NICE; factor = 1; rname = "scheduling priority"; break;
-			default: break;
+			if (*q == 'H') {
+				hard = 1;
+				continue;
 			}
+			if (*q == 'S') {
+				soft = 1;
+				continue;
+			}
+			if (*q == 'a') {
+				all = 1;
+				continue;
+			}
+			const struct ulimit_ent *e = ulimit_find(*q);
+			if (!e) {
+				warnx_("ulimit: -%c: invalid option", *q);
+				return 2;
+			}
+			sel = e;
 		}
 	}
-	if (!hard && !soft)
-		soft = hard = 1;
+	int setting = argi < argc;
+	if (!hard && !soft) {
+		if (setting)
+			hard = soft = 1;
+		else
+			soft = 1;
+	}
 	if (all) {
-		printf("core file size          (blocks, -c) ...\n");
+		for (size_t i = 0; i < sizeof(ulimit_table) / sizeof(ulimit_table[0]); i++) {
+			const struct ulimit_ent *e = &ulimit_table[i];
+			char unitbuf[48];
+			if (e->units)
+				snprintf(unitbuf, sizeof(unitbuf), "(%s, -%c) ",
+					 e->units, e->opt);
+			else
+				snprintf(unitbuf, sizeof(unitbuf), "(-%c) ", e->opt);
+			printf("%-20s %20s", e->desc, unitbuf);
+			ulimit_print_val(ulimit_value(e, hard && !soft), e->factor);
+		}
 		return 0;
 	}
-	struct rlimit rl;
-	if (getrlimit(res, &rl) < 0)
+	if (sel->resource < 0 && setting) {
+		warnx_("ulimit: pipe size: cannot modify limit: %s", strerror(EINVAL));
 		return 1;
-	if (argi < argc) {
-		rlim_t val = (rlim_t)strtoull(argv[argi], NULL, 10);
-		val *= factor;
+	}
+	if (setting) {
+		const char *a = argv[argi];
+		rlim_t val;
+		if (!strcmp(a, "unlimited")) {
+			val = RLIM_INFINITY;
+		} else {
+			char *end = NULL;
+			unsigned long long uv = strtoull(a, &end, 10);
+			if (!*a || (end && *end)) {
+				warnx_("ulimit: %s: invalid number", a);
+				return 1;
+			}
+			val = (rlim_t)uv * sel->factor;
+		}
+		struct rlimit rl;
+		if (getrlimit(sel->resource, &rl) < 0)
+			return 1;
+		/* non-root soft unlimited is clamped to the hard limit (bash) */
+		if (val == RLIM_INFINITY && !hard && geteuid() != 0 &&
+		    rl.rlim_cur <= rl.rlim_max)
+			val = rl.rlim_max;
 		if (soft)
 			rl.rlim_cur = val;
 		if (hard)
 			rl.rlim_max = val;
-		if (setrlimit(res, &rl) < 0) {
-			warnx_("ulimit: %s", strerror(errno));
+		if (setrlimit(sel->resource, &rl) < 0) {
+			warnx_("ulimit: %s: cannot modify limit: %s", sel->desc,
+			       strerror(errno));
 			return 1;
 		}
 		return 0;
 	}
-	rlim_t cur = hard ? rl.rlim_max : rl.rlim_cur;
-	if (cur == RLIM_INFINITY)
-		printf("unlimited\n");
-	else
-		printf("%llu\n", (unsigned long long)(cur / factor));
-	(void)rname;
+	ulimit_print_val(ulimit_value(sel, hard && !soft), sel->factor);
 	return 0;
 }
 
