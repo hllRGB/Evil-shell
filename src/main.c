@@ -262,13 +262,20 @@ static void run_startup_files(shell *sh, int login, int interactive, int norc, i
 			return;
 		}
 		if (home) {
-			strbuf b;
-			sb_init(&b);
-			sb_printf(&b, "%s/.bashrc", home);
-			char *path = sb_finish(&b);
-			if (file_readable(path))
-				sh_source(sh, path, 0, NULL);
-			free(path);
+			/* evsh-specific rc takes precedence over .bashrc */
+			const char *names[] = { ".evshrc", ".bashrc", NULL };
+			for (int k = 0; names[k]; k++) {
+				strbuf b;
+				sb_init(&b);
+				sb_printf(&b, "%s/%s", home, names[k]);
+				char *path = sb_finish(&b);
+				int ok = file_readable(path);
+				if (ok)
+					sh_source(sh, path, 0, NULL);
+				free(path);
+				if (ok)
+					break;
+			}
 		}
 		return;
 	}
