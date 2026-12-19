@@ -254,6 +254,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== let: no assignment after an error =="
+( let "a=1/0"; echo "st=$? a=${a-unset}" )
+( a=5; let "a/=0"; echo "a=$a" )
+( let "a=08"; echo "st=$? a=${a-unset}" )
+( let "x=1, 1/0"; echo "x=$x" )
+
 echo "== declare: integer append on elements =="
 ( declare -ia a=(1); declare a[0]+=3; declare -p a )
 ( declare -iA A; A[k]=1; declare A[k]+=3; declare -p A )

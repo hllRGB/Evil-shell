@@ -757,6 +757,11 @@ static aval a_assign(ap *a)
 			a->err = 3; /* assignment to non-variable: fatal */
 			return l;
 		}
+		if (a->err) {
+			/* a failed RHS must not be assigned (bash) */
+			l.lval = 0;
+			return l;
+		}
 		assign_lval(a, &l, nv);
 		l.val = nv;
 		l.lval = 0;
