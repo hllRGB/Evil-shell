@@ -188,6 +188,13 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== read: escapes with -n/-N =="
+printf 'a\\ b\n' | { read -n 4 x; echo "1:[$x]"; }
+printf 'a\\ b' | { read -N 3 x; echo "2:[$x]"; }
+printf 'a\\ b' | { read -N 4 x; echo "3:[$x] st=$?"; }
+printf 'a\\ b c\n' | { read -n 5 x y; echo "4:x=[$x] y=[$y]"; }
+printf 'a\\ b c\n' | { read -N 5 -a arr; echo "5:n=${#arr[@]} [${arr[*]}]"; }
+
 echo "== printf: %Q =="
 printf '%Q\n' "a b" "a*b" "a'b" "#ab" "~ab" "" "a
 b"

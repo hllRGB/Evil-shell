@@ -74,10 +74,11 @@ static void strip_escapes(char *s)
 	*d = 0;
 }
 
-static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
+static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr,
+			  int no_split)
 {
 	/* copy: assigning to a variable may free the IFS value */
-	const char *ifs_env = var_get_str(sh->scope, "IFS");
+	const char *ifs_env = no_split ? "" : var_get_str(sh->scope, "IFS");
 	char *ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
 	const char *ifs = ifs_copy;
 
@@ -342,6 +343,23 @@ int bi_read(shell *sh, int argc, char **argv)
 		}
 		if (c == '\0' && delim != '\0')
 			continue; /* bash skips NUL bytes */
+		int escaped = 0;
+		if (!raw && c == '\\') {
+			char d;
+			int r2 = read_one(sh, fd, &d, timeout_ms);
+			if (r2 == -3) {
+				status = 130;
+				break;
+			}
+			if (r2 <= 0) {
+				eof = 1;
+				break;
+			}
+			if (d == '\n')
+				continue; /* line continuation */
+			c = d;
+			escaped = 1;
+		}
 		if (maxchars >= 0) {
 			/* -n/-N count characters, not bytes */
 			char chbuf[MB_LEN_MAX];
@@ -373,31 +391,21 @@ int bi_read(shell *sh, int argc, char **argv)
 			}
 			if (status == 130)
 				break;
-			if (!exact && chn == 1 && chbuf[0] == delim)
+			if (!exact && !escaped && chn == 1 && chbuf[0] == delim)
 				break;
+			if (escaped)
+				sb_putc(&line, '\001');
 			for (size_t k = 0; k < chn; k++)
 				sb_putc(&line, chbuf[k]);
 			nread++;
 			continue;
 		}
-		if (!exact && maxchars < 0 && c == delim)
+		if (!exact && !escaped && c == delim)
 			break;
-		if (!raw && c == '\\') {
-			char d;
-			int r2 = read_one(sh, fd, &d, timeout_ms);
-			if (r2 == -3) {
-				status = 130;
-				break;
-			}
-			if (r2 <= 0) {
-				eof = 1;
-				break;
-			}
-			if (d == '\n')
-				continue; /* line continuation */
-			/* escaped: protect from field splitting (removed later) */
+		if (escaped) {
+			/* protect from field splitting (removed later) */
 			sb_putc(&line, '\001');
-			sb_putc(&line, d);
+			sb_putc(&line, c);
 			nread++;
 			continue;
 		}
@@ -422,11 +430,12 @@ int bi_read(shell *sh, int argc, char **argv)
 	int nnames = argc - argi;
 	if (exact && nnames > 0 && !arr) {
 		/* -N assigns the raw characters without field splitting */
+		strip_escapes(text);
 		assign_name_value(sh, argv[argi], text);
 		for (int i = 1; i < nnames; i++)
 			assign_name_value(sh, argv[argi + i], "");
 	} else if (nnames > 0 || arr) {
-		assign_fields(sh, text, nnames, argv + argi, arr);
+		assign_fields(sh, text, nnames, argv + argi, arr, exact);
 	} else {
 		strip_escapes(text);
 		assign_name_value(sh, "REPLY", text);
