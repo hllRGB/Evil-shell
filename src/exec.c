@@ -1506,8 +1506,9 @@ static void run_err_trap(shell *sh)
 	for (int i = 0; i < sh->ntrap_entries; i++)
 		if (sh->traps[i].sig == TRAP_ERR)
 			err_depth = sh->traps[i].set_depth;
-	/* the ERR trap is not inherited by functions without errtrace */
-	if (sh->func_depth > err_depth && !sh->opt_errtrace)
+	/* the ERR trap is visible only at the depth where it was set
+	 * (or deeper with errtrace) */
+	if (sh->func_depth != err_depth && !sh->opt_errtrace)
 		return;
 	const char *action = sh_get_trap(sh, TRAP_ERR);
 	if (!action || !*action || action[0] == '-')
@@ -1557,6 +1558,8 @@ int sh_run_builtin_argv(shell *sh, int argc, char **argv)
 }
 
 /* DEBUG trap: runs before each simple command with $1 = line number */
+static int exec_text_at(shell *sh, const char *text, int line_base);
+
 static void run_debug_trap(shell *sh, int line)
 {
 	const char *action = sh_get_trap(sh, TRAP_DEBUG);
@@ -1571,7 +1574,7 @@ static void run_debug_trap(shell *sh, int line)
 	sh->argc = 1;
 	int save = sh->last_status;
 	sh->in_trap = 1;
-	sh_exec_text(sh, action);
+	exec_text_at(sh, action, line > 0 ? line : 1);
 	sh->in_trap = 0;
 	sh->last_status = save;
 	sh->argv = save_argv;
@@ -2243,7 +2246,8 @@ int exec_command(shell *sh, command *c)
 		rethrow(sh);
 	}
 	sh->exn = f.prev;
-	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE;
+	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE &&
+		    c->type != CMD_GROUP;
 	if (c->type == CMD_PIPELINE && c->u.pipeline.negate)
 		check = 0; /* `! pipeline' is exempt from errexit */
 	if (c->type == CMD_PIPELINE && c->u.pipeline.n == 1)
@@ -2748,6 +2752,11 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 static int exec_text_core(shell *sh, const char *text)
 {
 	return exec_text_core_arena(sh, text, NULL, 0, 1);
+}
+
+static int exec_text_at(shell *sh, const char *text, int line_base)
+{
+	return exec_text_core_arena(sh, text, NULL, 0, line_base);
 }
 
 int sh_exec_text_reuse(shell *sh, const char *text, int resume_mode)

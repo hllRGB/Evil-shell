@@ -252,7 +252,7 @@ static int option_test(shell *sh, const char *name)
 	return 0;
 }
 
-static int unary_test(shell *sh, const char *op, const char *arg)
+static int unary_test(shell *sh, const char *op, const char *arg, int *error)
 {
 	if (!strcmp(op, "-v")) {
 		const char *br = strchr(arg, '[');
@@ -293,6 +293,16 @@ static int unary_test(shell *sh, const char *op, const char *arg)
 	if (!strcmp(op, "-R")) {
 		var *v = var_find_raw(sh->scope, arg);
 		return v && (v->attrs & V_NAMEREF);
+	}
+	if (!strcmp(op, "-t")) {
+		char *end = NULL;
+		long fd = strtol(arg, &end, 10);
+		if (!*arg || (end && *end)) {
+			warnx_("%s: integer expected", arg);
+			*error = 1;
+			return 0;
+		}
+		return isatty((int)fd) == 1;
 	}
 	return file_test(op, arg);
 }
@@ -534,7 +544,7 @@ static int c_primary(cctx *c)
 			}
 			char *arg = expand_operand(sh, c->ts, c->te);
 			c_next(c);
-			int r = unary_test(sh, a_raw, arg);
+			int r = unary_test(sh, a_raw, arg, &c->error);
 			free(a_raw);
 			free(arg);
 			return r;
