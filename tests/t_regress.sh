@@ -254,6 +254,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== command: options and -p =="
+( command -vV ls; command -Vv ls )
+( PATH=/nonexistent; command -pv ls )
+( command -v if; command -V . )
+( command -z true ); echo "st=$?"
+
 echo "== type: -p/-P/-a/-t =="
 ( type -p cd; echo "st=$?"; type -P cd; echo "st=$?" )
 ( f_ty(){ :; }; type -p f_ty; echo "st=$?"; type -P f_ty; echo "st=$?"; type -t f_ty )

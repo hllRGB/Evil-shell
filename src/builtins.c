@@ -1483,67 +1483,92 @@ static const char *command_desc(shell *sh, const char *name, char **path_out)
 
 int bi_command(shell *sh, int argc, char **argv)
 {
-	int v_mode = 0, V_mode = 0, p_mode = 0;
+	int mode = 0; /* 1 = -v, 2 = -V (last one wins) */
+	int p_mode = 0;
 	int i = 1;
 	for (; i < argc; i++) {
-		if (argv[i][0] != '-')
+		if (argv[i][0] != '-' || !argv[i][1])
 			break;
 		if (!strcmp(argv[i], "--")) {
 			i++;
 			break;
 		}
-		if (!strcmp(argv[i], "-v"))
-			v_mode = 1;
-		else if (!strcmp(argv[i], "-V"))
-			V_mode = 1;
-		else if (!strcmp(argv[i], "-p"))
-			p_mode = 1;
-		else
-			break;
+		for (char *q = argv[i] + 1; *q; q++) {
+			if (*q == 'v')
+				mode = 1;
+			else if (*q == 'V')
+				mode = 2;
+			else if (*q == 'p')
+				p_mode = 1;
+			else {
+				warnx_("command: -%c: invalid option", *q);
+				return 2;
+			}
+		}
 	}
-	(void)p_mode;
-	if (v_mode || V_mode) {
-		int status = 0;
+	/* -p: use the standard utility PATH */
+	char dbuf[256];
+	size_t dl = confstr(_CS_PATH, dbuf, sizeof(dbuf));
+	char *save_path = NULL;
+	if (p_mode) {
+		var *pv = var_find(sh->scope, "PATH");
+		if (pv && pv->value)
+			save_path = xstrdup(pv->value);
+		set_var_value(sh, "PATH", dl ? dbuf : "/bin:/usr/bin");
+	}
+	int status = 0;
+	if (mode) {
 		for (; i < argc; i++) {
 			char *path = NULL;
 			const char *kind = command_desc(sh, argv[i], &path);
 			if (!kind) {
-				if (V_mode)
+				if (mode == 2)
 					warnx_("%s: not found", argv[i]);
 				status = 1;
+				free(path);
 				continue;
 			}
-			if (v_mode) {
+			if (mode == 1) {
 				if (!strcmp(kind, "file") || !strcmp(kind, "hashed"))
 					printf("%s\n", path);
 				else if (!strcmp(kind, "alias"))
 					printf("alias %s='%s'\n", argv[i], alias_value(argv[i]));
 				else
 					printf("%s\n", argv[i]);
+			} else if (!strcmp(kind, "function")) {
+				printf("%s is a function\n", argv[i]);
+				func_entry *fe = sh_find_function(sh, argv[i]);
+				if (fe)
+					sh_print_func_def(fe);
+			} else if (!strcmp(kind, "alias")) {
+				printf("%s is aliased to `%s'\n", argv[i], alias_value(argv[i]));
+			} else if (!strcmp(kind, "keyword")) {
+				printf("%s is a shell keyword\n", argv[i]);
+			} else if (!strcmp(kind, "builtin")) {
+				printf("%s is a shell builtin\n", argv[i]);
+			} else if (!strcmp(kind, "hashed")) {
+				printf("%s is hashed (%s)\n", argv[i], path);
 			} else {
-				if (!strcmp(kind, "function")) {
-					printf("%s is a function\n", argv[i]);
-					func_entry *fe = sh_find_function(sh, argv[i]);
-					if (fe)
-						sh_print_func_def(fe);
-				} else if (!strcmp(kind, "alias"))
-					printf("%s is aliased to `%s'\n", argv[i], alias_value(argv[i]));
-				else if (!strcmp(kind, "keyword"))
-					printf("%s is a shell keyword\n", argv[i]);
-				else if (!strcmp(kind, "builtin"))
-					printf("%s is a shell builtin\n", argv[i]);
-				else if (!strcmp(kind, "hashed"))
-					printf("%s is hashed (%s)\n", argv[i], path);
-				else
-					printf("%s is %s\n", argv[i], path);
+				printf("%s is %s\n", argv[i], path);
 			}
 			free(path);
 		}
-		return status;
+	} else if (i < argc) {
+		status = sh_run_argv(sh, argc - i, argv + i, 1);
 	}
-	if (i >= argc)
-		return 0;
-	return sh_run_argv(sh, argc - i, argv + i, 1);
+	if (p_mode) {
+		if (save_path) {
+			set_var_value(sh, "PATH", save_path);
+			free(save_path);
+		} else {
+			var *pv = var_find(sh->scope, "PATH");
+			if (pv) {
+				free(pv->value);
+				pv->value = NULL;
+			}
+		}
+	}
+	return status;
 }
 
 int bi_builtin(shell *sh, int argc, char **argv)
