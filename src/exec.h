@@ -16,7 +16,7 @@ void sh_set_trap(shell *nonnull sh, int sig, const char *nullable action);
 const char *nullable sh_get_trap(shell *nonnull sh, int sig);
 int sh_is_special_builtin(const char *nonnull name);
 func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
-void sh_unset_function(shell *nonnull sh, const char *nonnull name);
+int sh_unset_function(shell *nonnull sh, const char *nonnull name);
 void sh_print_func_def(func_entry *nonnull f);
 /* command hash table (the hash builtin) */
 char *nullable sh_hash_get(shell *nonnull sh, const char *nonnull name, int bump);

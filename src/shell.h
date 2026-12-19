@@ -18,6 +18,7 @@ typedef struct func_entry {
 	char *source_text; /* original definition text (persistent copy) */
 	command *body;
 	redirect *redirs;
+	int attrs; /* V_READONLY, ... */
 	struct func_entry *next;
 } func_entry;
 

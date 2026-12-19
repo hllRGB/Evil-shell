@@ -1488,27 +1488,36 @@ func_entry *sh_find_function(shell *sh, const char *name)
 	return NULL;
 }
 
-void sh_unset_function(shell *sh, const char *name)
+int sh_unset_function(shell *sh, const char *name)
 {
 	func_entry **pp = &sh->functions;
 	while (*pp) {
 		if (!strcmp((*pp)->name, name)) {
 			func_entry *d = *pp;
+			if (d->attrs & V_READONLY) {
+				warnx_("%s: cannot unset: readonly function", name);
+				return 1;
+			}
 			*pp = d->next;
 			free(d->name);
 			free(d->source);
 			free(d->source_text);
 			free(d);
-			return;
+			return 0;
 		}
 		pp = &(*pp)->next;
 	}
+	return 0;
 }
 
 static func_entry *define_function(shell *sh, const char *name, command *body, redirect *redirs,
 				   const char *src_text)
 {
 	func_entry *f = sh_find_function(sh, name);
+	if (f && (f->attrs & V_READONLY)) {
+		warnx_("%s: readonly function", name);
+		return f;
+	}
 	if (!f) {
 		f = xcalloc(1, sizeof(*f));
 		f->name = xstrdup(name);

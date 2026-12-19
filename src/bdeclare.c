@@ -46,6 +46,11 @@ static void attr_letters(int attrs, char *buf, size_t n)
 	(void)n;
 }
 
+static int cmp_name(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
 static void print_quoted(const char *s)
 {
 	int ctrl = 0;
@@ -492,20 +497,39 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 
 	if (func_mode) {
 		if (argi >= argc) {
+			/* bash lists functions sorted by name */
+			strvec names;
+			sv_init(&names);
 			for (func_entry *f = sh->functions; f; f = f->next) {
-				if (func_name_only)
-					printf("declare -f %s\n", f->name);
-				else
-					sh_print_func_def(f);
+				if (readonly_mode && !(f->attrs & V_READONLY))
+					continue;
+				sv_push(&names, xstrdup(f->name));
 			}
+			qsort(names.v, names.len, sizeof(char *), cmp_name);
+			for (size_t i = 0; i < names.len; i++) {
+				func_entry *f = sh_find_function(sh, names.v[i]);
+				if (!func_name_only)
+					sh_print_func_def(f);
+				if (func_name_only || readonly_mode)
+					printf("declare -f%s %s\n",
+					       (f->attrs & V_READONLY) ? "r" : "",
+					       f->name);
+			}
+			sv_free(&names);
 			return 0;
 		}
 		for (; argi < argc; argi++) {
 			func_entry *f = sh_find_function(sh, argv[argi]);
 			if (!f) {
+				if (readonly_mode)
+					warnx_("readonly: %s: not a function", argv[argi]);
 				status = 1;
 				continue;
 			}
+			if (set_mask & V_READONLY)
+				f->attrs |= V_READONLY;
+			if (readonly_mode)
+				continue; /* setting does not print */
 			if (func_name_only) {
 				if (print_mode)
 					printf("declare -f %s\n", f->name);
@@ -802,7 +826,8 @@ int bi_unset(shell *sh, int argc, char **argv)
 				unset_entry(sh, name, mode_n);
 			}
 		} else if (mode_f || !mode_v) {
-			sh_unset_function(sh, name);
+			if (sh_unset_function(sh, name))
+				status = 1;
 		}
 	}
 	return status;

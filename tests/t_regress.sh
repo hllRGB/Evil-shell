@@ -254,6 +254,10 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== readonly -f protects functions =="
+( f_rf(){ :; }; g_rf(){ :; }; readonly -f f_rf; declare -F; unset -f f_rf; echo "st=$?"; f_rf(){ echo redef; }; f_rf; echo "done" )
+( readonly -f nosuch_rf ); echo "st=$?"
+
 echo "== unset: readonly specials =="
 for v in UID EUID PPID BASH_VERSINFO; do ( unset $v ); echo "$v st=$?"; done
 
