@@ -642,14 +642,26 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			free(sub);
 			continue;
 		}
-		/* plain name */
-		v = declare_target(sh, arg, &scope, global, !print_mode, print_mode || (set_mask & V_NAMEREF));
+		/* plain name, possibly with a subscript */
+		char *br = strchr(arg, '[');
+		char *rb = br ? strrchr(br, ']') : NULL;
+		if (br && (!rb || rb[1])) {
+			warnx_("declare: `%s': not a valid identifier", arg);
+			status = 1;
+			continue;
+		}
+		char *base = br ? xstrndup(arg, (size_t)(br - arg)) : xstrdup(arg);
+		v = declare_target(sh, base, &scope, global, !print_mode, print_mode || (set_mask & V_NAMEREF));
+		free(base);
 		if (!v) {
 			if (print_mode)
 				warnx_("declare: %s: not found", arg);
 			status = 1;
 			continue;
 		}
+		if (!print_mode && br && !(v->attrs & (V_ARRAY | V_ASSOC)) &&
+		    !v->value)
+			v->attrs |= V_ARRAY; /* declare a[5] creates an array */
 		if (apply_attrs(sh, v, set_mask, clear_mask))
 			status = 1;
 		if (print_mode)

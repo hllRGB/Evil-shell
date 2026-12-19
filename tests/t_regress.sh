@@ -254,6 +254,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== declare: name[sub] without a value =="
+( a=(1 2); declare -i a[0]; declare -p a )
+( declare a[5]; declare -p a )
+( declare -A A; declare -x A[k]; declare -p A )
+( declare -p nosuch[0] ); echo "st=$?"
+( declare "A[k2" ); echo "st=$?"
+
 echo "== declare: write through an unresolved nameref =="
 ( declare -n r=x; unset x; declare r=7; declare -p r x )
 ( declare -n r2=y; unset y; declare -i r2=1+1; declare -p r2 y )
