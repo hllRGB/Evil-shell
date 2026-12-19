@@ -2429,9 +2429,17 @@ int exec_command(shell *sh, command *c)
 		check = 0; /* `! pipeline' is exempt from errexit */
 	if (c->type == CMD_PIPELINE && c->u.pipeline.n == 1)
 		check = 0; /* the element's own exec_command already checked */
+	/* bash runs the ERR trap only for simple commands, pipelines,
+	 * subshells, arithmetic/conditional commands and function
+	 * definitions; compound commands report through their internals */
+	int err_check = check && c->type != CMD_IF && c->type != CMD_WHILE &&
+			c->type != CMD_FOR && c->type != CMD_CASE &&
+			c->type != CMD_SELECT && c->type != CMD_TIME &&
+			c->type != CMD_COPROC;
 	sh->last_status = st;
 	if (check && st != 0 && !sh->errexit_ignore) {
-		run_err_trap(sh);
+		if (err_check)
+			run_err_trap(sh);
 		if (sh->opt_errexit && sh->exn)
 			sh_throw(sh, EXN_ERREXIT, st, 0);
 	}
