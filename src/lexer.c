@@ -18,6 +18,13 @@ static const char *scan_word_end(lexer *lx, const char *p, const char *end)
 	while (p < end) {
 		char c = *p;
 		if ((c == '<' || c == '>') && p + 1 < end && p[1] == '(') {
+			/* process substitution: let the parser find the real end */
+			size_t start = (size_t)(p - lx->input);
+			size_t r = lx->scan_cmdsub ? lx->scan_cmdsub(lx->owner, start) : 0;
+			if (r > start && r <= lx->len) {
+				p = lx->input + r;
+				continue;
+			}
 			p = scan_skip_group(p + 2, end, '(', ')');
 			continue;
 		}
