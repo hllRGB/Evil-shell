@@ -3028,6 +3028,7 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 
 	parser p;
 	parser_init_at(&p, a, text, strlen(text), line_base, sh->shopt_extglob);
+	p.braceexpand = sh->opt_braceexpand;
 	command *c = parse_script(&p);
 	if (c) {
 		for (command *q = c; q && q->type == CMD_LIST; q = q->u.list.left)
@@ -3201,6 +3202,7 @@ void shell_init(shell *sh, char **envp)
 	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
 	sh->shopt_globskipdots = 1; /* bash default */
+	sh->opt_braceexpand = 1; /* bash default */
 	shopt_init_defaults(sh);
 	/* bash honors inherited BASHOPTS/SHELLOPTS at startup */
 	const char *bo = getenv("BASHOPTS");

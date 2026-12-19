@@ -626,6 +626,7 @@ static int *set_option_ptr(shell *sh, const char *name)
 	if (!strcmp(name, "onecmd")) return &sh->opt_onecmd;
 	if (!strcmp(name, "physical")) return &sh->opt_physical;
 	if (!strcmp(name, "pipefail")) return &sh->pipefail;
+	if (!strcmp(name, "braceexpand")) return &sh->opt_braceexpand;
 	return NULL;
 }
 
@@ -741,7 +742,7 @@ int bi_set(shell *sh, int argc, char **argv)
 			case 'P': sh->opt_physical = sign; break;
 			case 'E': sh->opt_errtrace = sign; break;
 			case 'h': break;
-			case 'B': break;
+			case 'B': sh->opt_braceexpand = sign; break;
 			case 'H': break;
 			case 'i': break;
 			case 'k': break;

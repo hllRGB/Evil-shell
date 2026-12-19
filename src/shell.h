@@ -98,6 +98,7 @@ typedef struct shell {
 	volatile sig_atomic_t signal_pending[SH_MAX_SIG];
 
 	int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
+	int opt_braceexpand;
 	int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
 	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
 	int in_trap;

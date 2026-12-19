@@ -188,6 +188,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== set -B: braceexpand =="
+eval 'echo {a,b}'
+set +B
+eval 'echo {a,b}'
+set -o braceexpand
+eval 'echo {a,b}'
+set -B
+
 echo "== failglob: command is not executed =="
 shopt -s failglob
 echo A /nonexistent-xyz*

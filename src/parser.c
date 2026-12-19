@@ -194,6 +194,8 @@ static word *compile_word(parser *p, const char *text, size_t len, int flags);
  * brace expansion applies at all) */
 static word *new_word_braced(parser *p, const char *text, int wflags)
 {
+	if (!p->braceexpand)
+		return compile_word(p, text, strlen(text), wflags);
 	size_t n = 0;
 	char **alts = brace_expand(p->a, text, strlen(text), &n);
 	word *head = NULL, **tail = &head;
@@ -1283,6 +1285,7 @@ static int parse_sub_ast(parser *p, const char *text, size_t len, size_t inner_o
 	arena_checkpoint cp = arena_save(p->a);
 	parser sp;
 	parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
+	sp.braceexpand = p->braceexpand;
 	command *ast = NULL;
 
 	if (script_mode) {
@@ -1319,6 +1322,7 @@ static int parse_sub_ast_funsub(parser *p, const char *text, size_t len, size_t 
 	arena_checkpoint cp = arena_save(p->a);
 	parser sp;
 	parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
+	sp.braceexpand = p->braceexpand;
 	sp.lx.funsub_mode = 1;
 	static const char *const stopw[] = { "}", NULL };
 	stopset ss = { stopw, NULL };
@@ -1725,6 +1729,7 @@ void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base
 	p->a = a;
 	p->input = input;
 	p->len = len;
+	p->braceexpand = 1;
 	lexer_init(&p->lx, a, input, len);
 	if (base_line > 1)
 		p->lx.line = base_line; /* line numbers inherit from the caller */

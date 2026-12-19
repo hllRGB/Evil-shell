@@ -199,6 +199,7 @@ static int repl(shell *sh)
 		arena_init(&a);
 		parser p;
 		parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopt_extglob);
+		p.braceexpand = sh->opt_braceexpand;
 		command *c = parse_script(&p);
 		int incomplete = (!c && p.incomplete);
 		arena_destroy(&a);

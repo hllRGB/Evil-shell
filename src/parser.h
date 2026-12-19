@@ -14,6 +14,7 @@ typedef struct parser {
 	char error[512];
 	int incomplete;
 	int line;
+	int braceexpand;
 	redirect **hdq;
 	size_t hdq_len;
 	size_t hdq_cap;
