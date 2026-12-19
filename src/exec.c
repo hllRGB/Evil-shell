@@ -2131,12 +2131,21 @@ static int exec_for(shell *sh, command *c)
 			sv_push(&words, xstrdup(sh->argv[i]));
 	}
 	if (c->type == CMD_SELECT) {
-		const char *ps3 = var_get_str(sh->scope, "PS3");
-		if (!ps3)
-			ps3 = "#? ";
+		if (words.len == 0) {
+			sv_free(&words);
+			return 0; /* nothing to select from (bash) */
+		}
+		int menu = 1;
+		st = 0;
 		for (;;) {
-			for (size_t i = 0; i < words.len; i++)
-				fprintf(stderr, "%zu) %s\n", i + 1, words.v[i]);
+			if (menu) {
+				for (size_t i = 0; i < words.len; i++)
+					fprintf(stderr, "%zu) %s\n", i + 1, words.v[i]);
+			}
+			/* PS3 is read for each prompt */
+			const char *ps3 = var_get_str(sh->scope, "PS3");
+			if (!ps3)
+				ps3 = "#? ";
 			fputs(ps3, stderr);
 			fflush(stderr);
 			char *line = NULL;
@@ -2144,23 +2153,38 @@ static int exec_for(shell *sh, command *c)
 			ssize_t rd = getline(&line, &cap, stdin);
 			if (rd < 0) {
 				free(line);
+				putchar('\n'); /* bash emits a newline on EOF */
+				st = 1; /* EOF is a failure (bash) */
 				break;
 			}
-			while (rd > 0 && (line[rd - 1] == '\n' || line[rd - 1] == '\r'))
-				line[--rd] = 0;
+			int partial = rd > 0 && line[rd - 1] != '\n';
+			if (!partial)
+				while (rd > 0 && line[rd - 1] == '\n')
+					line[--rd] = 0;
 			/* re-fetch each time: the body may unset these */
 			var *rv = var_set(sh->scope, "REPLY");
 			free(rv->value);
 			rv->value = xstrdup(line);
+			if (partial) {
+				/* an unterminated line at EOF is a read failure */
+				free(line);
+				putchar('\n');
+				st = 1;
+				break;
+			}
 			if (rd == 0) {
 				free(line);
+				menu = 1;
 				continue; /* empty reply reprints the menu */
 			}
+			menu = 0;
 			long sel = strtol(line, NULL, 10);
 			free(line);
 			var *lv = var_set(sh->scope, c->u.for_cmd.var);
 			free(lv->value);
-			lv->value = (sel >= 1 && (size_t)sel <= words.len) ? xstrdup(words.v[sel - 1]) : NULL;
+			lv->value = (sel >= 1 && (size_t)sel <= words.len)
+					    ? xstrdup(words.v[sel - 1])
+					    : xstrdup("");
 			if (!c->u.for_cmd.body)
 				continue;
 			sh->loop_depth++;

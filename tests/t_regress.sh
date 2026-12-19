@@ -188,6 +188,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== select: menu, PS3, EOF =="
+( printf '1\n2\n' | { select x in a b; do echo "x=$x"; [ "$x" = b ] && break; done; } )
+( printf '' | { select x in a b; do :; done; }; echo "st=$?" )
+( printf '1' | { select x in a b; do echo body; break; done; }; echo "st=$?" )
+( printf 'foo\n' | { select x in a; do echo "${x+set}/${x-unset}"; break; done; } )
+( printf '1\n' | { select x in a b; do PS3="X> "; [ "$x" = b ] && break; done; } )
+( printf '1\n' | { select x; do :; done; echo "st=$?"; } )
+
 echo "== BASH_LINENO =="
 f_bl(){ echo "L0=${BASH_LINENO[0]}"; }
 f_bl
