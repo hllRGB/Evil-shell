@@ -433,23 +433,43 @@ int bi_cd(shell *sh, int argc, char **argv)
 	return 0;
 }
 
+static int pwd_write(const char *path)
+{
+	printf("%s\n", path);
+	if (fflush(stdout) != 0 || ferror(stdout)) {
+		warnx_("pwd: write error: %s", strerror(errno));
+		clearerr(stdout);
+		return 1;
+	}
+	return 0;
+}
+
 int bi_pwd(shell *sh, int argc, char **argv)
 {
 	int physical = 0;
 	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "-P"))
-			physical = 1;
-		else if (!strcmp(argv[i], "-L"))
-			physical = 0;
+		if (argv[i][0] != '-' || !argv[i][1])
+			break;
+		if (!strcmp(argv[i], "--"))
+			break;
+		for (char *q = argv[i] + 1; *q; q++) {
+			if (*q == 'P')
+				physical = 1;
+			else if (*q == 'L')
+				physical = 0;
+			else {
+				warnx_("pwd: -%c: invalid option", *q);
+				warnx_("pwd: usage: pwd [-LP]");
+				return 2;
+			}
+		}
 	}
 	if (!physical) {
 		const char *pwd = var_get_str(sh->scope, "PWD");
 		if (pwd && pwd[0] == '/') {
 			struct stat sa, sb;
-			if (stat(pwd, &sa) == 0 && stat(".", &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino) {
-				printf("%s\n", pwd);
-				return 0;
-			}
+			if (stat(pwd, &sa) == 0 && stat(".", &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino)
+				return pwd_write(pwd);
 		}
 	}
 	char *p = getcwd(NULL, 0);
@@ -457,9 +477,16 @@ int bi_pwd(shell *sh, int argc, char **argv)
 		warnx_("pwd: %s", strerror(errno));
 		return 1;
 	}
-	printf("%s\n", p);
+	int st = pwd_write(p);
+	if (physical && sh->opt_posix) {
+		/* POSIX: -P updates PWD */
+		set_var_value(sh, "PWD", p);
+		var *v = var_find(sh->scope, "PWD");
+		if (v)
+			v->attrs |= V_EXPORT;
+	}
 	free(p);
-	return 0;
+	return st;
 }
 
 /* ================= flow control ================= */

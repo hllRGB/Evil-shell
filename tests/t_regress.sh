@@ -245,6 +245,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== pwd: options and write errors =="
+( pwd -Z ); echo "st=$?"
+( pwd -LP )
+( pwd -- -P )
+( pwd > /dev/full ); echo "st=$?"
+( set -o posix; PWD=/bin; pwd -P > /dev/null; echo "$PWD" )
+
 echo "== enable/disable builtins =="
 ( enable -n echo; echo hi; enable echo; echo hi )
 ( enable -n echo; enable -n | grep -c '^enable -n echo$'; enable -a | grep -c '^enable -n echo$'; enable -a | grep -c '^enable cd$' )
