@@ -188,6 +188,13 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== BASH_SUBSHELL =="
+echo $BASH_SUBSHELL
+( echo $BASH_SUBSHELL; ( echo $BASH_SUBSHELL ) )
+echo $BASH_SUBSHELL
+x=$(echo $BASH_SUBSHELL); echo "cmd=$x"
+echo hi | while read l; do echo "pipe=$BASH_SUBSHELL"; done
+
 echo "== cd/pwd: logical path =="
 ( cd /bin; pwd; pwd -P; cd ..; pwd )
 ( cd /bin/../usr/bin; pwd )

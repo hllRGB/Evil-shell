@@ -301,6 +301,13 @@ static void reset_subshell(shell *sh)
 	sh->ntrap_entries = 0;
 	sh->jobs = NULL;
 	sh->loop_depth = 0;
+	/* BASH_SUBSHELL counts the subshell nesting level */
+	var *sv = var_set(sh->globals, "BASH_SUBSHELL");
+	int lvl = sv->value ? atoi(sv->value) : 0;
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", lvl + 1);
+	free(sv->value);
+	sv->value = xstrdup(buf);
 }
 
 /* run a locally-set EXIT trap before leaving a child process */
@@ -3185,6 +3192,7 @@ void shell_init(shell *sh, char **envp)
 		{ "PS2", "> " },
 		{ "PS4", "+ " },
 		{ "PPID", NULL },
+		{ "BASH_SUBSHELL", "0" },
 	};
 	for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
 		if (!var_find(sh->globals, defs[i].name)) {
