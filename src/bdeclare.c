@@ -174,6 +174,11 @@ static void convert_to_assoc(var *v)
 
 static int apply_attrs(shell *sh, var *v, int set_mask, int clear_mask)
 {
+	/* -l and -u are mutually exclusive */
+	if (set_mask & V_LOWER)
+		clear_mask |= V_UPPER;
+	if (set_mask & V_UPPER)
+		clear_mask |= V_LOWER;
 	if (v->attrs & V_READONLY) {
 		/* bash allows re-marking readonly/export, but not removing
 		 * readonly nor changing how the value is stored */

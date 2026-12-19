@@ -254,6 +254,9 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== declare: -l/-u are exclusive =="
+( declare -u x=abc; declare -p x; declare -l x=ABC; declare -p x; declare -u x; declare -p x )
+
 echo "== declare: -n validation and +n =="
 ( x="a b"; declare -n x; echo "st=$?"; declare -p x )
 ( declare -n zz=zz; echo "st=$?"; declare -p zz )
