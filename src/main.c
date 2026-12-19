@@ -227,6 +227,33 @@ static int file_readable(const char *p)
 	return p && *p && access(p, R_OK) == 0;
 }
 
+/* bash resolves a script file without '/' through PATH */
+static char *find_script_path(const char *name)
+{
+	if (strchr(name, '/'))
+		return xstrdup(name);
+	const char *path = getenv("PATH");
+	if (!path)
+		path = "/usr/local/bin:/usr/bin:/bin";
+	char *pc = xstrdup(path);
+	char *save = NULL;
+	char *res = NULL;
+	for (char *d = strtok_r(pc, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
+		if (!*d)
+			d = ".";
+		strbuf b;
+		sb_init(&b);
+		sb_printf(&b, "%s/%s", d, name);
+		if (access(b.s, X_OK) == 0) {
+			res = sb_finish(&b);
+			break;
+		}
+		sb_free(&b);
+	}
+	free(pc);
+	return res;
+}
+
 /* bash startup files: profile for login shells, rc for interactive,
  * BASH_ENV for non-interactive shells */
 static void run_startup_files(shell *sh, int login, int interactive, int norc, int noprofile,
@@ -425,9 +452,20 @@ int main(int argc, char **argv)
 	if (cmd_string) {
 		status = run_top(&sh, command, 0);
 	} else if (!force_stdin && i < argc) {
-		char *text = read_file(argv[i]);
+		char *script_file = find_script_path(argv[i]);
+		if (!script_file) {
+			warnx_("%s: No such file or directory", argv[i]);
+			return 127;
+		}
+		char *text = read_file(script_file);
+		free(script_file);
 		if (!text)
 			return 127;
+		if ((unsigned char)text[0] == 0x7f && !strncmp(text + 1, "ELF", 3)) {
+			warnx_("%s: cannot execute binary file", argv[i]);
+			free(text);
+			return 126;
+		}
 		status = run_top(&sh, text, 1);
 		free(text);
 	} else if (interactive) {
