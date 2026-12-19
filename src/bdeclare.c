@@ -256,6 +256,12 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 		} else {
 			iv = arith_eval(sh, val, &err);
 		}
+		if (err) {
+			warnx_("%s: %s", val, err == 2 ? "division by 0"
+						       : "arithmetic syntax error");
+			free(val);
+			return 1;
+		}
 		char buf[32];
 		snprintf(buf, sizeof(buf), "%jd", iv);
 		free(val);
@@ -654,7 +660,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				free(sub);
 				continue;
 			}
-			assign_to_var(sh, v, sub, append, val);
+			if (assign_to_var(sh, v, sub, append, val))
+				status = 1;
 			if (ro_set)
 				apply_attrs(sh, v, V_READONLY, 0);
 			free(name);

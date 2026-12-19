@@ -254,6 +254,18 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== declare: -i arithmetic errors =="
+declare -i x_ar=1/0
+echo "st=$?"
+declare -p x_ar
+declare -i y_ar=08
+echo "st=$?"
+declare -p y_ar
+declare -i z_ar=1+2
+echo "st=$?"
+declare -p z_ar
+unset x_ar y_ar z_ar
+
 echo "== declare: -l/-u are exclusive =="
 ( declare -u x=abc; declare -p x; declare -l x=ABC; declare -p x; declare -u x; declare -p x )
 
