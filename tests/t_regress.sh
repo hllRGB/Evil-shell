@@ -259,6 +259,11 @@ echo "== declare: integer append on elements =="
 ( declare -iA A; A[k]=1; declare A[k]+=3; declare -p A )
 ( declare -i n=5; n+=3; echo $n )
 
+echo "== unset: scalar subscripts =="
+( x=1; unset "x[0]"; echo "st=$? x=[${x-unset}]" )
+( x=1; unset "x[1]"; echo "st=$? x=[${x-unset}]" )
+( x=1; unset "x[@]"; echo "st=$? x=[${x-unset}]" )
+
 echo "== declare: -i arithmetic errors =="
 declare -i x_ar=1/0
 echo "st=$?"

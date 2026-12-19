@@ -898,6 +898,15 @@ int bi_unset(shell *sh, int argc, char **argv)
 			if (v->attrs & V_READONLY) {
 				warnx_("%s: cannot unset: readonly variable", name);
 				status = 1;
+			} else if (sub && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+				/* scalar: [0] is the variable itself, anything
+				 * else is an error (bash) */
+				if (!strcmp(sub, "0")) {
+					unset_entry(sh, name, 0);
+				} else {
+					warnx_("%s: not an array variable", name);
+					status = 1;
+				}
 			} else if (sub) {
 				unset_element(sh, v, sub);
 			} else {
