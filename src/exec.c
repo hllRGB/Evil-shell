@@ -404,6 +404,112 @@ static char **build_env(shell *sh)
 
 /* ================= external commands ================= */
 
+/* ---- command hash table ---- */
+static char *search_path_exec(shell *sh, const char *cmd);
+
+static hashed_cmd *hash_find(shell *sh, const char *name)
+{
+	for (hashed_cmd *h = sh->hashed; h; h = h->next)
+		if (!strcmp(h->name, name))
+			return h;
+	return NULL;
+}
+
+char *sh_hash_get(shell *sh, const char *name, int bump)
+{
+	hashed_cmd *h = hash_find(sh, name);
+	if (!h)
+		return NULL;
+	if (bump)
+		h->hits++;
+	return h->path;
+}
+
+void sh_hash_insert(shell *sh, const char *name, const char *path)
+{
+	hashed_cmd *h = hash_find(sh, name);
+	if (h) {
+		free(h->path);
+	} else {
+		h = xcalloc(1, sizeof(*h));
+		h->name = xstrdup(name);
+		h->next = sh->hashed;
+		sh->hashed = h;
+	}
+	h->path = xstrdup(path);
+}
+
+int sh_hash_remove(shell *sh, const char *name)
+{
+	hashed_cmd **pp = &sh->hashed;
+	while (*pp) {
+		hashed_cmd *h = *pp;
+		if (!strcmp(h->name, name)) {
+			*pp = h->next;
+			free(h->name);
+			free(h->path);
+			free(h);
+			return 0;
+		}
+		pp = &h->next;
+	}
+	return 1;
+}
+
+void sh_hash_clear(shell *sh)
+{
+	while (sh->hashed) {
+		hashed_cmd *n = sh->hashed->next;
+		free(sh->hashed->name);
+		free(sh->hashed->path);
+		free(sh->hashed);
+		sh->hashed = n;
+	}
+}
+
+hashed_cmd *sh_hash_list(shell *sh)
+{
+	return sh->hashed;
+}
+
+int sh_hash_path(shell *sh, const char *name)
+{
+	char *p = search_path_exec(sh, name);
+	if (!p)
+		return 1;
+	sh_hash_insert(sh, name, p);
+	free(p);
+	return 0;
+}
+
+/* parent-side PATH search used to fill the hash table */
+static char *search_path_exec(shell *sh, const char *cmd) /* NOLINT */
+{
+	const char *path = var_get_str(sh->scope, "PATH");
+	if (!path)
+		path = "/usr/local/bin:/usr/bin:/bin";
+	char *pcopy = xstrdup(path);
+	char *save = NULL;
+	char *found = NULL;
+	for (char *dir = strtok_r(pcopy, ":", &save); dir;
+	     dir = strtok_r(NULL, ":", &save)) {
+		if (!*dir)
+			dir = ".";
+		strbuf b;
+		sb_init(&b);
+		sb_printf(&b, "%s/%s", dir, cmd);
+		struct stat st;
+		if (stat(b.s, &st) == 0 && S_ISREG(st.st_mode) &&
+		    access(b.s, X_OK) == 0) {
+			found = sb_finish(&b);
+			break;
+		}
+		sb_free(&b);
+	}
+	free(pcopy);
+	return found;
+}
+
 static void exec_command_vector(shell *sh, char **argv, char **envp) NORETURN;
 static void exec_command_vector(shell *sh, char **argv, char **envp)
 {
@@ -417,6 +523,11 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 		execve(cmd, argv, envp);
 		e = errno;
 	} else {
+		const char *hp = sh_hash_get(sh, cmd, 0);
+		if (hp) {
+			execve(hp, argv, envp);
+			e = errno; /* fall back to the PATH scan */
+		}
 		const char *path = var_get_str(sh->scope, "PATH");
 		if (!path)
 			path = "/usr/local/bin:/usr/bin:/bin";
@@ -557,18 +668,38 @@ int sh_job_fg(shell *sh, job *j)
 
 static int exec_external(shell *sh, char **argv)
 {
+	/* resolve through the hash table, filling it on a PATH hit */
+	char *resolved = NULL;
+	if (argv[0] && argv[0][0] && !strchr(argv[0], '/')) {
+		const char *hp = sh_hash_get(sh, argv[0], 1);
+		if (hp) {
+			resolved = xstrdup(hp);
+		} else if (sh->opt_hashall) {
+			resolved = search_path_exec(sh, argv[0]);
+			if (resolved) {
+				sh_hash_insert(sh, argv[0], resolved);
+				sh_hash_get(sh, argv[0], 1); /* count this run */
+			}
+		}
+	}
 	fflush(NULL);
 	pid_t pid = fork();
 	if (pid < 0) {
 		warnx_("fork: %s", strerror(errno));
+		free(resolved);
 		return 1;
 	}
 	if (pid == 0) {
 		job_pgid_set(sh, 0, 0, 1);
 		reset_child_signals(sh);
 		char **envp = build_env(sh);
+		if (resolved) {
+			execve(resolved, argv, envp);
+			/* fall back for the proper error message */
+		}
 		exec_command_vector(sh, argv, envp);
 	}
+	free(resolved);
 	job_pgid_set(sh, pid, pid, 0);
 	terminal_give(sh, pid);
 	int st = wait_for_pid(sh, pid);
@@ -3227,6 +3358,7 @@ void shell_init(shell *sh, char **envp)
 	stinit(&sh->main_arena);
 	sh->shopt_globskipdots = 1; /* bash default */
 	sh->opt_braceexpand = 1; /* bash default */
+	sh->opt_hashall = 1; /* bash default */
 	shopt_init_defaults(sh);
 	/* bash honors inherited BASHOPTS/SHELLOPTS at startup */
 	const char *bo = getenv("BASHOPTS");

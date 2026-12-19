@@ -18,6 +18,15 @@ int sh_is_special_builtin(const char *nonnull name);
 func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
 void sh_unset_function(shell *nonnull sh, const char *nonnull name);
 void sh_print_func_def(func_entry *nonnull f);
+/* command hash table (the hash builtin) */
+char *nullable sh_hash_get(shell *nonnull sh, const char *nonnull name, int bump);
+void sh_hash_insert(shell *nonnull sh, const char *nonnull name,
+		    const char *nonnull path);
+int sh_hash_remove(shell *nonnull sh, const char *nonnull name);
+void sh_hash_clear(shell *nonnull sh);
+hashed_cmd *nullable sh_hash_list(shell *nonnull sh);
+/* find name in PATH and add it to the hash; 0 on success */
+int sh_hash_path(shell *nonnull sh, const char *nonnull name);
 int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interactive_mode);
 /* top-level entry: reuses the shell's persistent arena (flush after use).
  * resume_top_level: continue at the next top-level command after an

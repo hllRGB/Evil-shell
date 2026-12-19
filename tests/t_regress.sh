@@ -254,6 +254,14 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== hash: table, -p, -t, -d, -l =="
+( hash; ls >/dev/null; hash -l; hash -t ls )
+( hash -p /bin/echo foo; foo hi; command -v foo; type -t foo; hash -t foo )
+( hash ls; hash -d ls; echo "st=$?"; hash -t ls; echo "st=$?" )
+( hash -r; hash )
+( hash ls nosuch; echo "st=$?" )
+( set +h; hash ls; echo "st=$?" )
+
 echo "== pipeline: fd aliasing =="
 ( exec 0<&-; echo x | cat ); echo "st=$?"
 ( echo x | cat )

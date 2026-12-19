@@ -31,6 +31,14 @@ typedef struct job {
 	struct job *next;
 } job;
 
+/* cached command -> pathname (the `hash' builtin) */
+typedef struct hashed_cmd {
+	char *name;
+	char *path;
+	unsigned hits;
+	struct hashed_cmd *next;
+} hashed_cmd;
+
 static inline void job_free(job *j)
 {
 	if (!j)
@@ -92,6 +100,7 @@ typedef struct shell {
 
 	func_entry *functions;
 	job *jobs;
+	hashed_cmd *hashed;
 
 	trap_entry traps[SH_MAX_SIG + 8];
 	int ntrap_entries;
@@ -99,6 +108,7 @@ typedef struct shell {
 
 	int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
 	int opt_braceexpand;
+	int opt_hashall;
 	int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
 	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
 	int in_trap;

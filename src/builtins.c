@@ -700,6 +700,7 @@ static int *set_option_ptr(shell *sh, const char *name)
 	if (!strcmp(name, "physical")) return &sh->opt_physical;
 	if (!strcmp(name, "pipefail")) return &sh->pipefail;
 	if (!strcmp(name, "braceexpand")) return &sh->opt_braceexpand;
+	if (!strcmp(name, "hashall")) return &sh->opt_hashall;
 	return NULL;
 }
 
@@ -714,7 +715,7 @@ static const char *const option_names[] = {
 /* state of a set -o option; a few are always on (we don't model them) */
 static int setopt_on(shell *sh, const char *name)
 {
-	if (!strcmp(name, "hashall") || !strcmp(name, "interactive-comments"))
+	if (!strcmp(name, "interactive-comments"))
 		return 1;
 	int *p = set_option_ptr(sh, name);
 	return p ? *p : 0;
@@ -830,7 +831,7 @@ int bi_set(shell *sh, int argc, char **argv)
 			case 'C': sh->opt_noclobber = sign; break;
 			case 'P': sh->opt_physical = sign; break;
 			case 'E': sh->opt_errtrace = sign; break;
-			case 'h': break;
+			case 'h': sh->opt_hashall = sign; break;
 			case 'B': sh->opt_braceexpand = sign; break;
 			case 'H': break;
 			case 'i': break;
@@ -1463,6 +1464,11 @@ static const char *command_desc(shell *sh, const char *name, char **path_out)
 		return "keyword";
 	if (find_builtin(name))
 		return "builtin";
+	const char *hp = sh_hash_get(sh, name, 0);
+	if (hp) {
+		*path_out = xstrdup(hp);
+		return "hashed";
+	}
 	char *p = search_path(sh, name);
 	if (p) {
 		*path_out = p;
@@ -1504,7 +1510,7 @@ int bi_command(shell *sh, int argc, char **argv)
 				continue;
 			}
 			if (v_mode) {
-				if (!strcmp(kind, "file"))
+				if (!strcmp(kind, "file") || !strcmp(kind, "hashed"))
 					printf("%s\n", path);
 				else if (!strcmp(kind, "alias"))
 					printf("alias %s='%s'\n", argv[i], alias_value(argv[i]));
@@ -1522,6 +1528,8 @@ int bi_command(shell *sh, int argc, char **argv)
 					printf("%s is a shell keyword\n", argv[i]);
 				else if (!strcmp(kind, "builtin"))
 					printf("%s is a shell builtin\n", argv[i]);
+				else if (!strcmp(kind, "hashed"))
+					printf("%s is hashed (%s)\n", argv[i], path);
 				else
 					printf("%s is %s\n", argv[i], path);
 			}
@@ -1652,13 +1660,15 @@ int bi_type(shell *sh, int argc, char **argv)
 			continue;
 		}
 		if (t_mode) {
-			printf("%s\n", kind);
+			printf("%s\n", strcmp(kind, "hashed") ? kind : "file");
 		} else {
 			if (!strcmp(kind, "function")) {
 				printf("%s is a function\n", argv[i]);
 				func_entry *fe = sh_find_function(sh, argv[i]);
 				if (fe)
 					sh_print_func_def(fe);
+			} else if (!strcmp(kind, "hashed")) {
+				printf("%s is hashed (%s)\n", argv[i], path);
 			} else if (!strcmp(kind, "alias"))
 				printf("%s is aliased to `%s'\n", argv[i], alias_value(argv[i]));
 			else if (!strcmp(kind, "keyword"))
@@ -1675,9 +1685,90 @@ int bi_type(shell *sh, int argc, char **argv)
 
 int bi_hash(shell *sh, int argc, char **argv)
 {
-	(void)sh;
-	(void)argc;
-	(void)argv;
+	int l_mode = 0, t_mode = 0, d_mode = 0, p_mode = 0, r_mode = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (argv[i][0] != '-' || !argv[i][1])
+			break;
+		if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			switch (*q) {
+			case 'l': l_mode = 1; break;
+			case 't': t_mode = 1; break;
+			case 'd': d_mode = 1; break;
+			case 'p': p_mode = 1; break;
+			case 'r': r_mode = 1; break;
+			default:
+				warnx_("hash: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (!sh->opt_hashall && !r_mode && !p_mode && !d_mode) {
+		warnx_("hash: hashing disabled");
+		return 1;
+	}
+	if (r_mode) {
+		sh_hash_clear(sh);
+		if (i >= argc)
+			return 0;
+	}
+	if (p_mode) {
+		if (argc - i < 2) {
+			warnx_("hash: -p: option requires a pathname and a name");
+			return 2;
+		}
+		sh_hash_insert(sh, argv[i + 1], argv[i]);
+		return 0;
+	}
+	if (t_mode) {
+		int status = 0;
+		for (; i < argc; i++) {
+			const char *p = sh_hash_get(sh, argv[i], 0);
+			if (p) {
+				printf("%s\n", p);
+			} else {
+				warnx_("hash: %s: not found", argv[i]);
+				status = 1;
+			}
+		}
+		return status;
+	}
+	if (d_mode) {
+		int status = 0;
+		for (; i < argc; i++)
+			if (sh_hash_remove(sh, argv[i])) {
+				warnx_("hash: %s: not found", argv[i]);
+				status = 1;
+			}
+		return status;
+	}
+	if (i < argc && !l_mode) {
+		/* hash the named commands */
+		int status = 0;
+		for (; i < argc; i++)
+			if (sh_hash_path(sh, argv[i])) {
+				warnx_("hash: %s: not found", argv[i]);
+				status = 1;
+			}
+		return status;
+	}
+	hashed_cmd *h = sh_hash_list(sh);
+	if (!h) {
+		printf("hash: hash table empty\n");
+		return 0;
+	}
+	if (l_mode) {
+		for (hashed_cmd *q = h; q; q = q->next)
+			printf("builtin hash -p %s %s\n", q->path, q->name);
+		return 0;
+	}
+	printf("hits\tcommand\n");
+	for (hashed_cmd *q = h; q; q = q->next)
+		printf("%4u\t%s\n", q->hits, q->path);
 	return 0;
 }
 
