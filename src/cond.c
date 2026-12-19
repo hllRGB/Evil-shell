@@ -489,7 +489,7 @@ static int c_primary(cctx *c)
 					pu = pat_l;
 					su = a_l;
 				}
-				int m = sh->shopt_extglob ? sh_match_extglob(pu, q, su) : sh_match(pu, q, su);
+				int m = sh_match_extglob(pu, q, su); /* [[ == ]] always uses extglob */
 				free(pat_l);
 				free(a_l);
 				free(pat);
