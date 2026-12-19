@@ -188,6 +188,13 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== unalias: no arguments is a usage error =="
+( unalias ); echo "st=$?"
+alias a=b
+unalias a
+alias
+echo "st=$?"
+
 echo "== umask: options and symbolic modes =="
 umask 022
 umask

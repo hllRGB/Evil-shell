@@ -1095,8 +1095,12 @@ int bi_getopts(shell *sh, int argc, char **argv)
 						optarg = xstrdup(args[optind - 1]);
 						optind++;
 					} else {
-						if (optstring[0] != ':')
+						if (optstring[0] != ':') {
 							fprintf(stderr, "%s: option requires an argument -- %c\n", argv[0], c);
+						} else {
+							char tmp[2] = { c, 0 };
+							optarg = xstrdup(tmp);
+						}
 						optchar = optstring[0] == ':' ? ':' : '?';
 					}
 					g_optpos = 1;
@@ -1121,7 +1125,12 @@ int bi_getopts(shell *sh, int argc, char **argv)
 		set_var_value(sh, "OPTARG", optarg);
 		free(optarg);
 	} else {
-		set_var_value(sh, "OPTARG", "");
+		/* bash unsets OPTARG rather than setting it empty */
+		var *ov = var_find(sh->scope, "OPTARG");
+		if (ov) {
+			free(ov->value);
+			ov->value = NULL;
+		}
 	}
 	var *nv = var_set(sh->scope, name);
 	free(nv->value);
@@ -1345,6 +1354,10 @@ int bi_alias(shell *sh, int argc, char **argv)
 int bi_unalias(shell *sh, int argc, char **argv)
 {
 	(void)sh;
+	if (argc < 2) {
+		warnx_("unalias: usage: unalias [-a] name [name ...]");
+		return 2;
+	}
 	if (argc > 1 && !strcmp(argv[1], "-a")) {
 		while (g_aliases) {
 			alias_entry *n = g_aliases->next;
