@@ -1456,7 +1456,10 @@ int bi_exec(shell *sh, int argc, char **argv)
 {
 	if (argc < 2)
 		return 0;
-	return sh_exec_replace(sh, argc - 1, argv + 1);
+	int st = sh_exec_replace(sh, argc - 1, argv + 1);
+	if (!sh->interactive)
+		sh_throw(sh, EXN_EXIT, st, 0);
+	return st;
 }
 
 int bi_source(shell *sh, int argc, char **argv)

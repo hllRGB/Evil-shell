@@ -181,6 +181,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 	sb_init(&out);
 
 	do {
+		int arg_before = argi;
 		const char *p = fmt;
 		while (*p) {
 			if (*p == '\\') {
@@ -307,6 +308,8 @@ int bi_printf(shell *sh, int argc, char **argv)
 				break;
 			}
 		}
+		if (argi == arg_before)
+			break; /* format consumed no argument: avoid looping */
 	} while (argi < argc);
 
 done:

@@ -418,8 +418,11 @@ static void unwind_redirects(int depth)
 static int redirect_to(redir_save *sv, int from, int to)
 {
 	save_fd(sv, to);
-	if (from == to)
+	if (from == to) {
+		/* opened directly on the target: drop O_CLOEXEC */
+		fcntl(to, F_SETFD, 0);
 		return 0;
+	}
 	if (dup2(from, to) < 0)
 		return -1;
 	return 0;
@@ -1306,6 +1309,35 @@ static int exec_bg_last(shell *sh, command *c)
 
 /* ================= pipelines ================= */
 
+/* PIPESTATUS=(status of each pipeline element) */
+static void set_pipestatus(shell *sh, const int *sts, int n)
+{
+	var *v = var_set(sh->scope, "PIPESTATUS");
+	if (v->attrs & V_ARRAY) {
+		for (size_t i = 0; i < v->array_len; i++) {
+			free(v->array[i]);
+			v->array[i] = NULL;
+		}
+		v->array_len = 0;
+	} else if (v->attrs & V_ASSOC) {
+		for (size_t i = 0; i < v->assoc_len; i++) {
+			free(v->assoc[i].key);
+			free(v->assoc[i].val);
+		}
+		v->assoc_len = 0;
+		v->attrs &= ~V_ASSOC;
+	} else {
+		free(v->value);
+		v->value = NULL;
+	}
+	v->attrs |= V_ARRAY;
+	char buf[32];
+	for (int i = 0; i < n; i++) {
+		snprintf(buf, sizeof(buf), "%d", sts[i]);
+		var_array_set(v, (size_t)i, buf);
+	}
+}
+
 static int exec_pipeline(shell *sh, command *c)
 {
 	int n = c->u.pipeline.n;
@@ -1319,6 +1351,7 @@ static int exec_pipeline(shell *sh, command *c)
 		} else {
 			st = exec_command(sh, c->u.pipeline.cmds[0]);
 		}
+		set_pipestatus(sh, &st, 1);
 		return negate ? !st : st;
 	}
 	pid_t *pids = xmalloc((size_t)n * sizeof(pid_t));
@@ -1361,8 +1394,10 @@ static int exec_pipeline(shell *sh, command *c)
 	}
 	int st = 0;
 	int last = 0;
+	int *sts = xmalloc((size_t)n * sizeof(int));
 	for (int i = 0; i < n; i++) {
 		int s = wait_for_pid(sh, pids[i]);
+		sts[i] = s;
 		if (i == n - 1)
 			last = s;
 		if (sh->pipefail && s != 0)
@@ -1370,6 +1405,8 @@ static int exec_pipeline(shell *sh, command *c)
 	}
 	if (!sh->pipefail)
 		st = last;
+	set_pipestatus(sh, sts, n);
+	free(sts);
 	free(pids);
 	if (negate)
 		st = !st;
@@ -1790,6 +1827,8 @@ int exec_command(shell *sh, command *c)
 	}
 	sh->exn = f.prev;
 	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE;
+	if (c->type == CMD_PIPELINE && c->u.pipeline.negate)
+		check = 0; /* `! pipeline' is exempt from errexit */
 	sh->last_status = st;
 	if (check && st != 0 && !sh->errexit_ignore) {
 		run_err_trap(sh);

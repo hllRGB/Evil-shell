@@ -1038,6 +1038,9 @@ static void append_pval(expctx *e, pval *v, int at, int star)
 
 /* ================= parameter expansion ================= */
 
+static void check_nounset(expctx *e, const char *name, const char *inner, size_t n,
+			  size_t op_start, pval *v, int at, int star);
+
 static void expand_param(expctx *e, const char *inner, size_t n, int terminated);
 
 static int top_level_colon(const char *s, size_t n, size_t from)
@@ -1785,6 +1788,7 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 
 	const char *name = indirect_name ? indirect_name : r.name;
 	pval v = get_named(sh, name, r.has_sub ? r.sub : NULL, &at, &star);
+	check_nounset(e, name, inner, n, r.op_start, &v, at, star);
 
 	if (r.length) {
 		char *s;
@@ -1814,6 +1818,20 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 }
 
 /* expand a compiled ${...} part: the argument word comes from the IR */
+/* set -u: error on unset parameter unless an operator supplies a default */
+static void check_nounset(expctx *e, const char *name, const char *inner, size_t n,
+			  size_t op_start, pval *v, int at, int star)
+{
+	if (!e->sh->opt_nounset || v->n > 0 || at || star)
+		return;
+	char op[3] = { 0 };
+	if (inner)
+		sh_param_op(inner, n, op_start, op);
+	if (op[0] == '-' || op[0] == '=' || op[0] == '+' || (op[0] == ':' && op[1]))
+		return;
+	sh_error(e->sh, 127, "%s: unbound variable", name);
+}
+
 static void expand_param_part(expctx *e, word_part *part)
 {
 	if (part->u.param.length || part->u.param.indirect) {
@@ -1834,6 +1852,7 @@ static void expand_param_part(expctx *e, word_part *part)
 
 	int at = 0, star = 0;
 	pval v = get_named(e->sh, r.name, r.has_sub ? r.sub : NULL, &at, &star);
+	check_nounset(e, r.name, part->u.param.text, part->u.param.len, r.op_start, &v, at, star);
 	apply_ops(e, &r, part->u.param.text, part->u.param.len, part->u.param.argword,
 		  part->u.param.replword, &v, &at, &star);
 	append_pval(e, &v, at, star);
@@ -2035,6 +2054,7 @@ static const char *expand_dollar(expctx *e, const char *p, const char *end)
 		char *name = xstrndup(p + 1, (size_t)(q - p - 1));
 		int at = 0, star = 0;
 		pval v = get_named(sh, name, NULL, &at, &star);
+		check_nounset(e, name, NULL, 0, 0, &v, at, star);
 		append_pval(e, &v, at, star);
 		pval_free(&v);
 		free(name);
