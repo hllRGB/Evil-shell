@@ -378,9 +378,14 @@ static void set_rematch(shell *sh, const char *subject, regmatch_t *m, size_t nm
 	}
 	v->array_len = 0;
 	size_t count = 0;
-	while (count < nm && m[count].rm_so >= 0)
-		count++;
+	for (size_t i = 0; i < nm; i++)
+		if (m[i].rm_so >= 0)
+			count = i + 1;
 	for (size_t i = 0; i < count; i++) {
+		if (m[i].rm_so < 0) {
+			var_array_set(v, i, "");
+			continue;
+		}
 		char *s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
 		var_array_set(v, i, s);
 		free(s);
