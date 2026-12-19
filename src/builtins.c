@@ -346,6 +346,14 @@ int bi_cd(shell *sh, int argc, char **argv)
 		} else
 			break;
 	}
+	if (i < argc && !argv[i][0]) {
+		warnx_("cd: null directory");
+		return 1;
+	}
+	if (argc - i > 1) {
+		warnx_("cd: too many arguments");
+		return 2;
+	}
 	const char *dir = i < argc ? argv[i] : var_get_str(sh->scope, "HOME");
 	if (!dir) {
 		warnx_("cd: HOME not set");
@@ -370,23 +378,47 @@ int bi_cd(shell *sh, int argc, char **argv)
 	else
 		oldpwd = getcwd(NULL, 0);
 	char *target = NULL;
-	if (dir[0] != '/') {
+	if (dir[0] != '/' && strcmp(dir, "-")) {
 		const char *cdpath = var_get_str(sh->scope, "CDPATH");
 		if (cdpath && *cdpath) {
-			char *pc = xstrdup(cdpath);
-			char *save = NULL;
-			for (char *d = strtok_r(pc, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
+			const char *cp = cdpath;
+			for (;;) {
+				const char *colon = strchr(cp, ':');
+				size_t len = colon ? (size_t)(colon - cp) : strlen(cp);
+				char *d = xstrndup(cp, len);
+				/* tilde expansion in CDPATH entries */
+				char *exp = NULL;
+				if (d[0] == '~' && (d[1] == 0 || d[1] == '/')) {
+					const char *home = var_get_str(sh->scope, "HOME");
+					if (home) {
+						strbuf hb;
+						sb_init(&hb);
+						sb_puts(&hb, home);
+						sb_puts(&hb, d + 1);
+						exp = sb_finish(&hb);
+					}
+				}
+				const char *base = exp ? exp : d;
 				strbuf b;
 				sb_init(&b);
-				sb_printf(&b, "%s/%s", d, dir);
+				if (*base)
+					sb_printf(&b, "%s/%s", base, dir);
+				else
+					sb_puts(&b, dir); /* empty element = current dir */
 				if (access(b.s, X_OK) == 0) {
 					target = sb_finish(&b);
 					print = 1;
+					free(d);
+					free(exp);
 					break;
 				}
 				sb_free(&b);
+				free(d);
+				free(exp);
+				if (!colon)
+					break;
+				cp = colon + 1;
 			}
-			free(pc);
 		}
 	}
 	if (!target)
@@ -415,22 +447,35 @@ int bi_cd(shell *sh, int argc, char **argv)
 	char *newpwd = physical ? getcwd(NULL, 0) : logical;
 	if (!newpwd)
 		newpwd = xstrdup(target);
+	int st = 0;
 	if (oldpwd) {
-		set_var_value(sh, "OLDPWD", oldpwd);
-		var *v = var_find(sh->scope, "OLDPWD");
+		var *ov = var_find(sh->scope, "OLDPWD");
+		if (ov && (ov->attrs & V_READONLY)) {
+			warnx_("OLDPWD: readonly variable");
+			st = 1;
+		} else {
+			set_var_value(sh, "OLDPWD", oldpwd);
+			var *v = var_find(sh->scope, "OLDPWD");
+			if (v)
+				v->attrs |= V_EXPORT;
+		}
+	}
+	var *v = var_find(sh->scope, "PWD");
+	if (v && (v->attrs & V_READONLY)) {
+		warnx_("PWD: readonly variable");
+		st = 1;
+	} else {
+		set_var_value(sh, "PWD", newpwd);
+		v = var_find(sh->scope, "PWD");
 		if (v)
 			v->attrs |= V_EXPORT;
 	}
-	set_var_value(sh, "PWD", newpwd);
-	var *v = var_find(sh->scope, "PWD");
-	if (v)
-		v->attrs |= V_EXPORT;
 	if (print)
 		printf("%s\n", newpwd);
 	free(newpwd);
 	free(oldpwd);
 	free(target);
-	return 0;
+	return st;
 }
 
 static int pwd_write(const char *path)

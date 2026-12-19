@@ -245,6 +245,15 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== cd: arguments and CDPATH =="
+( cd /tmp / ); echo "st=$?"
+( cd "" ); echo "st=$?"
+( cd /tmp; readonly PWD; cd /; echo "st=$?"; pwd )
+mkdir -p /tmp/evil_regress_cdp/sub /tmp/evil_regress_cdp2/sub
+( CDPATH=:/tmp/evil_regress_cdp; cd sub; pwd )
+( CDPATH="/tmp/evil_regress_cdp2"; cd sub; echo "st=$?"; pwd )
+rm -rf /tmp/evil_regress_cdp /tmp/evil_regress_cdp2
+
 echo "== pwd: options and write errors =="
 ( pwd -Z ); echo "st=$?"
 ( pwd -LP )
