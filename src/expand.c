@@ -2697,8 +2697,11 @@ void assign_name_value(shell *sh, const char *nref, const char *value)
 	char *rsub = NULL;
 	var *v = var_resolve(sh->scope, name, sub, &rsub);
 	const char *eff = rsub ? rsub : sub;
-	if (!v)
+	if (!v) {
+		if (var_nameref_conflict())
+			sh_error(sh, 1, "%s: not a valid identifier", name);
 		v = var_set(sh->scope, name);
+	}
 	if (eff) {
 		if (v->attrs & V_ASSOC) {
 			char *key = expand_to_string(sh, eff);

@@ -41,6 +41,7 @@ static int exn_status(shell *sh)
 	case EXN_ERREXIT:
 	case EXN_FATAL:
 	case EXN_ARITH:
+	case EXN_ABORT:
 	case EXN_RETURN:
 		return sh->exn_code;
 	default:
@@ -795,8 +796,11 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		return;
 	}
 	if (via_ref) {
-		if (!v)
+		if (!v) {
+			if (var_nameref_conflict())
+				sh_error(sh, 1, "%s: not a valid identifier", ai->name);
 			v = var_set(sh->scope, ai->name);
+		}
 		if (scope)
 			v->attrs |= V_EXPORT;
 	} else if (scope) {
@@ -985,8 +989,8 @@ static int apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 				const char *rb = s[0] == '[' ? strstr(s, "]=") : NULL;
 				if (!rb) {
 					warnx_("must use subscript when assigning associative array");
-					status = 1;
-					break;
+					sv_free(&vals);
+					sh_throw(sh, EXN_ABORT, 1, 0);
 				}
 				char *key = xstrndup(s + 1, (size_t)(rb - s - 1));
 				var_assoc_set(v, key, rb + 2);
@@ -1523,7 +1527,7 @@ static int exec_catching_arith(shell *sh, command *c)
 	} else {
 		unwind_redirects(f.redir_depth);
 		sh->exn = f.prev;
-		if (sh->exn_kind != EXN_ARITH)
+		if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
 			rethrow(sh);
 		st = 1;
 	}
@@ -2021,7 +2025,8 @@ static int exec_node_inner(shell *sh, command *c)
 			} else {
 				unwind_redirects(f.redir_depth);
 				sh->exn = f.prev;
-				if (sh->exn_kind != EXN_ARITH)
+				if (!((sh->exn_kind == EXN_ARITH && sh->resume_top) ||
+				      (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
 					rethrow(sh);
 				st = sh->exn_code;
 			}
@@ -2410,7 +2415,7 @@ static int run_text_current(shell *sh, const char *text)
 	return exec_text_core(sh, text);
 }
 
-static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_top_level)
+static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_mode)
 {
 	if (!text)
 		return 0;
@@ -2423,9 +2428,11 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	int save_keep = sh->arena_keep;
 	arena *save_arena = sh->cur_arena;
 	int save_resume = sh->resume_top;
+	int save_abort = sh->resume_abort;
 	sh->cur_arena = a;
 	sh->arena_keep = 0;
-	sh->resume_top = resume_top_level;
+	sh->resume_top = resume_mode >= 1;
+	sh->resume_abort = resume_mode >= 2;
 
 	parser p;
 	parser_init(&p, a, text, strlen(text));
@@ -2457,6 +2464,7 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	sh->cur_arena = save_arena;
 	sh->arena_keep = save_keep;
 	sh->resume_top = save_resume;
+	sh->resume_abort = save_abort;
 	return st;
 }
 
@@ -2465,9 +2473,9 @@ static int exec_text_core(shell *sh, const char *text)
 	return exec_text_core_arena(sh, text, NULL, 0);
 }
 
-int sh_exec_text_reuse(shell *sh, const char *text, int resume_top_level)
+int sh_exec_text_reuse(shell *sh, const char *text, int resume_mode)
 {
-	return exec_text_core_arena(sh, text, &sh->main_arena, resume_top_level);
+	return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0);
 }
 
 int sh_exec_text_eval(shell *sh, const char *text)
@@ -2482,7 +2490,7 @@ int sh_exec_text_eval(shell *sh, const char *text)
 	} else {
 		unwind_redirects(f.redir_depth);
 		sh->exn = f.prev;
-		if (sh->exn_kind != EXN_ARITH)
+		if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
 			rethrow(sh);
 		st = sh->exn_code;
 	}
@@ -2553,7 +2561,7 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	sh->exn = &f;
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
-		st = exec_text_core_arena(sh, text, NULL, 1);
+		st = exec_text_core_arena(sh, text, NULL, 2);
 	} else {
 		unwind_redirects(f.redir_depth);
 		if (sh->exn_kind == EXN_RETURN) {

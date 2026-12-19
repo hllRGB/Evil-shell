@@ -54,6 +54,7 @@ static int run_top(shell *sh, const char *text, int resume_top_level)
 		case EXN_ERREXIT:
 		case EXN_FATAL:
 		case EXN_ARITH:
+		case EXN_ABORT:
 			status = sh->exn_code;
 			break;
 		default:

@@ -49,6 +49,9 @@ var *nullable var_find_local_raw(var_scope *nullable s, const char *nonnull name
  * subscript (malloc'ed) or NULL */
 var *nullable var_resolve(var_scope *nullable s, const char *nonnull name,
 			  const char *nullable sub, char **nullable sub_out);
+/* set when the last var_resolve hit a nameref whose target already had a
+ * subscript while the caller supplied one too (invalid reference) */
+int var_nameref_conflict(void);
 var *nonnull var_create(var_scope *nonnull s, const char *nonnull name);
 void var_remove(var_scope *nullable s, const char *nonnull name);
 

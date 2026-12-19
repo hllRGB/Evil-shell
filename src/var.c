@@ -89,8 +89,16 @@ var *var_find(var_scope *s, const char *name)
 	return var_deref(s, var_find_raw(s, name));
 }
 
+static int g_ref_conflict;
+
+int var_nameref_conflict(void)
+{
+	return g_ref_conflict;
+}
+
 var *var_resolve(var_scope *s, const char *name, const char *sub, char **sub_out)
 {
+	g_ref_conflict = 0;
 	char *cur_name = xstrdup(name);
 	char *cur_sub = sub ? xstrdup(sub) : NULL;
 	int guard = 0;
@@ -117,7 +125,16 @@ var *var_resolve(var_scope *s, const char *name, const char *sub, char **sub_out
 		free(cur_name);
 		cur_name = tname;
 		if (tsub) {
-			free(cur_sub);
+			if (cur_sub) {
+				/* r[0] where r references a[1]: invalid */
+				free(tsub);
+				free(cur_name);
+				free(cur_sub);
+				g_ref_conflict = 1;
+				if (sub_out)
+					*sub_out = NULL;
+				return NULL;
+			}
 			cur_sub = tsub;
 		}
 	}
