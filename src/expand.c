@@ -2505,6 +2505,7 @@ static void glob_failed(shell *sh, const char *pat, xfield *f, strvec *out)
 	if (sh->shopt_failglob) {
 		warnx_("no match: %s", pat);
 		sh->last_status = 1;
+		sh->expand_failed = 1;
 	} else if (sh->shopt_nullglob) {
 		/* nothing */
 	} else {

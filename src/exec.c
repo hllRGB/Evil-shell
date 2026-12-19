@@ -715,6 +715,12 @@ static char *expand_redirect_target(shell *sh, word *w, int split)
 		flags |= XF_SPLIT | XF_GLOB;
 	for (word *alt = w; alt; alt = alt->alt_next)
 		expand_word_ir(sh, alt, flags, &v);
+	if (sh->expand_failed) {
+		/* failglob: let the caller abandon the command silently */
+		sh->expand_failed = 0;
+		sv_free(&v);
+		return NULL;
+	}
 	if (v.len > 1) {
 		sv_free(&v);
 		warnx_("%s: ambiguous redirect", w ? w->text : "");
@@ -2782,6 +2788,16 @@ static int exec_simple(shell *sh, command *c)
 				rr->target ? rr->target->text : "-");
 		fputc('\n', stderr);
 		fflush(stderr);
+	}
+
+	if (sh->expand_failed) {
+		/* failglob: the command is not executed (bash) */
+		sh->expand_failed = 0;
+		sv_free(&words);
+		free_assigns(assigns);
+		free_array_items(arrays);
+		procsub_close(sh, pmark);
+		return 1;
 	}
 
 	int st = 0;
