@@ -245,6 +245,14 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== mapfile: validation =="
+( declare -A m; printf 'x\n' | mapfile m ); echo "st=$?"
+( readonly a; printf 'x\n' | mapfile a ); echo "st=$?"
+( mapfile -n abc < /dev/null ); echo "st=$?"
+( mapfile -Z < /dev/null ); echo "st=$?"
+( printf 'x\n' | mapfile -O -1 ); echo "st=$?"
+( mapfile -u 99 < /dev/null ); echo "st=$?"
+
 echo "== read: identifier and readonly checks =="
 ( echo x | { read "a b"; echo "st=$?"; } )
 ( readonly x=1; echo new | { read x; echo "st=$? x=$x"; } )

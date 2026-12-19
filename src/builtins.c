@@ -4,6 +4,7 @@
 #include "exec.h"
 #include "expand.h"
 
+#include <fcntl.h>
 #include <glob.h>
 #include <pwd.h>
 #include <sys/resource.h>
@@ -2046,10 +2047,43 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 			break;
 		switch (a[1]) {
 		case 't': strip = 1; break;
-		case 'n': maxn = (argi + 1 < argc) ? atoi(argv[++argi]) : 0; break;
-		case 's': skip = (argi + 1 < argc) ? atoi(argv[++argi]) : 0; break;
-		case 'O': origin = (argi + 1 < argc) ? atoi(argv[++argi]) : 0; break;
-		case 'u': fd = (argi + 1 < argc) ? atoi(argv[++argi]) : 0; break;
+		case 'n':
+		case 's': {
+			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
+			char *end = NULL;
+			long nv = strtol(val, &end, 10);
+			if (!*val || (end && *end) || nv < 0) {
+				warnx_("mapfile: %s: invalid line count", val);
+				return 1;
+			}
+			if (a[1] == 'n')
+				maxn = (int)nv;
+			else
+				skip = (int)nv;
+			break;
+		}
+		case 'O': {
+			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
+			char *end = NULL;
+			long ov = strtol(val, &end, 10);
+			if (!*val || (end && *end) || ov < 0) {
+				warnx_("mapfile: %s: invalid array origin", val);
+				return 1;
+			}
+			origin = (int)ov;
+			break;
+		}
+		case 'u': {
+			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
+			char *end = NULL;
+			long uv = strtol(val, &end, 10);
+			if (!*val || (end && *end)) {
+				warnx_("mapfile: %s: invalid file descriptor specification", val);
+				return 1;
+			}
+			fd = (int)uv;
+			break;
+		}
 		case 'd': {
 			const char *d = (argi + 1 < argc) ? argv[++argi] : "";
 			delim = d[0];
@@ -2058,13 +2092,25 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 		case 'C':
 			callback = (argi + 1 < argc) ? argv[++argi] : "";
 			break;
-		case 'c':
-			quantum = (argi + 1 < argc) ? atol(argv[++argi]) : 5000;
-			if (quantum <= 0)
-				quantum = 1;
+		case 'c': {
+			const char *val = (argi + 1 < argc) ? argv[++argi] : "5000";
+			char *end = NULL;
+			long qv = strtol(val, &end, 10);
+			if (!*val || (end && *end) || qv <= 0) {
+				warnx_("mapfile: %s: invalid callback quantum", val);
+				return 1;
+			}
+			quantum = qv;
 			break;
-		default: break;
 		}
+		default:
+			warnx_("mapfile: -%c: invalid option", a[1]);
+			return 2;
+		}
+	}
+	if (fd < 0 || fcntl(fd, F_GETFD) < 0) {
+		warnx_("mapfile: %d: invalid file descriptor: %s", fd, strerror(errno));
+		return 1;
 	}
 	if (argi < argc)
 		arrname = argv[argi];
@@ -2072,7 +2118,16 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 		arrname = "MAPFILE";
 	if (maxn == 0)
 		maxn = -1; /* bash: -n 0 copies all lines */
-	var *v = var_set(sh->scope, arrname);
+	var *v = var_find(sh->scope, arrname);
+	if (v && (v->attrs & V_ASSOC)) {
+		warnx_("mapfile: %s: not an indexed array", arrname);
+		return 1;
+	}
+	if (v && (v->attrs & V_READONLY)) {
+		warnx_("%s: readonly variable", arrname);
+		return 1;
+	}
+	v = var_set(sh->scope, arrname);
 	v->attrs |= V_ARRAY;
 	if (origin == 0) {
 		/* bash replaces the array contents */
