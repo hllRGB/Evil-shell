@@ -752,9 +752,21 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 
 	char *val = ai->value;
 	char *tmp = NULL;
+	int append = ai->append;
 	if (v->attrs & V_INTEGER) {
 		int err = 0;
-		intmax_t iv = arith_eval(sh, val, &err);
+		intmax_t iv;
+		if (append && !ai->sub && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+			/* integer += is arithmetic: old + (expr) */
+			strbuf eb;
+			sb_init(&eb);
+			sb_printf(&eb, "%s + (%s)", v->value ? v->value : "0", val);
+			iv = arith_eval(sh, eb.s, &err);
+			sb_free(&eb);
+			append = 0;
+		} else {
+			iv = arith_eval(sh, val, &err);
+		}
 		char buf[32];
 		snprintf(buf, sizeof(buf), "%jd", iv);
 		tmp = xstrdup(buf);
@@ -780,7 +792,7 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		char *sub = (char *)eff_sub;
 		if (v->attrs & V_ASSOC) {
 			char *key = expand_to_string(sh, sub);
-			if (ai->append) {
+			if (append) {
 				char *old = var_assoc_get(v, key);
 				char *nv = str_concat(old, val);
 				var_assoc_set(v, key, nv);
@@ -796,7 +808,7 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 				idx += (intmax_t)v->array_len;
 			if (idx < 0)
 				idx = 0;
-			if (ai->append) {
+			if (append) {
 				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
 				char *nv = str_concat(old, val);
 				var_array_set(v, (size_t)idx, nv);
@@ -805,7 +817,7 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 				var_array_set(v, (size_t)idx, val);
 			}
 		}
-	} else if (ai->append) {
+	} else if (append) {
 		if (v->attrs & V_ARRAY) {
 			var_array_set(v, v->array_len, val);
 		} else if (v->attrs & V_ASSOC) {

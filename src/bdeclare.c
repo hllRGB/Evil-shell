@@ -163,7 +163,17 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 	char *val = xstrdup(value);
 	if (v->attrs & V_INTEGER) {
 		int err = 0;
-		intmax_t iv = arith_eval(sh, val, &err);
+		intmax_t iv;
+		if (append && !sub && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+			strbuf eb;
+			sb_init(&eb);
+			sb_printf(&eb, "%s + (%s)", v->value ? v->value : "0", val);
+			iv = arith_eval(sh, eb.s, &err);
+			sb_free(&eb);
+			append = 0;
+		} else {
+			iv = arith_eval(sh, val, &err);
+		}
 		char buf[32];
 		snprintf(buf, sizeof(buf), "%jd", iv);
 		free(val);
@@ -465,6 +475,66 @@ int bi_readonly(shell *sh, int argc, char **argv)
 	return declare_core(sh, argc, argv, 0, 0, 1);
 }
 
+static void unset_element(shell *sh, var *v, const char *sub)
+{
+	if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
+		/* bash: unset a[@] empties the whole array */
+		if (v->attrs & V_ASSOC) {
+			for (size_t i = 0; i < v->assoc_len; i++) {
+				free(v->assoc[i].key);
+				free(v->assoc[i].val);
+			}
+			v->assoc_len = 0;
+		} else {
+			for (size_t i = 0; i < v->array_len; i++)
+				free(v->array[i]);
+			free(v->array);
+			v->array = NULL;
+			v->array_len = 0;
+		}
+	} else if (v->attrs & V_ASSOC) {
+		for (size_t i = 0; i < v->assoc_len; i++) {
+			if (!strcmp(v->assoc[i].key, sub)) {
+				free(v->assoc[i].key);
+				free(v->assoc[i].val);
+				memmove(&v->assoc[i], &v->assoc[i + 1],
+					(v->assoc_len - i - 1) * sizeof(*v->assoc));
+				v->assoc_len--;
+				break;
+			}
+		}
+	} else {
+		int err = 0;
+		char *subexp = expand_to_string(sh, sub);
+		intmax_t idx = arith_eval(sh, subexp, &err);
+		free(subexp);
+		if (idx < 0)
+			idx += (intmax_t)v->array_len;
+		if (idx >= 0 && (size_t)idx < v->array_len) {
+			free(v->array[idx]);
+			v->array[idx] = NULL;
+		}
+	}
+}
+
+static void unset_entry(shell *sh, const char *name, int mode_n)
+{
+	for (var_scope *s = sh->scope; s; s = s->parent) {
+		var *vv = var_find_local_raw(s, name);
+		if (!vv)
+			continue;
+		if (s->parent && !mode_n) {
+			/* bash keeps the local binding as unset, so outer
+			 * scopes stay shadowed */
+			var_clear(vv);
+			vv->attrs = 0;
+		} else {
+			var_remove(s, name);
+		}
+		break;
+	}
+}
+
 int bi_unset(shell *sh, int argc, char **argv)
 {
 	int mode_f = 0, mode_v = 0, mode_n = 0;
@@ -489,7 +559,7 @@ int bi_unset(shell *sh, int argc, char **argv)
 			}
 		}
 	}
-	(void)mode_n;
+
 	int status = 0;
 	for (; argi < argc; argi++) {
 		char *name = argv[argi];
@@ -503,66 +573,33 @@ int bi_unset(shell *sh, int argc, char **argv)
 				*br = 0;
 			}
 		}
+	/* unset of a nameref unsets the referenced variable (bash) */
+		var *raw = var_find_raw(sh->scope, name);
+		if (!mode_f && !mode_n && raw && (raw->attrs & V_NAMEREF)) {
+			char *rsub = NULL;
+			var *tv = var_resolve(sh->scope, name, sub, &rsub);
+			if (tv && (tv->attrs & V_READONLY)) {
+				warnx_("%s: cannot unset: readonly variable", name);
+				status = 1;
+			} else if (tv) {
+				if (rsub)
+					unset_element(sh, tv, rsub);
+				else
+					unset_entry(sh, tv->name, 0);
+			}
+			free(rsub);
+			continue;
+		}
+
 		var *v = mode_n ? var_find_raw(sh->scope, name) : var_find(sh->scope, name);
 		if (!mode_f && v) {
 			if (v->attrs & V_READONLY) {
 				warnx_("%s: cannot unset: readonly variable", name);
 				status = 1;
 			} else if (sub) {
-				if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
-					/* bash: unset a[@] empties the whole array */
-					if (v->attrs & V_ASSOC) {
-						for (size_t i = 0; i < v->assoc_len; i++) {
-							free(v->assoc[i].key);
-							free(v->assoc[i].val);
-						}
-						v->assoc_len = 0;
-					} else {
-						for (size_t i = 0; i < v->array_len; i++)
-							free(v->array[i]);
-						free(v->array);
-						v->array = NULL;
-						v->array_len = 0;
-					}
-				} else if (v->attrs & V_ASSOC) {
-					for (size_t i = 0; i < v->assoc_len; i++) {
-						if (!strcmp(v->assoc[i].key, sub)) {
-							free(v->assoc[i].key);
-							free(v->assoc[i].val);
-							memmove(&v->assoc[i], &v->assoc[i + 1],
-								(v->assoc_len - i - 1) * sizeof(*v->assoc));
-							v->assoc_len--;
-							break;
-						}
-					}
-				} else {
-					int err = 0;
-					char *subexp = expand_to_string(sh, sub);
-					intmax_t idx = arith_eval(sh, subexp, &err);
-					free(subexp);
-					if (idx < 0)
-						idx += (intmax_t)v->array_len;
-					if (idx >= 0 && (size_t)idx < v->array_len) {
-						free(v->array[idx]);
-						v->array[idx] = NULL;
-					}
-				}
+				unset_element(sh, v, sub);
 			} else {
-				for (var_scope *s = sh->scope; s; s = s->parent) {
-					var *vv = var_find_local_raw(s, name);
-					if (!vv)
-						continue;
-					if (s->parent && !mode_n) {
-						/* bash keeps the local binding as
-						 * unset, so outer scopes stay
-						 * shadowed */
-						var_clear(vv);
-						vv->attrs = 0;
-					} else {
-						var_remove(s, name);
-					}
-					break;
-				}
+				unset_entry(sh, name, mode_n);
 			}
 		} else if (mode_f || !mode_v) {
 			sh_unset_function(sh, name);
