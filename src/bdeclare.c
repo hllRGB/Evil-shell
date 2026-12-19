@@ -159,14 +159,23 @@ static void convert_to_assoc(var *v)
 
 static int apply_attrs(shell *sh, var *v, int set_mask, int clear_mask)
 {
-	if ((v->attrs & V_READONLY) && (set_mask || clear_mask)) {
-		/* bash allows re-marking readonly/export, but not attributes
-		 * that change how the value is stored */
+	if (v->attrs & V_READONLY) {
+		/* bash allows re-marking readonly/export, but not removing
+		 * readonly nor changing how the value is stored */
 		int allowed = V_EXPORT | V_READONLY;
-		if ((set_mask | clear_mask) & ~allowed) {
+		if ((clear_mask & V_READONLY) ||
+		    ((set_mask | clear_mask) & ~allowed)) {
 			warnx_("%s: readonly variable", v->name);
 			return 1;
 		}
+	}
+	if ((clear_mask & V_ARRAY) && (v->attrs & V_ARRAY)) {
+		warnx_("%s: cannot destroy array variables in this way", v->name);
+		return 1;
+	}
+	if ((clear_mask & V_ASSOC) && (v->attrs & V_ASSOC)) {
+		warnx_("%s: cannot destroy array variables in this way", v->name);
+		return 1;
 	}
 	if ((set_mask & V_ASSOC) && (v->attrs & V_ARRAY) && v->array_len > 0) {
 		warnx_("%s: cannot convert indexed to associative array", v->name);

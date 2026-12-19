@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== declare: +r/+a are rejected, +x allowed =="
+( declare -r x=1; declare +r x; echo "st=$?"; declare -p x )
+( declare -a a=(1); declare +a a; echo "st=$?"; declare -p a )
+( declare -rx x=1; declare +x x; echo "st=$?"; declare -p x )
+
 echo "== case: multi-word subject =="
 ( set -- a b; case $@ in "a b") echo joined;; a) echo first;; esac )
 ( x="a b"; case $x in "a b") echo one;; esac )
