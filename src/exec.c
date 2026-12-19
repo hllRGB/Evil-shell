@@ -2780,52 +2780,32 @@ static char *cmd_substitute_ast(shell *sh, command *ast)
 	return capture_output(sh, NULL, ast);
 }
 
-/* ${| cmd; }: run in the current shell, capturing stdout via a memfd */
+/* ${| cmd; }: run in the current shell; the result is REPLY (bash).
+ * REPLY is an initially-unset local variable for the duration. */
 static int run_ast_capture(shell *sh, command *ast, char **out)
 {
-	*out = NULL;
-	int fd = memfd_create("funsub", MFD_CLOEXEC);
-	if (fd < 0)
-		return 1;
-	fflush(NULL);
-	int saved = dup(1);
-	if (saved < 0) {
-		close(fd);
-		return 1;
+	var *rv = var_find(sh->scope, "REPLY");
+	char *saved = (rv && rv->value) ? xstrdup(rv->value) : NULL;
+	if (rv) {
+		free(rv->value);
+		rv->value = NULL;
 	}
-	dup2(fd, 1);
-	exn_frame f;
-	f.prev = sh->exn;
-	f.redir_depth = g_save_n;
-	sh->exn = &f;
-	int st = 0;
-	if (setjmp(f.jb) == 0) {
-		st = exec_command(sh, ast);
-	} else {
-		fflush(NULL);
-		dup2(saved, 1);
-		close(saved);
-		close(fd);
-		sh->exn = f.prev;
-		rethrow(sh);
+	int st = exec_command(sh, ast);
+	const char *rep = var_get_str(sh->scope, "REPLY");
+	*out = xstrdup(rep ? rep : "");
+	/* restore REPLY */
+	rv = var_find(sh->scope, "REPLY");
+	if (rv) {
+		free(rv->value);
+		rv->value = saved;
+		saved = NULL;
+	} else if (saved) {
+		var *nv = var_set(sh->scope, "REPLY");
+		free(nv->value);
+		nv->value = saved;
+		saved = NULL;
 	}
-	fflush(NULL);
-	dup2(saved, 1);
-	close(saved);
-	sh->exn = f.prev;
-	lseek(fd, 0, SEEK_SET);
-	strbuf b;
-	sb_init(&b);
-	char buf[4096];
-	ssize_t r;
-	while ((r = read(fd, buf, sizeof(buf))) > 0)
-		sb_putn(&b, buf, (size_t)r);
-	close(fd);
-	char *res = sb_finish(&b);
-	size_t len = strlen(res);
-	while (len && res[len - 1] == '\n')
-		res[--len] = 0;
-	*out = res;
+	free(saved);
 	sh->subst_status = st;
 	return st;
 }
