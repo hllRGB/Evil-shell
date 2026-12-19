@@ -610,6 +610,13 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				free(sub);
 				continue;
 			}
+			if ((set_mask & V_NAMEREF) && val && !strcmp(val, name)) {
+				warnx_("declare: %s: nameref variable self references not allowed", name);
+				status = 1;
+				free(name);
+				free(sub);
+				continue;
+			}
 			{
 				/* a readonly variable cannot be shadowed or assigned */
 				var *ro = var_find(sh->scope, name);
@@ -658,13 +665,26 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			continue;
 		}
 		char *base = br ? xstrndup(arg, (size_t)(br - arg)) : xstrdup(arg);
-		v = declare_target(sh, base, &scope, global, !print_mode, print_mode || (set_mask & V_NAMEREF));
+		v = declare_target(sh, base, &scope, global, !print_mode,
+				   print_mode || ((set_mask | clear_mask) & V_NAMEREF));
 		free(base);
 		if (!v) {
 			if (print_mode)
 				warnx_("declare: %s: not found", arg);
 			status = 1;
 			continue;
+		}
+		if ((set_mask & V_NAMEREF) && v->value) {
+			if (!valid_ref_target(v->value)) {
+				warnx_("declare: `%s': invalid variable name for name reference", v->value);
+				status = 1;
+				continue;
+			}
+			if (!strcmp(v->value, v->name)) {
+				warnx_("declare: %s: nameref variable self references not allowed", v->name);
+				status = 1;
+				continue;
+			}
 		}
 		if (!print_mode && br && !(v->attrs & (V_ARRAY | V_ASSOC)) &&
 		    !v->value)
