@@ -2073,12 +2073,10 @@ static int exec_for(shell *sh, command *c)
 		for (int i = 0; i < sh->argc; i++)
 			sv_push(&words, xstrdup(sh->argv[i]));
 	}
-	var *lv = var_set(sh->scope, c->u.for_cmd.var);
 	if (c->type == CMD_SELECT) {
 		const char *ps3 = var_get_str(sh->scope, "PS3");
 		if (!ps3)
 			ps3 = "#? ";
-		var *rv = var_set(sh->scope, "REPLY");
 		for (;;) {
 			for (size_t i = 0; i < words.len; i++)
 				fprintf(stderr, "%zu) %s\n", i + 1, words.v[i]);
@@ -2093,6 +2091,8 @@ static int exec_for(shell *sh, command *c)
 			}
 			while (rd > 0 && (line[rd - 1] == '\n' || line[rd - 1] == '\r'))
 				line[--rd] = 0;
+			/* re-fetch each time: the body may unset these */
+			var *rv = var_set(sh->scope, "REPLY");
 			free(rv->value);
 			rv->value = xstrdup(line);
 			if (rd == 0) {
@@ -2101,6 +2101,7 @@ static int exec_for(shell *sh, command *c)
 			}
 			long sel = strtol(line, NULL, 10);
 			free(line);
+			var *lv = var_set(sh->scope, c->u.for_cmd.var);
 			free(lv->value);
 			lv->value = (sel >= 1 && (size_t)sel <= words.len) ? xstrdup(words.v[sel - 1]) : NULL;
 			if (!c->u.for_cmd.body)
@@ -2115,6 +2116,8 @@ static int exec_for(shell *sh, command *c)
 		return st;
 	}
 	for (size_t i = 0; i < words.len; i++) {
+		/* re-fetch each time: the body may unset the variable */
+		var *lv = var_set(sh->scope, c->u.for_cmd.var);
 		free(lv->value);
 		lv->value = xstrdup(words.v[i]);
 		if (!c->u.for_cmd.body)

@@ -139,4 +139,9 @@ echo "== unset: BASH_SOURCE cannot be unset =="
 echo "== unset: -n FUNCNAME keeps it =="
 ( unset -n FUNCNAME; f_un() { echo "n=${FUNCNAME[0]}"; }; f_un )
 
+echo "== for/select: unsetting the loop variable is safe =="
+( for x in a b; do echo "x=$x"; unset x; done )
+( unset x; for x in; do :; done; echo "x=[${x-unset}]" )
+( printf '1\n2\n' | { select x in a b; do echo "sel=$x"; unset REPLY; [ "$x" = b ] && break; done; } )
+
 echo done
