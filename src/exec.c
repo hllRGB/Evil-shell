@@ -948,6 +948,8 @@ typedef struct assign_item {
 	char *sub;
 	int append;
 	char *value;
+	word *rhs;	/* compiled RHS (expanded lazily, in order) */
+	char *rhs_text; /* raw RHS for the fallback path */
 	struct assign_item *next;
 } assign_item;
 
@@ -1012,10 +1014,8 @@ static assign_item *make_assign_item(shell *sh, word *w)
 		}
 	}
 	ai->name = lhs;
-	if (w->assign_rhs)
-		ai->value = expand_word_to_string_ir(sh, w->assign_rhs);
-	else
-		ai->value = expand_assignment_value(sh, eq + 1);
+	ai->rhs = w->assign_rhs;
+	ai->rhs_text = xstrdup(eq + 1);
 	return ai;
 }
 
@@ -1026,6 +1026,7 @@ static void free_assigns(assign_item *a)
 		free(a->name);
 		free(a->sub);
 		free(a->value);
+		free(a->rhs_text);
 		free(a);
 		a = n;
 	}
@@ -1042,6 +1043,14 @@ static char *str_concat(const char *a, const char *b)
 
 static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 {
+	/* expand the RHS now: earlier assignments on the same command line
+	 * are already visible (bash expands and assigns left to right) */
+	if (!ai->value) {
+		if (ai->rhs)
+			ai->value = expand_word_to_string_ir(sh, ai->rhs);
+		else
+			ai->value = expand_assignment_value(sh, ai->rhs_text);
+	}
 	char *rsub = NULL;
 	const char *eff_sub = ai->sub;
 	var *v = NULL;
@@ -1234,6 +1243,8 @@ static int apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 			v->attrs |= V_ARRAY;
 		}
 	}
+	if (!(v->attrs & (V_ARRAY | V_ASSOC)))
+		v->attrs |= V_ARRAY; /* even an empty compound assignment is an array */
 
 	size_t next = 0;
 	if (ai->append) {
@@ -1346,8 +1357,51 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	}
 	f->body = body;
 	f->redirs = redirs;
+	free(f->source);
+	const char *src = var_get_str(sh->scope, "BASH_SOURCE");
+	f->source = xstrdup(src ? src : "");
 	sh->arena_keep = 1;
 	return f;
+}
+
+/* push/pop BASH_SOURCE[0] for function frames (like bash) */
+typedef struct src_save {
+	char **arr;
+	size_t len;
+	var *v;
+} src_save;
+
+static src_save bash_source_push(shell *sh, const char *file)
+{
+	src_save sv = { 0 };
+	var *bsv = var_find(sh->scope, "BASH_SOURCE");
+	if (bsv && (bsv->attrs & V_ARRAY)) {
+		sv.arr = bsv->array;
+		sv.len = bsv->array_len;
+	}
+	char **na = xmalloc((sv.len + 1) * sizeof(char *));
+	na[0] = xstrdup(file ? file : "");
+	for (size_t i = 0; i < sv.len; i++)
+		na[i + 1] = sv.arr[i] ? xstrdup(sv.arr[i]) : NULL;
+	if (!bsv)
+		bsv = var_set(sh->scope, "BASH_SOURCE");
+	bsv->attrs |= V_ARRAY;
+	bsv->array = na;
+	bsv->array_len = sv.len + 1;
+	sv.v = bsv;
+	return sv;
+}
+
+static void bash_source_pop(shell *sh, src_save *sv)
+{
+	(void)sh;
+	if (!sv->v)
+		return;
+	for (size_t i = 0; i < sv->v->array_len; i++)
+		free(sv->v->array[i]);
+	free(sv->v->array);
+	sv->v->array = sv->arr;
+	sv->v->array_len = sv->len;
 }
 
 static int procsub_mark(shell *sh);
@@ -1396,6 +1450,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 		save_stack_push(&fsv);
 		fsaved = 1;
 	}
+	src_save ssv = bash_source_push(sh, fn->source ? fn->source : "");
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
 		st = exec_command(sh, fn->body);
@@ -1416,10 +1471,12 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->argc = save_argc;
 			scope_free(fnscope);
 			procsub_close(sh, pmark);
+			bash_source_pop(sh, &ssv);
 			rethrow(sh);
 		}
 	}
 	sh->exn = f.prev;
+	bash_source_pop(sh, &ssv);
 	if (fsaved)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);

@@ -32,6 +32,8 @@ static void set_positional(shell *sh, int argc, char **argv)
 
 static char *search_path_mode(shell *sh, const char *name, int mode)
 {
+	if (!name || !*name)
+		return NULL;
 	if (strchr(name, '/')) {
 		if (access(name, mode) == 0)
 			return xstrdup(name);

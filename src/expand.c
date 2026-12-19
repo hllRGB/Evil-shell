@@ -6,6 +6,7 @@
 #include "param.h"
 #include "pattern.h"
 
+#include <dirent.h>
 #include <glob.h>
 #include <pwd.h>
 #include <wchar.h>
@@ -67,6 +68,7 @@ static void xf_putc(xfields *x, int c, int quoted)
 	f->s[f->len] = (char)c;
 	f->q[f->len] = (unsigned char)(quoted ? 1 : 0);
 	f->len++;
+	f->s[f->len] = '\0'; /* keep it NUL-terminated */
 	if (quoted)
 		f->has_quoted = 1;
 }
@@ -2420,9 +2422,112 @@ static char *make_glob_pattern(xfield *f)
 	return sb_finish(&b);
 }
 
+static int cmp_str(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int field_has_extglob(const xfield *f)
+{
+	for (size_t i = 0; i + 1 < f->len; i++)
+		if (!f->q[i] && strchr("?*+@!", f->s[i]) && !f->q[i + 1] && f->s[i + 1] == '(')
+			return 1;
+	return 0;
+}
+
+/* recursive pathname expansion with our own pattern matcher (extglob) */
+static void glob_walk(shell *sh, const char *pat, const unsigned char *q, const char *dir,
+		      strvec *out, int depth)
+{
+	if (depth > 32)
+		return;
+	const char *slash = strchr(pat, '/');
+	size_t clen = slash ? (size_t)(slash - pat) : strlen(pat);
+	if (clen == 0) {
+		if (slash)
+			glob_walk(sh, slash + 1, q + 1, "/", out, depth + 1);
+		return;
+	}
+	const char *rest = slash ? slash + 1 : NULL;
+	char *comp = xstrndup(pat, clen);
+	unsigned char *cq = xmalloc(clen + 1);
+	memcpy(cq, q, clen);
+	cq[clen] = 0;
+
+	DIR *d = opendir(*dir ? dir : ".");
+	if (!d) {
+		free(comp);
+		free(cq);
+		return;
+	}
+	struct dirent *de;
+	while ((de = readdir(d))) {
+		const char *nm = de->d_name;
+		if (!strcmp(nm, ".") || !strcmp(nm, ".."))
+			continue;
+		if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob)
+			continue;
+		int m = sh->shopt_extglob ? sh_match_extglob(comp, cq, nm) : sh_match(comp, cq, nm);
+		if (!m)
+			continue;
+		strbuf pb;
+		sb_init(&pb);
+		if (!*dir)
+			sb_puts(&pb, nm);
+		else if (!strcmp(dir, "/"))
+			sb_printf(&pb, "/%s", nm);
+		else
+			sb_printf(&pb, "%s/%s", dir, nm);
+		char *full = sb_finish(&pb);
+		if (rest) {
+			struct stat st;
+			if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+				glob_walk(sh, rest, q + clen + 1, full, out, depth + 1);
+			free(full);
+		} else {
+			sv_push_owned(out, full);
+		}
+	}
+	closedir(d);
+	free(comp);
+	free(cq);
+}
+
+static void glob_failed(shell *sh, const char *pat, xfield *f, strvec *out)
+{
+	if (sh->shopt_failglob) {
+		warnx_("no match: %s", pat);
+		sh->last_status = 1;
+	} else if (sh->shopt_nullglob) {
+		/* nothing */
+	} else {
+		sv_push_owned(out, field_literal(f));
+	}
+}
+
 static void glob_field(shell *sh, xfield *f, strvec *out)
 {
-	if (sh->opt_noglob || !has_glob_chars(f)) {
+	if (sh->opt_noglob) {
+		sv_push_owned(out, field_literal(f));
+		return;
+	}
+	if (sh->shopt_extglob && field_has_extglob(f)) {
+		strvec res;
+		sv_init(&res);
+		glob_walk(sh, f->s, f->q, "", &res, 0);
+		if (res.len == 0) {
+			char *lit = field_literal(f);
+			glob_failed(sh, lit, f, out);
+			free(lit);
+		} else {
+			qsort(res.v, res.len, sizeof(char *), cmp_str);
+			for (size_t i = 0; i < res.len; i++)
+				sv_push_owned(out, res.v[i]);
+			free(res.v);
+		}
+		return;
+	}
+	if (!has_glob_chars(f)) {
 		sv_push_owned(out, field_literal(f));
 		return;
 	}
@@ -2452,14 +2557,7 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 	}
 	if (r != 0 || kept == 0) {
 		if (r == 0 || r == GLOB_NOMATCH) {
-			if (sh->shopt_failglob) {
-				warnx_("no match: %s", pat);
-				sh->last_status = 1;
-			} else if (sh->shopt_nullglob) {
-				/* nothing */
-			} else {
-				sv_push_owned(out, field_literal(f));
-			}
+			glob_failed(sh, pat, f, out);
 			if (r == 0)
 				globfree(&g);
 		} else {
