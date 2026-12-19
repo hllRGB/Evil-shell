@@ -18,6 +18,8 @@ typedef struct cctx {
 
 	int regex_next;
 	int pattern_next;
+	int error;	/* regex error: [[ ]] returns 2 */
+	int syntax_error; /* malformed [[ ]] expression: fatal */
 } cctx;
 
 enum { CT_END, CT_WORD, CT_AND, CT_OR, CT_LPAREN, CT_RPAREN, CT_LT, CT_GT, CT_BANG };
@@ -234,18 +236,8 @@ static int option_test(shell *sh, const char *name)
 		return sh->opt_noclobber;
 	if (!strcmp(name, "noexec"))
 		return sh->opt_noexec;
-	if (!strcmp(name, "extglob"))
-		return sh->shopt_extglob;
-	if (!strcmp(name, "nullglob"))
-		return sh->shopt_nullglob;
-	if (!strcmp(name, "failglob"))
-		return sh->shopt_failglob;
-	if (!strcmp(name, "dotglob"))
-		return sh->shopt_dotglob;
-	if (!strcmp(name, "globstar"))
-		return sh->shopt_globstar;
-	if (!strcmp(name, "lastpipe"))
-		return sh->shopt_lastpipe;
+	if (!strcmp(name, "physical"))
+		return sh->opt_physical;
 	return 0;
 }
 
@@ -264,10 +256,21 @@ static int unary_test(shell *sh, const char *op, const char *arg)
 			int res;
 			if (v->attrs & V_ASSOC) {
 				res = var_assoc_get(v, sub) != NULL;
+			} else if (!(v->attrs & V_ARRAY)) {
+				/* a scalar counts as [0] */
+				if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
+					res = v->value != NULL;
+				} else {
+					int err = 0;
+					intmax_t idx = arith_eval(sh, sub, &err);
+					res = !err && idx == 0 && v->value != NULL;
+				}
+			} else if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
+				res = v->array_len > 0;
 			} else {
 				int err = 0;
 				intmax_t idx = arith_eval(sh, sub, &err);
-				res = idx >= 0 && (size_t)idx < v->array_len && v->array[idx];
+				res = !err && idx >= 0 && (size_t)idx < v->array_len && v->array[idx];
 			}
 			free(sub);
 			return res;
@@ -277,7 +280,7 @@ static int unary_test(shell *sh, const char *op, const char *arg)
 	if (!strcmp(op, "-o"))
 		return option_test(sh, arg);
 	if (!strcmp(op, "-R")) {
-		var *v = var_find(sh->scope, arg);
+		var *v = var_find_raw(sh->scope, arg);
 		return v && (v->attrs & V_NAMEREF);
 	}
 	return file_test(op, arg);
@@ -287,8 +290,9 @@ static int arith_cmp(shell *sh, const char *a, const char *op, const char *b, in
 {
 	int err = 0;
 	intmax_t x = arith_eval(sh, a, &err);
-	intmax_t y = arith_eval(sh, b, &err);
-	*ok = !err;
+	int err2 = 0;
+	intmax_t y = arith_eval(sh, b, &err2);
+	*ok = !err && !err2;
 	if (!strcmp(op, "-eq"))
 		return x == y;
 	if (!strcmp(op, "-ne"))
@@ -347,29 +351,55 @@ static void set_rematch(shell *sh, const char *subject, regmatch_t *m, size_t nm
 {
 	var *v = var_set(sh->scope, "BASH_REMATCH");
 	v->attrs |= V_ARRAY;
-	for (size_t i = 0; i < nm; i++) {
-		if (m[i].rm_so < 0) {
-			var_array_set(v, i, "");
-		} else {
-			char *s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
-			var_array_set(v, i, s);
-			free(s);
-		}
+	for (size_t i = 0; i < v->array_len; i++) {
+		free(v->array[i]);
+		v->array[i] = NULL;
+	}
+	v->array_len = 0;
+	size_t count = 0;
+	while (count < nm && m[count].rm_so >= 0)
+		count++;
+	for (size_t i = 0; i < count; i++) {
+		char *s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
+		var_array_set(v, i, s);
+		free(s);
 	}
 }
 
-static int regex_test(shell *sh, const char *subject, const char *pat, const unsigned char *q)
+static void clear_rematch(shell *sh)
+{
+	var *v = var_find(sh->scope, "BASH_REMATCH");
+	if (!v)
+		return;
+	for (size_t i = 0; i < v->array_len; i++) {
+		free(v->array[i]);
+		v->array[i] = NULL;
+	}
+	v->array_len = 0;
+}
+
+static int regex_test(shell *sh, const char *subject, const char *pat, const unsigned char *q,
+		      int *error)
 {
 	char *re = regex_from_pattern(pat, q);
 	regex_t rx;
-	int r = regcomp(&rx, re, REG_EXTENDED);
-	free(re);
-	if (r != 0)
+	int flags = REG_EXTENDED | (sh->shopt_nocasematch ? REG_ICASE : 0);
+	int r = regcomp(&rx, re, flags);
+	if (r != 0) {
+		warnx_("[[: invalid regular expression `%s'", re);
+		*error = 1;
+		free(re);
 		return 0;
-	regmatch_t m[16];
-	int ok = regexec(&rx, subject, 16, m, 0) == 0;
+	}
+	free(re);
+	size_t nm = rx.re_nsub + 1;
+	regmatch_t *m = xmalloc(nm * sizeof(*m));
+	int ok = regexec(&rx, subject, nm, m, 0) == 0;
 	if (ok)
-		set_rematch(sh, subject, m, 16);
+		set_rematch(sh, subject, m, nm);
+	else
+		clear_rematch(sh);
+	free(m);
 	regfree(&rx);
 	return ok;
 }
@@ -414,6 +444,7 @@ static int c_primary(cctx *c)
 			char *op = tok_str(c);
 			c_next(c);
 			if (c->type != CT_WORD) {
+				c->syntax_error = 1;
 				free(a_raw);
 				free(op);
 				return 0;
@@ -448,7 +479,7 @@ static int c_primary(cctx *c)
 				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
 				char *pat = expand_pattern(sh, raw, &q);
 				free(raw);
-				r = regex_test(sh, a, pat, q);
+				r = regex_test(sh, a, pat, q, &c->error);
 				free(pat);
 				free(q);
 			} else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
@@ -459,6 +490,8 @@ static int c_primary(cctx *c)
 				char *b = expand_operand(sh, b_s, b_e);
 				int ok = 1;
 				r = arith_cmp(sh, a, op, b, &ok);
+				if (!ok)
+					r = 0;
 				free(b);
 			}
 			free(a);
@@ -482,7 +515,12 @@ static int c_primary(cctx *c)
 			free(a_raw);
 			return r;
 		}
-		if (is_unary_op(a_s, (size_t)(a_e - a_s)) && c->type == CT_WORD) {
+		if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
+			if (c->type != CT_WORD) {
+				c->syntax_error = 1;
+				free(a_raw);
+				return 0;
+			}
 			char *arg = expand_operand(sh, c->ts, c->te);
 			c_next(c);
 			int r = unary_test(sh, a_raw, arg);
@@ -503,6 +541,10 @@ static int c_not(cctx *c)
 {
 	if (c->type == CT_BANG) {
 		c_next(c);
+		if (c->type == CT_END || c->type == CT_RPAREN) {
+			c->syntax_error = 1;
+			return 0;
+		}
 		return !c_not(c);
 	}
 	return c_primary(c);
@@ -540,5 +582,10 @@ int cond_eval(shell *sh, const char *text)
 	c_next(&c);
 	if (c.type == CT_END)
 		return 0;
-	return c_or(&c);
+	int v = c_or(&c);
+	if (c.type != CT_END)
+		c.syntax_error = 1;
+	if (c.syntax_error)
+		return -2;
+	return c.error ? 2 : v;
 }

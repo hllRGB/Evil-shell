@@ -257,7 +257,7 @@ static int alt_matches_prefix(pat g, size_t open, size_t close, const char *s, s
 static int match_repeat(pat g, size_t open, size_t close, pat rest, const char *s,
 			int extglob, int depth, int min)
 {
-	if (depth > 48)
+	if (depth > 4096)
 		return 0;
 	if (min == 0 && match_seq(rest, s, extglob, depth + 1))
 		return 1;
@@ -327,7 +327,7 @@ static int match_group(pat p, size_t gi, const char *s, int extglob, int depth)
 
 static int match_seq(pat p, const char *s, int extglob, int depth)
 {
-	if (depth > 64)
+	if (depth > 4096)
 		return 0;
 	size_t i = 0;
 	while (i < p.len) {

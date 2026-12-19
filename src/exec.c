@@ -1882,6 +1882,10 @@ static int exec_node_inner(shell *sh, command *c)
 			fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
 		}
 		int r = cond_eval(sh, c->u.cond.text);
+		if (r == -2)
+			sh_error(sh, 2, "syntax error in conditional expression");
+		if (r == 2)
+			return 2;
 		return r ? 0 : 1;
 	}
 	case CMD_NEGATE: {

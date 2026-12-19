@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <wchar.h>
+#include <wctype.h>
 
 char *xstrdup(const char *s)
 {
@@ -542,9 +543,29 @@ char *ansi_c_decode(const char *p, const char *end, const char **out_end)
 
 char *str_tolower_dup(const char *s)
 {
-	char *r = xstrdup(s);
-	for (char *p = r; *p; p++)
-		if (*p >= 'A' && *p <= 'Z')
-			*p = (char)(*p - 'A' + 'a');
-	return r;
+	strbuf b;
+	sb_init(&b);
+	const char *p = s;
+	while (*p) {
+		mbstate_t st;
+		memset(&st, 0, sizeof(st));
+		wchar_t wc;
+		size_t r = mbrtowc(&wc, p, MB_CUR_MAX, &st);
+		if (r == (size_t)-1 || r == (size_t)-2 || r == 0) {
+			sb_putc(&b, (char)tolower((unsigned char)*p));
+			p++;
+			continue;
+		}
+		wchar_t nwc = towlower(wc);
+		char tmp[MB_LEN_MAX * 2];
+		mbstate_t ost;
+		memset(&ost, 0, sizeof(ost));
+		size_t w = wcrtomb(tmp, nwc, &ost);
+		if (w == (size_t)-1)
+			sb_putn(&b, p, r);
+		else
+			sb_putn(&b, tmp, w);
+		p += r;
+	}
+	return sb_finish(&b);
 }
