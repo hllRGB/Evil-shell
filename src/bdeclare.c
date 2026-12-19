@@ -768,8 +768,9 @@ static void unset_element(shell *sh, var *v, const char *sub)
 		v->array = NULL;
 		v->array_len = 0;
 	} else if (v->attrs & V_ASSOC) {
+		char *subexp = expand_to_string(sh, sub);
 		for (size_t i = 0; i < v->assoc_len; i++) {
-			if (!strcmp(v->assoc[i].key, sub)) {
+			if (!strcmp(v->assoc[i].key, subexp)) {
 				free(v->assoc[i].key);
 				free(v->assoc[i].val);
 				memmove(&v->assoc[i], &v->assoc[i + 1],
@@ -778,6 +779,7 @@ static void unset_element(shell *sh, var *v, const char *sub)
 				break;
 			}
 		}
+		free(subexp);
 	} else {
 		int err = 0;
 		char *subexp = expand_to_string(sh, sub);

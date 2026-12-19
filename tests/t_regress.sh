@@ -259,6 +259,9 @@ echo "== declare: integer append on elements =="
 ( declare -iA A; A[k]=1; declare A[k]+=3; declare -p A )
 ( declare -i n=5; n+=3; echo $n )
 
+echo "== unset: assoc subscript is expanded =="
+( declare -A A=([k]=v [j]=w); key=k; unset "A[$key]"; declare -p A )
+
 echo "== unset: scalar subscripts =="
 ( x=1; unset "x[0]"; echo "st=$? x=[${x-unset}]" )
 ( x=1; unset "x[1]"; echo "st=$? x=[${x-unset}]" )
