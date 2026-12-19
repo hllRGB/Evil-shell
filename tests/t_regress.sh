@@ -239,6 +239,12 @@ echo "== if: redirect after elif/fi =="
 ( rm -f /tmp/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > /tmp/evil_regress_ifr; cat /tmp/evil_regress_ifr; rm -f /tmp/evil_regress_ifr )
 ( if true; then echo hi; elif false; then :; fi > /nonexistent/x; echo "st=$?" )
 
+echo "== readonly: options =="
+( readonly -g y=1 ); echo "st=$?"
+( readonly -x x=1 ); echo "st=$?"
+( readonly -n r=1; declare -p r )
+( readonly q=1; readonly -p | grep -c "declare -r q" )
+
 echo "== declare: -g ignores shadowing locals =="
 ( x=0; f_dg(){ local x=1; declare -g x=2; echo "in=$x"; }; f_dg; echo "out=$x" )
 

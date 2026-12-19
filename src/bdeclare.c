@@ -416,6 +416,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 {
 	int set_mask = 0, clear_mask = 0;
 	int global = 0, print_mode = 0, func_mode = 0, func_name_only = 0;
+	int undo_ro = 0;
 	int argi = 1;
 
 	if (local_mode && sh->func_depth == 0) {
@@ -439,6 +440,14 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		int sign = a[0] == '-';
 		for (char *q = a + 1; *q; q++) {
 			char c = *q;
+			if (readonly_mode && !strchr("aAfnp", c)) {
+				warnx_("readonly: -%c: invalid option", c);
+				return 2;
+			}
+			if (readonly_mode && c == 'n') {
+				undo_ro = 1; /* bash: undocumented 'undo readonly' */
+				continue;
+			}
 			if (c == 'p') {
 				print_mode = sign;
 				continue;
@@ -476,7 +485,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 	}
 	if (export_mode)
 		set_mask |= V_EXPORT;
-	if (readonly_mode)
+	if (readonly_mode && !undo_ro)
 		set_mask |= V_READONLY;
 
 	int status = 0;
@@ -589,6 +598,10 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				}
 			}
 			v = declare_target(sh, name, &scope, global, 1, (set_mask & V_NAMEREF) != 0);
+			/* the value is assigned before the variable becomes
+			 * readonly, so `readonly -a a=(1)' works (bash) */
+			int ro_set = set_mask & V_READONLY;
+			set_mask &= ~V_READONLY;
 			if (apply_attrs(sh, v, set_mask, clear_mask)) {
 				status = 1;
 				free(name);
@@ -596,6 +609,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				continue;
 			}
 			assign_to_var(sh, v, sub, append, val);
+			if (ro_set)
+				apply_attrs(sh, v, V_READONLY, 0);
 			free(name);
 			free(sub);
 			continue;
