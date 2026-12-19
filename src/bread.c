@@ -64,25 +64,54 @@ static int is_ifs_ws_char(char c)
 	return c == ' ' || c == '\t' || c == '\n';
 }
 
+static void strip_escapes(char *s)
+{
+	char *d = s;
+	for (; *s; s++)
+		if (*s != '\001')
+			*d++ = *s;
+	*d = 0;
+}
+
 static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
 {
 	/* copy: assigning to a variable may free the IFS value */
 	const char *ifs_env = var_get_str(sh->scope, "IFS");
 	char *ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
 	const char *ifs = ifs_copy;
-	char *p = line;
+
+	/* remove the escape sentinels (read without -r) and remember which
+	 * characters were escaped: those never act as separators */
+	size_t len = strlen(line);
+	char *clean = xmalloc(len + 1);
+	unsigned char *prot = xmalloc(len + 1);
+	size_t m = 0;
+	for (size_t i = 0; line[i]; i++) {
+		if (line[i] == '\001' && line[i + 1]) {
+			i++;
+			prot[m] = 1;
+		} else {
+			prot[m] = 0;
+		}
+		clean[m++] = line[i];
+	}
+	clean[m] = 0;
+	prot[m] = 0;
+	char *p = clean;
+
+#define AT_DELIM(q) (!prot[(size_t)((q) - clean)] && is_ifs(ifs, *(q)))
 
 	if (arr) {
 		/* bash replaces the array contents; POSIX field splitting */
 		clear_var_array(arr);
 		size_t idx = 0;
 		for (;;) {
-			while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
+			while (*p && AT_DELIM(p) && is_ifs_ws_char(*p))
 				p++;
 			if (!*p)
 				break;
 			char *start = p;
-			while (*p && !is_ifs(ifs, *p))
+			while (*p && !AT_DELIM(p))
 				p++;
 			char save = *p;
 			*p = 0;
@@ -91,9 +120,9 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 			if (!*p)
 				break;
 			if (is_ifs_ws_char(*p)) {
-				while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
+				while (*p && AT_DELIM(p) && is_ifs_ws_char(*p))
 					p++;
-				if (*p && is_ifs(ifs, *p) && !is_ifs_ws_char(*p))
+				if (*p && AT_DELIM(p) && !is_ifs_ws_char(*p))
 					p++;
 				if (!*p)
 					break;
@@ -103,44 +132,46 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 					break;
 			}
 		}
-		free(ifs_copy);
-		return;
-	}
-
-	for (int i = 0; i < nnames; i++) {
-		while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
-			p++;
-		if (i == nnames - 1) {
-			char *val = p;
-			size_t len = strlen(val);
-			while (len && is_ifs(ifs, val[len - 1]) && is_ifs_ws_char(val[len - 1]))
-				len--;
-			char *s = xstrndup(val, len);
-			set_var_str(sh, names[i], s);
-			free(s);
-			break;
-		}
-		char *start = p;
-		while (*p && !is_ifs(ifs, *p))
-			p++;
-		char save = *p;
-		*p = 0;
-		set_var_str(sh, names[i], start);
-		*p = save;
-		if (!*p) {
-			for (int k = i + 1; k < nnames; k++)
-				set_var_str(sh, names[k], "");
-			break;
-		}
-		if (is_ifs_ws_char(*p)) {
-			while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
+	} else {
+		for (int i = 0; i < nnames; i++) {
+			while (*p && AT_DELIM(p) && is_ifs_ws_char(*p))
 				p++;
-			if (*p && is_ifs(ifs, *p) && !is_ifs_ws_char(*p))
+			if (i == nnames - 1) {
+				char *val = p;
+				size_t vl = strlen(val);
+				while (vl && !prot[(size_t)(val - clean) + vl - 1] &&
+				       is_ifs(ifs, val[vl - 1]) && is_ifs_ws_char(val[vl - 1]))
+					vl--;
+				char *s = xstrndup(val, vl);
+				set_var_str(sh, names[i], s);
+				free(s);
+				break;
+			}
+			char *start = p;
+			while (*p && !AT_DELIM(p))
 				p++;
-		} else {
-			p++;
+			char save = *p;
+			*p = 0;
+			set_var_str(sh, names[i], start);
+			*p = save;
+			if (!*p) {
+				for (int k = i + 1; k < nnames; k++)
+					set_var_str(sh, names[k], "");
+				break;
+			}
+			if (is_ifs_ws_char(*p)) {
+				while (*p && AT_DELIM(p) && is_ifs_ws_char(*p))
+					p++;
+				if (*p && AT_DELIM(p) && !is_ifs_ws_char(*p))
+					p++;
+			} else {
+				p++;
+			}
 		}
 	}
+#undef AT_DELIM
+	free(prot);
+	free(clean);
 	free(ifs_copy);
 }
 
@@ -320,6 +351,8 @@ int bi_read(shell *sh, int argc, char **argv)
 			}
 			if (d == '\n')
 				continue; /* line continuation */
+			/* escaped: protect from field splitting (removed later) */
+			sb_putc(&line, '\001');
 			sb_putc(&line, d);
 			nread++;
 			continue;
@@ -351,6 +384,7 @@ int bi_read(shell *sh, int argc, char **argv)
 	} else if (nnames > 0 || arr) {
 		assign_fields(sh, text, nnames, argv + argi, arr);
 	} else {
+		strip_escapes(text);
 		assign_name_value(sh, "REPLY", text);
 	}
 	free(text);
