@@ -2045,6 +2045,18 @@ static int exec_node_inner(shell *sh, command *c)
 			fflush(stdout);
 			fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
 		}
+		int pmark = procsub_mark(sh);
+		redir_save sv = { 0 };
+		int saved = 0;
+		if (c->redirs) {
+			if (apply_redirects(sh, c->redirs, &sv) < 0) {
+				restore_fds(&sv);
+				procsub_close(sh, pmark);
+				return 1;
+			}
+			save_stack_push(&sv);
+			saved = 1;
+		}
 		char *exp = expand_to_string(sh, c->u.arith.text);
 		int err = 0;
 		intmax_t v = arith_eval(sh, exp, &err);
@@ -2053,6 +2065,9 @@ static int exec_node_inner(shell *sh, command *c)
 		if (err)
 			sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
+		if (saved)
+			save_stack_restore(&sv);
+		procsub_close(sh, pmark);
 		return v == 0 ? 1 : 0;
 	}
 	case CMD_COND: {
@@ -2060,7 +2075,22 @@ static int exec_node_inner(shell *sh, command *c)
 			fflush(stdout);
 			fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
 		}
+		int pmark = procsub_mark(sh);
+		redir_save sv = { 0 };
+		int saved = 0;
+		if (c->redirs) {
+			if (apply_redirects(sh, c->redirs, &sv) < 0) {
+				restore_fds(&sv);
+				procsub_close(sh, pmark);
+				return 1;
+			}
+			save_stack_push(&sv);
+			saved = 1;
+		}
 		int r = cond_eval(sh, c->u.cond.text);
+		if (saved)
+			save_stack_restore(&sv);
+		procsub_close(sh, pmark);
 		if (r == -2)
 			sh_error(sh, 2, "syntax error in conditional expression");
 		if (r == 2)
