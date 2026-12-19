@@ -254,6 +254,10 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== read: -a target checks =="
+( declare -A m; echo x | read -a m ); echo "st=$?"
+( r=(1); readonly r; echo x | read -a r; echo "st=$?"; declare -p r )
+
 echo "== getopts: name validation =="
 ( getopts a "x-y" -a ); echo "st=$?"
 ( readonly o=v; getopts a o -a ); echo "st=$?"

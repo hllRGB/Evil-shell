@@ -454,6 +454,15 @@ int bi_read(shell *sh, int argc, char **argv)
 
 	var *arr = NULL;
 	if (arrayname) {
+		arr = var_find(sh->scope, arrayname);
+		if (arr && (arr->attrs & V_ASSOC)) {
+			warnx_("read: %s: not an indexed array", arrayname);
+			return 1;
+		}
+		if (arr && (arr->attrs & V_READONLY)) {
+			warnx_("%s: readonly variable", arrayname);
+			return 1;
+		}
 		arr = var_set(sh->scope, arrayname);
 		arr->attrs |= V_ARRAY;
 	}
