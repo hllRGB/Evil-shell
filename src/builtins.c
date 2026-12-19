@@ -1618,36 +1618,82 @@ static int type_print_all(shell *sh, const char *name, int t_mode)
 	return found;
 }
 
+/* print PATH matches for name (all of them, or the first); returns count */
+static int print_path_matches(shell *sh, const char *name, int all)
+{
+	const char *pe = var_get_str(sh->scope, "PATH");
+	char *copy = xstrdup(pe ? pe : "");
+	int n = 0;
+	for (char *dir = strtok(copy, ":"); dir; dir = strtok(NULL, ":")) {
+		if (!*dir)
+			dir = ".";
+		strbuf b;
+		sb_init(&b);
+		sb_printf(&b, "%s/%s", dir, name);
+		struct stat st;
+		if (access(b.s, R_OK) == 0 && stat(b.s, &st) == 0 &&
+		    !S_ISDIR(st.st_mode)) {
+			printf("%s\n", b.s);
+			n++;
+			if (!all) {
+				sb_free(&b);
+				break;
+			}
+		}
+		sb_free(&b);
+	}
+	free(copy);
+	return n;
+}
+
 int bi_type(shell *sh, int argc, char **argv)
 {
-	int t_mode = 0, p_mode = 0, all = 0;
+	int t_mode = 0, p_mode = 0, P_mode = 0, all = 0;
 	int i = 1;
 	for (; i < argc; i++) {
-		if (argv[i][0] != '-')
+		if (argv[i][0] != '-' || !argv[i][1])
 			break;
-		if (!strcmp(argv[i], "-t"))
-			t_mode = 1;
-		else if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "-P"))
-			p_mode = 1;
-		else if (!strcmp(argv[i], "-a"))
-			all = 1;
-		else if (!strcmp(argv[i], "--")) {
+		if (!strcmp(argv[i], "--")) {
 			i++;
 			break;
-		} else
-			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			switch (*q) {
+			case 't': t_mode = 1; break;
+			case 'p': p_mode = 1; break;
+			case 'P': P_mode = 1; break;
+			case 'a': all = 1; break;
+			case 'f': break; /* accepted, no readline */
+			default:
+				warnx_("type: -%c: invalid option", *q);
+				return 2;
+			}
+		}
 	}
 	int status = 0;
 	for (; i < argc; i++) {
-		if (p_mode) {
-			/* -p/-P: search PATH only, ignoring functions/builtins;
-			 * bash accepts non-executable (e.g. sourced hook) files */
-			char *sp = search_path_mode(sh, argv[i], R_OK);
-			if (sp)
-				printf("%s\n", sp);
-			else
-				status = 1;
-			free(sp);
+		if (p_mode || P_mode) {
+			/* -P forces a PATH search; -p only reports the disk
+			 * file that would be executed, if any */
+			if (P_mode) {
+				if (!print_path_matches(sh, argv[i], all))
+					status = 1;
+			} else {
+				char *path = NULL;
+				const char *kind = command_desc(sh, argv[i], &path);
+				if (!kind) {
+					status = 1;
+				} else if (!strcmp(kind, "file") ||
+					   !strcmp(kind, "hashed")) {
+					if (all)
+						print_path_matches(sh, argv[i], 1);
+					else
+						printf("%s\n", path);
+				} else if (all) {
+					print_path_matches(sh, argv[i], 1);
+				}
+				free(path);
+			}
 			continue;
 		}
 		if (all) {

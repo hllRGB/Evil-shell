@@ -254,6 +254,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== type: -p/-P/-a/-t =="
+( type -p cd; echo "st=$?"; type -P cd; echo "st=$?" )
+( f_ty(){ :; }; type -p f_ty; echo "st=$?"; type -P f_ty; echo "st=$?"; type -t f_ty )
+( type -t if )
+( type -ap ls | wc -l; type -p ls )
+( type -zt ); echo "st=$?"
+
 echo "== set: -P, -a, - keeps positionals =="
 ( cd /bin; set -P; cd ..; pwd )
 ( set -a; x_al=1; env | grep -c '^x_al=' )
