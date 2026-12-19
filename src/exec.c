@@ -1427,12 +1427,30 @@ static int exec_pipeline(shell *sh, command *c)
 	}
 	pid_t *pids = xmalloc((size_t)n * sizeof(pid_t));
 	int prev_read = -1;
+	int last_here = 0;
 	for (int i = 0; i < n; i++) {
 		int fds[2] = { -1, -1 };
 		if (i < n - 1 && pipe(fds) < 0) {
 			warnx_("pipe: %s", strerror(errno));
 			free(pids);
 			return 1;
+		}
+		if (sh->shopt_lastpipe && !sh->opt_monitor && i == n - 1) {
+			/* lastpipe: run the last element in the current shell */
+			redir_save sv = { 0 };
+			int saved = 0;
+			if (prev_read >= 0) {
+				save_fd(&sv, 0);
+				dup2(prev_read, 0);
+				close(prev_read);
+				prev_read = -1;
+				saved = 1;
+			}
+			last_here = exec_command(sh, c->u.pipeline.cmds[i]);
+			if (saved)
+				restore_fds(&sv);
+			pids[i] = 0;
+			continue;
 		}
 		fflush(NULL);
 		pid_t pid = fork();
@@ -1467,7 +1485,12 @@ static int exec_pipeline(shell *sh, command *c)
 	int last = 0;
 	int *sts = xmalloc((size_t)n * sizeof(int));
 	for (int i = 0; i < n; i++) {
-		int s = wait_for_pid(sh, pids[i]);
+		int s;
+		if (pids[i] == 0) {
+			s = last_here;
+		} else {
+			s = wait_for_pid(sh, pids[i]);
+		}
 		sts[i] = s;
 		if (i == n - 1)
 			last = s;
