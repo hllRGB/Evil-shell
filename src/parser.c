@@ -1082,6 +1082,21 @@ static command *parse_simple_command(parser *p)
 		if (p->tok.type == TOK_WORD) {
 			token cur = p->tok;
 			token pk = peek_token(p);
+			size_t curlen = strlen(cur.text);
+			if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}' &&
+			    pk.start == cur.end && is_redirect_tok(pk.type)) {
+				/* {varname}> redirect: allocate an fd at runtime */
+				advance(p);
+				redirect *r = parse_redirect(p);
+				r->fd_var = arena_strndup(p->a, cur.text + 1, curlen - 2);
+				elem *e = arena_alloc(p->a, sizeof(*e));
+				memset(e, 0, sizeof(*e));
+				e->type = ELEM_REDIR;
+				e->u.r = r;
+				*tail = e;
+				tail = &e->next;
+				continue;
+			}
 			if (pk.type == TOK_LPAREN && pk.start == cur.end && is_array_assign_word(cur.text)) {
 				elem *e = parse_array_assign(p);
 				*tail = e;

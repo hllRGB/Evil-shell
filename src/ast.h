@@ -92,6 +92,7 @@ typedef enum {
 typedef struct redirect {
 	redir_type type;
 	int fd;		 /* explicit fd or -1 */
+	char *fd_var;	 /* {varname}> : allocate fd and assign it */
 	word *target;	 /* file/dup/heredoc delimiter */
 	char *hdoc_body; /* raw heredoc body (parser fills) */
 	int hdoc_expand;

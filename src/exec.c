@@ -515,6 +515,16 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				return -1;
 			}
 			free(name);
+			if (r->fd_var) {
+				int nfd = fcntl(fd, F_DUPFD, 10);
+				close(fd);
+				if (nfd < 0)
+					return -1;
+				char nbuf[16];
+				snprintf(nbuf, sizeof(nbuf), "%d", nfd);
+				assign_name_value(sh, r->fd_var, nbuf);
+				break;
+			}
 			if (redirect_to(sv, fd, target) < 0) {
 				close(fd);
 				return -1;
@@ -551,11 +561,28 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				return -1;
 			target = target < 0 ? (r->type == REDIR_DUP_IN ? 0 : 1) : target;
 			if (!strcmp(name, "-")) {
-				save_fd(sv, target);
-				close(target);
+				if (r->fd_var) {
+					char *old = var_get_str(sh->scope, r->fd_var);
+					if (old && *old)
+						close(atoi(old));
+					assign_name_value(sh, r->fd_var, "");
+				} else {
+					save_fd(sv, target);
+					close(target);
+				}
 			} else if (name[0] && strspn(name, "0123456789") == strlen(name)) {
 				int from = atoi(name);
-				if (redirect_to(sv, from, target) < 0) {
+				if (r->fd_var) {
+					int nfd = fcntl(from, F_DUPFD, 10);
+					if (nfd < 0) {
+						warnx_("%d: bad file descriptor", from);
+						free(name);
+						return -1;
+					}
+					char nbuf[16];
+					snprintf(nbuf, sizeof(nbuf), "%d", nfd);
+					assign_name_value(sh, r->fd_var, nbuf);
+				} else if (redirect_to(sv, from, target) < 0) {
 					warnx_("%d: bad file descriptor", from);
 					free(name);
 					return -1;
