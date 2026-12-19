@@ -746,6 +746,25 @@ static command *parse_cond(parser *p)
 	return c;
 }
 
+static int is_compound_cmd(const command *c)
+{
+	switch (c->type) {
+	case CMD_SUBSHELL:
+	case CMD_GROUP:
+	case CMD_IF:
+	case CMD_WHILE:
+	case CMD_UNTIL:
+	case CMD_FOR:
+	case CMD_SELECT:
+	case CMD_CASE:
+	case CMD_ARITH:
+	case CMD_COND:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 static command *parse_function_keyword(parser *p)
 {
 	advance(p); /* function */
@@ -763,7 +782,10 @@ static command *parse_function_keyword(parser *p)
 		}
 	}
 	skip_newlines(p);
-	c->u.func.body = parse_command(p);
+	command *body = parse_command(p);
+	if (!is_compound_cmd(body))
+		perror_tok(p, &p->tok, "function body must be a compound command");
+	c->u.func.body = body;
 	return c;
 }
 
@@ -866,7 +888,11 @@ static command *parse_command(parser *p)
 					perror_tok(p, &p->tok, "unexpected %s after function name", tok_name(&p->tok));
 				advance(p);
 				skip_newlines(p);
-				c->u.func.body = parse_command(p);
+				command *body = parse_command(p);
+				if (!is_compound_cmd(body))
+					perror_tok(p, &p->tok,
+						   "function body must be a compound command");
+				c->u.func.body = body;
 				return c;
 			}
 		}

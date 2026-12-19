@@ -1054,6 +1054,9 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	return f;
 }
 
+static int procsub_mark(shell *sh);
+static void procsub_close(shell *sh, int mark);
+
 static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 {
 	char **save_argv = sh->argv;
@@ -1076,11 +1079,32 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	f.prev = sh->exn;
 	f.redir_depth = g_save_n;
 	sh->exn = &f;
+	int pmark = procsub_mark(sh);
+	redir_save fsv = { 0 };
+	int fsaved = 0;
+	if (fn->redirs) {
+		if (apply_redirects(sh, fn->redirs, &fsv) < 0) {
+			sh->exn = f.prev;
+			sh->loop_depth = save_loop;
+			sh->funcname = save_fn;
+			sh->func_depth--;
+			sh->scope = save_scope;
+			sh->function_scope = save_fscope;
+			sh->argv = save_argv;
+			sh->argc = save_argc;
+			scope_free(fnscope);
+			procsub_close(sh, pmark);
+			return 1;
+		}
+		save_stack_push(&fsv);
+		fsaved = 1;
+	}
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
 		st = exec_command(sh, fn->body);
 	} else {
 		unwind_redirects(f.redir_depth);
+		fsaved = 0;
 		if (sh->exn_kind == EXN_RETURN) {
 			st = sh->exn_code;
 		} else {
@@ -1093,10 +1117,14 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->argv = save_argv;
 			sh->argc = save_argc;
 			scope_free(fnscope);
+			procsub_close(sh, pmark);
 			rethrow(sh);
 		}
 	}
 	sh->exn = f.prev;
+	if (fsaved)
+		save_stack_restore(&fsv);
+	procsub_close(sh, pmark);
 
 	const char *rt = sh_get_trap(sh, TRAP_RETURN);
 	if (rt && *rt && *rt != '-')
