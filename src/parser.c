@@ -988,6 +988,10 @@ static command *parse_pipeline(parser *p)
 		amp[n - 1] = (unsigned char)is_amp;
 		advance(p);
 		skip_newlines(p);
+		if (is_word(&p->tok, "!"))
+			perror_tok(p, &p->tok,
+				   "syntax error near unexpected token %s",
+				   tok_name(&p->tok));
 		first = parse_command(p);
 	}
 	return new_pipeline(p, cmds, n, amp, negate);

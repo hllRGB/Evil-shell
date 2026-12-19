@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== parse: ! after | =="
+eval 'true | ! false'; echo "st=$?"
+eval 'true | !'; echo "st=$?"
+eval 'true && ! false'; echo "st=$?"
+
 echo "== parse: empty [[ ]] is an error =="
 eval '[[ ]]'; echo "st=$?"
 eval '[[ -n x ]]'; echo "st=$?"
