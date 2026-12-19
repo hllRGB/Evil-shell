@@ -141,13 +141,125 @@ static int wait_for_pid(shell *sh, pid_t pid)
 	return status_from_wait(st);
 }
 
-static void add_job(shell *sh, pid_t pid)
+/* render a command back to (approximate) text for job listings */
+static void cmd_render(strbuf *b, command *c)
+{
+	if (!c)
+		return;
+	switch (c->type) {
+	case CMD_SIMPLE:
+		for (elem *e = c->u.simple.elems; e; e = e->next) {
+			if (b->len)
+				sb_putc(b, ' ');
+			if (e->type == ELEM_WORD) {
+				sb_puts(b, e->u.w->text);
+			} else if (e->type == ELEM_ARRAY) {
+				sb_printf(b, "%s=(...)", e->u.arr.name);
+			} else {
+				redirect *r = e->u.r;
+				if (r->fd >= 0)
+					sb_printf(b, "%d", r->fd);
+				switch (r->type) {
+				case REDIR_IN: sb_puts(b, "<"); break;
+				case REDIR_OUT: sb_puts(b, ">"); break;
+				case REDIR_APPEND: sb_puts(b, ">>"); break;
+				case REDIR_RDWR: sb_puts(b, "<>"); break;
+				case REDIR_DUP_IN: sb_puts(b, "<&"); break;
+				case REDIR_DUP_OUT: sb_puts(b, ">&"); break;
+				case REDIR_HEREDOC: sb_puts(b, "<<"); break;
+				case REDIR_HERESTR: sb_puts(b, "<<<"); break;
+				case REDIR_CLOBBER: sb_puts(b, ">|"); break;
+				case REDIR_OUT_ERR: sb_puts(b, "&>"); break;
+				case REDIR_APPEND_ERR: sb_puts(b, "&>>"); break;
+				}
+				if (r->target)
+					sb_puts(b, r->target->text);
+			}
+		}
+		break;
+	case CMD_PIPELINE:
+		if (c->u.pipeline.negate)
+			sb_puts(b, "! ");
+		for (int i = 0; i < c->u.pipeline.n; i++) {
+			if (i)
+				sb_puts(b, c->u.pipeline.pipe_amp[i - 1] ? " |& " : " | ");
+			cmd_render(b, c->u.pipeline.cmds[i]);
+		}
+		break;
+	case CMD_LIST:
+		cmd_render(b, c->u.list.left);
+		sb_puts(b, c->u.list.conn == CONN_AMP ? " & " : "; ");
+		cmd_render(b, c->u.list.right);
+		break;
+	case CMD_ANDOR:
+		cmd_render(b, c->u.andor.left);
+		sb_puts(b, c->u.andor.op == ANDOR_AND ? " && " : " || ");
+		cmd_render(b, c->u.andor.right);
+		break;
+	case CMD_SUBSHELL:
+		sb_puts(b, "( ... )");
+		break;
+	case CMD_GROUP:
+		sb_puts(b, "{ ...; }");
+		break;
+	case CMD_IF:
+		sb_puts(b, "if ...; fi");
+		break;
+	case CMD_WHILE:
+		sb_puts(b, "while ...; done");
+		break;
+	case CMD_UNTIL:
+		sb_puts(b, "until ...; done");
+		break;
+	case CMD_FOR:
+		sb_printf(b, "for %s ...; done", c->u.for_cmd.var ? c->u.for_cmd.var : "");
+		break;
+	case CMD_SELECT:
+		sb_printf(b, "select %s ...; done", c->u.for_cmd.var ? c->u.for_cmd.var : "");
+		break;
+	case CMD_CASE:
+		sb_puts(b, "case ...; esac");
+		break;
+	case CMD_FUNCTION:
+		sb_printf(b, "%s () { ...; }", c->u.func.name ? c->u.func.name : "");
+		break;
+	case CMD_ARITH:
+		sb_printf(b, "(( %s ))", c->u.arith.text);
+		break;
+	case CMD_COND:
+		sb_printf(b, "[[ %s ]]", c->u.cond.text);
+		break;
+	case CMD_NEGATE:
+		sb_puts(b, "! ");
+		cmd_render(b, c->u.negate.cmd);
+		break;
+	case CMD_TIME:
+		sb_puts(b, "time ");
+		cmd_render(b, c->u.time_cmd.cmd);
+		break;
+	case CMD_COPROC:
+		sb_puts(b, "coproc ");
+		cmd_render(b, c->u.coproc.body);
+		break;
+	}
+}
+
+static char *command_to_text(command *c)
+{
+	strbuf b;
+	sb_init(&b);
+	cmd_render(&b, c);
+	return sb_finish(&b);
+}
+
+static void add_job(shell *sh, pid_t pid, command *c)
 {
 	job *j = xcalloc(1, sizeof(*j));
 	j->pid = pid;
 	j->pgid = getpgid(pid);
 	if (j->pgid < 0)
 		j->pgid = pid;
+	j->cmd = c ? command_to_text(c) : xstrdup("");
 	j->next = sh->jobs;
 	sh->jobs = j;
 }
@@ -1515,7 +1627,7 @@ static int exec_async(shell *sh, command *c)
 		child_run(sh, c, -1, -1);
 	}
 	job_pgid_set(sh, pid, pid, 0);
-	add_job(sh, pid);
+	add_job(sh, pid, c);
 	sh->last_bg_pid = pid;
 	return 0;
 }
@@ -2033,7 +2145,7 @@ static int exec_coproc(shell *sh, command *c)
 	pv->value = xmalloc(32);
 	snprintf(pv->value, 32, "%d", (int)pid);
 
-	add_job(sh, pid);
+	add_job(sh, pid, c->u.coproc.body);
 	sh->last_bg_pid = pid;
 	return 0;
 }

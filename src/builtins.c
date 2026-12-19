@@ -801,8 +801,9 @@ int bi_jobs(shell *sh, int argc, char **argv)
 		if (pids_only)
 			printf("%d\n", (int)j->pid);
 		else
-			printf("[%d]+  %-10s %d\n", n,
-			       j->done ? "Done" : (j->stopped ? "Stopped" : "Running"), (int)j->pid);
+			printf("[%d]+  %-10s %s & \n", n,
+			       j->done ? "Done" : (j->stopped ? "Stopped" : "Running"),
+			       j->cmd ? j->cmd : "");
 		n++;
 	}
 	return 0;
@@ -824,7 +825,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 			if ((*pp)->pid == pid) {
 				job *d = *pp;
 				*pp = d->next;
-				free(d);
+				job_free(d);
 				break;
 			}
 			pp = &(*pp)->next;
@@ -1613,7 +1614,7 @@ int bi_disown(shell *sh, int argc, char **argv)
 		while (sh->jobs) {
 			job *d = sh->jobs;
 			sh->jobs = d->next;
-			free(d);
+			job_free(d);
 		}
 		return 0;
 	}
@@ -1625,7 +1626,7 @@ int bi_disown(shell *sh, int argc, char **argv)
 			if (n == idx) {
 				job *d = *pp;
 				*pp = d->next;
-				free(d);
+				job_free(d);
 				break;
 			}
 			pp = &(*pp)->next;
@@ -1676,7 +1677,7 @@ int bi_bg(shell *sh, int argc, char **argv)
 		return 1;
 	}
 	sh_job_bg(sh, j);
-	printf("[1]+ %d &\n", (int)j->pid);
+	printf("[1]+ %s &\n", j->cmd ? j->cmd : "");
 	return 0;
 }
 
@@ -1691,6 +1692,8 @@ int bi_fg(shell *sh, int argc, char **argv)
 		warnx_("fg: no such job");
 		return 1;
 	}
+	if (j->cmd)
+		printf("%s\n", j->cmd);
 	int st = sh_job_fg(sh, j);
 	if (!j->stopped)
 		job_remove(sh, j);

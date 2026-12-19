@@ -25,8 +25,17 @@ typedef struct job {
 	int status;
 	int done;
 	int stopped;
+	char *cmd; /* rendered command text */
 	struct job *next;
 } job;
+
+static inline void job_free(job *j)
+{
+	if (!j)
+		return;
+	free(j->cmd);
+	free(j);
+}
 
 enum {
 	TRAP_EXIT = 0,
