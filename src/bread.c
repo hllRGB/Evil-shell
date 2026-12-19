@@ -59,6 +59,11 @@ static void clear_var_array(var *v)
 	v->array_len = 0;
 }
 
+static int is_ifs_ws_char(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n';
+}
+
 static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
 {
 	/* copy: assigning to a variable may free the IFS value */
@@ -68,11 +73,11 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 	char *p = line;
 
 	if (arr) {
-		/* bash replaces the array contents */
+		/* bash replaces the array contents; POSIX field splitting */
 		clear_var_array(arr);
 		size_t idx = 0;
-		while (*p) {
-			while (*p && is_ifs(ifs, *p))
+		for (;;) {
+			while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
 				p++;
 			if (!*p)
 				break;
@@ -83,18 +88,32 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 			*p = 0;
 			var_array_set(arr, idx++, start);
 			*p = save;
+			if (!*p)
+				break;
+			if (is_ifs_ws_char(*p)) {
+				while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
+					p++;
+				if (*p && is_ifs(ifs, *p) && !is_ifs_ws_char(*p))
+					p++;
+				if (!*p)
+					break;
+			} else {
+				p++;
+				if (!*p)
+					break;
+			}
 		}
 		free(ifs_copy);
 		return;
 	}
 
 	for (int i = 0; i < nnames; i++) {
-		while (*p && is_ifs(ifs, *p))
+		while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
 			p++;
 		if (i == nnames - 1) {
 			char *val = p;
 			size_t len = strlen(val);
-			while (len && is_ifs(ifs, val[len - 1]))
+			while (len && is_ifs(ifs, val[len - 1]) && is_ifs_ws_char(val[len - 1]))
 				len--;
 			char *s = xstrndup(val, len);
 			set_var_str(sh, names[i], s);
@@ -108,6 +127,19 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 		*p = 0;
 		set_var_str(sh, names[i], start);
 		*p = save;
+		if (!*p) {
+			for (int k = i + 1; k < nnames; k++)
+				set_var_str(sh, names[k], "");
+			break;
+		}
+		if (is_ifs_ws_char(*p)) {
+			while (*p && is_ifs(ifs, *p) && is_ifs_ws_char(*p))
+				p++;
+			if (*p && is_ifs(ifs, *p) && !is_ifs_ws_char(*p))
+				p++;
+		} else {
+			p++;
+		}
 	}
 	free(ifs_copy);
 }
