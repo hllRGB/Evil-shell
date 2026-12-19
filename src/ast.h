@@ -203,6 +203,7 @@ struct command {
 		struct {
 			char *name;
 			command *body;
+			char *src_text; /* original definition text (arena) */
 		} func;
 		struct {
 			char *text;

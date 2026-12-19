@@ -374,6 +374,23 @@ static int valid_ref_target(const char *s)
 	return *s == 0;
 }
 
+static void print_func_def(func_entry *f)
+{
+	if (f->source_text) {
+		/* original definition text, kept out of the parser arena */
+		printf("%s\n", f->source_text);
+		return;
+	}
+	printf("%s ()\n{\n", f->name);
+	char *body = sh_command_to_text(f->body);
+	if (!body || strstr(body, "..."))
+		printf("\t: # body not representable as text\n");
+	else
+		printf("%s\n", body);
+	free(body);
+	printf("}\n");
+}
+
 static int declare_core(shell *sh, int argc, char **argv, int local_mode, int export_mode, int readonly_mode)
 {
 	int set_mask = 0, clear_mask = 0;
@@ -445,8 +462,12 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 
 	if (func_mode) {
 		if (argi >= argc) {
-			for (func_entry *f = sh->functions; f; f = f->next)
-				printf("%s\n", f->name);
+			for (func_entry *f = sh->functions; f; f = f->next) {
+				if (func_name_only)
+					printf("%s\n", f->name);
+				else
+					print_func_def(f);
+			}
 			return 0;
 		}
 		for (; argi < argc; argi++) {
@@ -458,7 +479,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			if (func_name_only)
 				printf("%s\n", f->name);
 			else
-				printf("%s ()\n{\n\t...\n}\n", f->name);
+				print_func_def(f);
 		}
 		return status;
 	}

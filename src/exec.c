@@ -197,10 +197,20 @@ static void cmd_render(strbuf *b, command *c)
 		cmd_render(b, c->u.andor.right);
 		break;
 	case CMD_SUBSHELL:
-		sb_puts(b, "( ... )");
+		sb_puts(b, "( ");
+		if (c->u.group.sub)
+			cmd_render(b, c->u.group.sub);
+		else
+			sb_puts(b, ":");
+		sb_puts(b, " )");
 		break;
 	case CMD_GROUP:
-		sb_puts(b, "{ ...; }");
+		sb_puts(b, "{ ");
+		if (c->u.group.sub)
+			cmd_render(b, c->u.group.sub);
+		else
+			sb_puts(b, ":");
+		sb_puts(b, "; }");
 		break;
 	case CMD_IF:
 		sb_puts(b, "if ...; fi");
@@ -1339,6 +1349,8 @@ void sh_unset_function(shell *sh, const char *name)
 			func_entry *d = *pp;
 			*pp = d->next;
 			free(d->name);
+			free(d->source);
+			free(d->source_text);
 			free(d);
 			return;
 		}
@@ -1346,7 +1358,8 @@ void sh_unset_function(shell *sh, const char *name)
 	}
 }
 
-static func_entry *define_function(shell *sh, const char *name, command *body, redirect *redirs)
+static func_entry *define_function(shell *sh, const char *name, command *body, redirect *redirs,
+				   const char *src_text)
 {
 	func_entry *f = sh_find_function(sh, name);
 	if (!f) {
@@ -1357,6 +1370,8 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	}
 	f->body = body;
 	f->redirs = redirs;
+	free(f->source_text);
+	f->source_text = src_text ? xstrdup(src_text) : NULL;
 	free(f->source);
 	const char *src = var_get_str(sh->scope, "BASH_SOURCE");
 	f->source = xstrdup(src ? src : "");
@@ -2481,7 +2496,7 @@ static int exec_node_inner(shell *sh, command *c)
 	case CMD_CASE:
 		return exec_compound(sh, c);
 	case CMD_FUNCTION:
-		define_function(sh, c->u.func.name, c->u.func.body, c->redirs);
+		define_function(sh, c->u.func.name, c->u.func.body, c->redirs, c->u.func.src_text);
 		return 0;
 	case CMD_ARITH: {
 		if (sh->opt_xtrace) {
@@ -3181,4 +3196,9 @@ int sh_redirect_depth(void)
 void sh_unwind_redirects(int depth)
 {
 	unwind_redirects(depth);
+}
+
+char *sh_command_to_text(command *c)
+{
+	return command_to_text(c);
 }

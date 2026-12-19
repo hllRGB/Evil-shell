@@ -374,6 +374,12 @@ int main(int argc, char **argv)
 			i++; /* end of options */
 			break;
 		}
+		/* bash accepts -rcfile/-init-file as synonyms for --rcfile */
+		if (!strcmp(a, "-rcfile") || !strcmp(a, "-init-file")) {
+			if (i + 1 < argc)
+				rcfile = argv[++i];
+			continue;
+		}
 		if (a[0] != '-' && a[0] != '+')
 			break;
 		saw_short = 1;

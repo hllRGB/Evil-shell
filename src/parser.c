@@ -768,8 +768,18 @@ static int is_compound_cmd(const command *c)
 	}
 }
 
+/* original source text of [start, end), trailing blanks trimmed (arena) */
+static char *capture_span(parser *p, size_t start, size_t end)
+{
+	while (end > start && (p->input[end - 1] == ' ' || p->input[end - 1] == '\t' ||
+			       p->input[end - 1] == '\n' || p->input[end - 1] == '\r'))
+		end--;
+	return arena_strndup(p->a, p->input + start, end - start);
+}
+
 static command *parse_function_keyword(parser *p)
 {
+	size_t fstart = p->tok.start;
 	advance(p); /* function */
 	if (p->tok.type != TOK_WORD)
 		perror_tok(p, &p->tok, "expected function name");
@@ -789,6 +799,7 @@ static command *parse_function_keyword(parser *p)
 	if (!is_compound_cmd(body))
 		perror_tok(p, &p->tok, "function body must be a compound command");
 	c->u.func.body = body;
+	c->u.func.src_text = capture_span(p, fstart, p->tok.start);
 	return c;
 }
 
@@ -883,6 +894,7 @@ static command *parse_command(parser *p)
 					break;
 				}
 			if (ok) {
+				size_t fstart = p->tok.start;
 				command *c = new_cmd(p, CMD_FUNCTION);
 				c->u.func.name = arena_strdup(p->a, w);
 				advance(p); /* name */
@@ -896,6 +908,7 @@ static command *parse_command(parser *p)
 					perror_tok(p, &p->tok,
 						   "function body must be a compound command");
 				c->u.func.body = body;
+				c->u.func.src_text = capture_span(p, fstart, p->tok.start);
 				return c;
 			}
 		}

@@ -14,7 +14,8 @@ typedef struct exn_frame {
 
 typedef struct func_entry {
 	char *name;
-	char *source; /* file where the function was defined */
+	char *source;      /* file where the function was defined */
+	char *source_text; /* original definition text (persistent copy) */
 	command *body;
 	redirect *redirs;
 	struct func_entry *next;

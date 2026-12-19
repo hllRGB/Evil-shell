@@ -30,6 +30,8 @@ int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);
 int sh_job_bg(shell *nonnull sh, job *nonnull j);
 int sh_job_fg(shell *nonnull sh, job *nonnull j);
+/* render a command AST back to text (used by declare -f and jobs) */
+char *nonnull sh_command_to_text(command *nullable c);
 /* `local -': save/restore shell options around a function */
 void sh_save_options(shell *nonnull sh);
 void sh_restore_options(shell *nonnull sh);
