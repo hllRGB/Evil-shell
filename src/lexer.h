@@ -68,6 +68,8 @@ typedef struct lexer {
 	int expect_hd;
 	int expect_hd_strip;
 	int funsub_mode; /* inside \${ command; }: leading '}' is its own word */
+	int no_comment;	 /* inside [[ ]]: '#' is an ordinary word char */
+	int extglob;	 /* shopt extglob: ?( *( +( @( !( are word parts */
 
 	/* optional parser hook: returns the absolute offset just past the
 	 * matching `)' of a `$(` at `start', or 0 when it cannot tell. */

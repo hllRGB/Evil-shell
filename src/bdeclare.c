@@ -509,6 +509,17 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				free(sub);
 				continue;
 			}
+			{
+				/* a readonly variable cannot be shadowed or assigned */
+				var *ro = var_find(sh->scope, name);
+				if (ro && (ro->attrs & V_READONLY)) {
+					warnx_("%s: readonly variable", name);
+					status = 1;
+					free(name);
+					free(sub);
+					continue;
+				}
+			}
 			if (local_mode && !(set_mask & V_NAMEREF)) {
 				/* bash: \`local ref=v' on an existing local nameref
 				 * creates a plain local, it does not write through */

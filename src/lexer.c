@@ -17,6 +17,12 @@ static const char *scan_word_end(lexer *lx, const char *p, const char *end)
 {
 	while (p < end) {
 		char c = *p;
+		if (lx->extglob && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
+		    p + 1 < end && p[1] == '(') {
+			/* extglob pattern: no '#' comment handling inside */
+			p = scan_skip_group_ex(p + 2, end, '(', ')', 0);
+			continue;
+		}
 		if ((c == '<' || c == '>') && p + 1 < end && p[1] == '(') {
 			/* process substitution: let the parser find the real end */
 			size_t start = (size_t)(p - lx->input);
@@ -243,7 +249,7 @@ token lexer_next(lexer *lx)
 				lx->pos += 2;
 				continue;
 			}
-			if (lx->pos < lx->len && lx->input[lx->pos] == '#') {
+			if (!lx->no_comment && lx->pos < lx->len && lx->input[lx->pos] == '#') {
 				while (lx->pos < lx->len && lx->input[lx->pos] != '\n')
 					lx->pos++;
 				continue;

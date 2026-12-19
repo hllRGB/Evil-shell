@@ -1201,8 +1201,18 @@ static int apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 
 	strvec vals;
 	sv_init(&vals);
-	for (word_list *w = ai->values; w; w = w->next)
-		expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
+	for (word_list *w = ai->values; w; w = w->next) {
+		const char *raw = w->w->text;
+		int assign_form = raw[0] == '[' && strstr(raw, "]=") != NULL;
+		if (assign_form) {
+			/* [key]=value elements expand as assignment words:
+			 * no field splitting, no pathname expansion */
+			char *s = expand_word_to_string_ir(sh, w->w);
+			sv_push_owned(&vals, s);
+		} else {
+			expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
+		}
+	}
 
 	if (!ai->append) {
 		/* compound assignment replaces the whole value */
@@ -2818,7 +2828,7 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	sh->resume_abort = resume_mode >= 2;
 
 	parser p;
-	parser_init_at(&p, a, text, strlen(text), line_base);
+	parser_init_at(&p, a, text, strlen(text), line_base, sh->shopt_extglob);
 	command *c = parse_script(&p);
 	if (c) {
 		for (command *q = c; q && q->type == CMD_LIST; q = q->u.list.left)

@@ -198,7 +198,7 @@ static int repl(shell *sh)
 		arena a;
 		arena_init(&a);
 		parser p;
-		parser_init(&p, &a, pending.s, pending.len);
+		parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopt_extglob);
 		command *c = parse_script(&p);
 		int incomplete = (!c && p.incomplete);
 		arena_destroy(&a);

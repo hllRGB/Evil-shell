@@ -732,6 +732,8 @@ static command *parse_cond(parser *p)
 {
 	/* current tok is WORD "[[" */
 	size_t start = p->tok.end;
+	int save_nc = p->lx.no_comment;
+	p->lx.no_comment = 1; /* '#' is not a comment inside [[ ]] */
 	advance(p);
 	while (!(p->tok.type == TOK_WORD && strcmp(p->tok.text, "]]") == 0)) {
 		if (p->tok.type == TOK_EOF)
@@ -742,6 +744,7 @@ static command *parse_cond(parser *p)
 	command *c = new_cmd(p, CMD_COND);
 	c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
 	advance(p);
+	p->lx.no_comment = save_nc;
 	parse_trailing_redirects(p, c);
 	return c;
 }
@@ -1223,7 +1226,7 @@ static int parse_sub_ast(parser *p, const char *text, size_t len, size_t inner_o
 {
 	arena_checkpoint cp = arena_save(p->a);
 	parser sp;
-	parser_init(&sp, p->a, text + inner_off, len - inner_off);
+	parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
 	command *ast = NULL;
 
 	if (script_mode) {
@@ -1259,7 +1262,7 @@ static int parse_sub_ast_funsub(parser *p, const char *text, size_t len, size_t 
 {
 	arena_checkpoint cp = arena_save(p->a);
 	parser sp;
-	parser_init(&sp, p->a, text + inner_off, len - inner_off);
+	parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
 	sp.lx.funsub_mode = 1;
 	static const char *const stopw[] = { "}", NULL };
 	stopset ss = { stopw, NULL };
@@ -1656,10 +1659,11 @@ static word *compile_word(parser *p, const char *text, size_t len, int flags)
 
 void parser_init(parser *p, arena *a, const char *input, size_t len)
 {
-	parser_init_at(p, a, input, len, 1);
+	parser_init_at(p, a, input, len, 1, 0);
 }
 
-void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base_line)
+void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base_line,
+		    int extglob)
 {
 	memset(p, 0, sizeof(*p));
 	p->a = a;
@@ -1668,6 +1672,7 @@ void parser_init_at(parser *p, arena *a, const char *input, size_t len, int base
 	lexer_init(&p->lx, a, input, len);
 	if (base_line > 1)
 		p->lx.line = base_line; /* line numbers inherit from the caller */
+	p->lx.extglob = extglob;
 	p->lx.owner = p;
 	p->lx.scan_cmdsub = parser_scan_cmdsub;
 	p->lx.scan_funsub = parser_scan_funsub;

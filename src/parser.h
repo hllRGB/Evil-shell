@@ -22,9 +22,10 @@ typedef struct parser {
 } parser;
 
 void parser_init(parser *nonnull p, arena *nonnull a, const char *nonnull input, size_t len);
-/* base_line: line number of the first input line (eval inherits the caller's) */
+/* base_line: line number of the first input line (eval inherits the caller's);
+ * extglob: shopt extglob state for word scanning */
 void parser_init_at(parser *nonnull p, arena *nonnull a, const char *nonnull input,
-		    size_t len, int base_line);
+		    size_t len, int base_line, int extglob);
 command *nullable parse_script(parser *nonnull p);
 const char *nonnull parser_error(parser *nonnull p);
 
