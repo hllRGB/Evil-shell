@@ -149,4 +149,8 @@ echo "== function: FUNCNEST stops recursion =="
 echo "rc=$?"
 ( FUNCNEST=abc; f_ok(){ echo ok; }; f_ok )
 
+echo "== arith: INTMAX_MIN /= -1 wraps =="
+a=$(( -9223372036854775807 - 1 )); (( a /= -1 )); echo "a=$a"
+b=$(( -9223372036854775807 - 1 )); (( b %= -1 )); echo "b=$b"
+
 echo done

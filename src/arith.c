@@ -726,6 +726,8 @@ static aval a_assign(ap *a)
 			if (r.val == 0) {
 				a->err = 1;
 				nv = 0;
+			} else if (l.val == INTMAX_MIN && r.val == -1) {
+				nv = INTMAX_MIN; /* avoid SIGFPE; bash wraps */
 			} else {
 				nv = l.val / r.val;
 			}
@@ -733,6 +735,8 @@ static aval a_assign(ap *a)
 			if (r.val == 0) {
 				a->err = 1;
 				nv = 0;
+			} else if (l.val == INTMAX_MIN && r.val == -1) {
+				nv = 0; /* bash: INTMAX_MIN % -1 == 0 */
 			} else {
 				nv = l.val % r.val;
 			}
