@@ -1282,6 +1282,19 @@ int bi_kill(shell *sh, int argc, char **argv)
 
 static int g_optpos = 1;
 static int g_optind_last = 0;
+static var *g_optind_var;
+
+getopts_state sh_getopts_save(void)
+{
+	return (getopts_state){ g_optpos, g_optind_last, g_optind_var };
+}
+
+void sh_getopts_restore(getopts_state gs)
+{
+	g_optpos = gs.pos;
+	g_optind_last = gs.ind_last;
+	g_optind_var = gs.ind_var;
+}
 
 int bi_getopts(shell *sh, int argc, char **argv)
 {
@@ -1307,9 +1320,12 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	/* bash clamps OPTIND to the argument count */
 	if (optind > nargs + 1)
 		optind = nargs + 1;
-	if (sh->optind_assigned || optind != g_optind_last) {
+	/* a different OPTIND binding (e.g. local OPTIND in a recursive
+	 * function) also restarts parsing */
+	if (sh->optind_assigned || optind != g_optind_last || vind != g_optind_var) {
 		g_optpos = 1;
 		g_optind_last = optind;
+		g_optind_var = vind;
 		sh->optind_assigned = 0;
 	}
 	int ret = 1;
@@ -1382,6 +1398,9 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	char buf[16];
 	snprintf(buf, sizeof(buf), "%d", optind);
 	set_var_value(sh, "OPTIND", buf);
+	/* keep the state in sync so the next call continues */
+	g_optind_last = optind;
+	g_optind_var = var_find(sh->scope, "OPTIND");
 	if (optarg) {
 		set_var_value(sh, "OPTARG", optarg);
 		free(optarg);

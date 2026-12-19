@@ -1457,6 +1457,9 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	var_scope *save_fscope = sh->function_scope;
 	int save_loop = sh->loop_depth;
 	const char *save_fn = sh->funcname;
+	/* a function with its own OPTIND must not disturb the caller's
+	 * getopts state (bash restores it on return) */
+	getopts_state gs = sh_getopts_save();
 
 	const char *fnc = var_get_str(sh->scope, "FUNCNEST");
 	if (fnc && *fnc) {
@@ -1495,6 +1498,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->function_scope = save_fscope;
 			sh->argv = save_argv;
 			sh->argc = save_argc;
+			if (var_find_local_raw(fnscope, "OPTIND"))
+				sh_getopts_restore(gs);
 			scope_free(fnscope);
 			procsub_close(sh, pmark);
 			return 1;
@@ -1535,6 +1540,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->function_scope = save_fscope;
 			sh->argv = save_argv;
 			sh->argc = save_argc;
+			if (var_find_local_raw(fnscope, "OPTIND"))
+				sh_getopts_restore(gs);
 			scope_free(fnscope);
 			procsub_close(sh, pmark);
 			arr_pop(sh, &ssv);
@@ -1565,6 +1572,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	sh->function_scope = save_fscope;
 	sh->argv = save_argv;
 	sh->argc = save_argc;
+	if (var_find_local_raw(fnscope, "OPTIND"))
+		sh_getopts_restore(gs);
 	scope_free(fnscope);
 	return st;
 }

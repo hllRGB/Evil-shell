@@ -23,4 +23,13 @@ void setopt_all(shell *nonnull sh, strvec *nonnull out);
 int shell_unary_special(shell *nonnull sh, const char *nonnull op,
 			const char *nonnull arg, int *nullable error);
 
+/* getopts internal state, saved around function calls with local OPTIND */
+typedef struct getopts_state {
+	int pos;
+	int ind_last;
+	var *ind_var;
+} getopts_state;
+getopts_state sh_getopts_save(void);
+void sh_getopts_restore(getopts_state gs);
+
 #endif

@@ -254,6 +254,10 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== getopts: local OPTIND in recursive functions =="
+( f_go(){ local OPTIND=1; local opt; while getopts ":ab" opt; do echo "opt=$opt"; [ "$opt" = a ] && f_go -b; done; }; f_go -ab )
+( set -- -a; f_go2(){ getopts a o; echo "in=$o"; }; f_go2; getopts a o; echo "out=$o st=$?" )
+
 echo "== mapfile: validation =="
 ( declare -A m; printf 'x\n' | mapfile m ); echo "st=$?"
 ( readonly a; printf 'x\n' | mapfile a ); echo "st=$?"
