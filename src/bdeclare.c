@@ -509,7 +509,22 @@ int bi_unset(shell *sh, int argc, char **argv)
 				warnx_("%s: cannot unset: readonly variable", name);
 				status = 1;
 			} else if (sub) {
-				if (v->attrs & V_ASSOC) {
+				if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
+					/* bash: unset a[@] empties the whole array */
+					if (v->attrs & V_ASSOC) {
+						for (size_t i = 0; i < v->assoc_len; i++) {
+							free(v->assoc[i].key);
+							free(v->assoc[i].val);
+						}
+						v->assoc_len = 0;
+					} else {
+						for (size_t i = 0; i < v->array_len; i++)
+							free(v->array[i]);
+						free(v->array);
+						v->array = NULL;
+						v->array_len = 0;
+					}
+				} else if (v->attrs & V_ASSOC) {
 					for (size_t i = 0; i < v->assoc_len; i++) {
 						if (!strcmp(v->assoc[i].key, sub)) {
 							free(v->assoc[i].key);
@@ -525,12 +540,9 @@ int bi_unset(shell *sh, int argc, char **argv)
 					char *subexp = expand_to_string(sh, sub);
 					intmax_t idx = arith_eval(sh, subexp, &err);
 					free(subexp);
-					if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
-						for (size_t i = 0; i < v->array_len; i++) {
-							free(v->array[i]);
-							v->array[i] = NULL;
-						}
-					} else if (idx >= 0 && (size_t)idx < v->array_len) {
+					if (idx < 0)
+						idx += (intmax_t)v->array_len;
+					if (idx >= 0 && (size_t)idx < v->array_len) {
 						free(v->array[idx]);
 						v->array[idx] = NULL;
 					}
