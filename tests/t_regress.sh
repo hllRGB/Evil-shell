@@ -188,6 +188,12 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== shopt: query status =="
+( shopt extglob >/dev/null; echo "st=$?" )
+( shopt -s extglob; shopt extglob >/dev/null; echo "st=$?" )
+( shopt -o pipefail >/dev/null; echo "st=$?" )
+( shopt -p extglob >/dev/null; echo "p=$?" )
+
 echo "== declare: +r/+a are rejected, +x allowed =="
 ( declare -r x=1; declare +r x; echo "st=$?"; declare -p x )
 ( declare -a a=(1); declare +a a; echo "st=$?"; declare -p a )

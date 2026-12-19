@@ -758,6 +758,9 @@ int bi_shopt(shell *sh, int argc, char **argv)
 				printf("shopt -%s %s\n", *p ? "s" : "u", argv[i]);
 			else
 				printf("%s\t%s\n", argv[i], *p ? "on" : "off");
+			/* query returns failure if the option is off (bash) */
+			if (!*p)
+				status = 1;
 		}
 	}
 	return status;
