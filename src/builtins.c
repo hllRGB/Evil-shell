@@ -780,24 +780,51 @@ int bi_jobs(shell *sh, int argc, char **argv)
 	(void)argc;
 	(void)argv;
 	int n = 1;
-	for (job *j = sh->jobs; j; j = j->next)
-		printf("[%d]+  Running                 %d\n", n++, (int)j->pid);
+	for (job *j = sh->jobs; j; j = j->next) {
+		if (!j->done) {
+			int st = 0;
+			if (waitpid(j->pid, &st, WNOHANG) == j->pid) {
+				j->status = st;
+				j->done = 1;
+			}
+		}
+		printf("[%d]+  %-10s %d\n", n++, j->done ? "Done" : "Running", (int)j->pid);
+	}
 	return 0;
 }
 
 int bi_wait(shell *sh, int argc, char **argv)
 {
 	int status = 0;
+	if (argc > 1 && !strcmp(argv[1], "-n")) {
+		/* wait for one job to finish */
+		if (!sh->jobs)
+			return 127;
+		int st = 0;
+		pid_t pid = waitpid(-1, &st, 0);
+		if (pid < 0)
+			return 127;
+		job **pp = &sh->jobs;
+		while (*pp) {
+			if ((*pp)->pid == pid) {
+				job *d = *pp;
+				*pp = d->next;
+				free(d);
+				break;
+			}
+			pp = &(*pp)->next;
+		}
+		return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+	}
 	if (argc == 1) {
 		for (job *j = sh->jobs; j; j = j->next) {
 			int st = 0;
 			waitpid(j->pid, &st, 0);
 			j->status = st;
 			j->done = 1;
-			status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 		}
 		sh->jobs = NULL;
-		return status;
+		return 0; /* bash: wait without arguments returns 0 */
 	}
 	for (int i = 1; i < argc; i++) {
 		pid_t pid;
@@ -1557,6 +1584,42 @@ int bi_popd(shell *sh, int argc, char **argv)
 
 /* ================= stubs ================= */
 
+int bi_disown(shell *sh, int argc, char **argv)
+{
+	int all = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (argv[i][0] != '-')
+			break;
+		if (strchr(argv[i], 'a'))
+			all = 1;
+	}
+	if (all || i >= argc) {
+		while (sh->jobs) {
+			job *d = sh->jobs;
+			sh->jobs = d->next;
+			free(d);
+		}
+		return 0;
+	}
+	for (; i < argc; i++) {
+		int idx = argv[i][0] == '%' ? atoi(argv[i] + 1) : -1;
+		job **pp = &sh->jobs;
+		int n = 1;
+		while (*pp) {
+			if (n == idx) {
+				job *d = *pp;
+				*pp = d->next;
+				free(d);
+				break;
+			}
+			pp = &(*pp)->next;
+			n++;
+		}
+	}
+	return 0;
+}
+
 #define STUB(fn, msg)                                    \
 	int fn(shell *sh, int argc, char **argv)         \
 	{                                               \
@@ -1569,7 +1632,6 @@ int bi_popd(shell *sh, int argc, char **argv)
 
 STUB(bi_bg, "bg: job control not supported")
 STUB(bi_fg, "fg: job control not supported")
-STUB(bi_disown, "disown: job control not supported")
 STUB(bi_suspend, "suspend: job control not supported")
 STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
