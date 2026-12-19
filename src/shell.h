@@ -21,6 +21,7 @@ typedef struct func_entry {
 
 typedef struct job {
 	pid_t pid;
+	pid_t pgid; /* process group (0 = same as pid) */
 	int status;
 	int done;
 	int stopped;
@@ -107,6 +108,8 @@ typedef struct shell {
 	int resume_top; /* resume after arithmetic errors at top-level commands */
 	int resume_abort; /* ... and after assignment-abort errors (file units) */
 	int current_line; /* line of the command being executed */
+	pid_t shell_pgid;
+	int tty_fd;
 
 	/* misc runtime state */
 	int subst_status;

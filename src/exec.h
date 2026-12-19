@@ -28,5 +28,7 @@ int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);
+int sh_job_bg(shell *nonnull sh, job *nonnull j);
+int sh_job_fg(shell *nonnull sh, job *nonnull j);
 
 #endif

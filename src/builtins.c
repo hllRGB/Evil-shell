@@ -1675,8 +1675,7 @@ int bi_bg(shell *sh, int argc, char **argv)
 		warnx_("bg: no such job");
 		return 1;
 	}
-	kill(j->pid, SIGCONT);
-	j->stopped = 0;
+	sh_job_bg(sh, j);
 	printf("[1]+ %d &\n", (int)j->pid);
 	return 0;
 }
@@ -1692,16 +1691,10 @@ int bi_fg(shell *sh, int argc, char **argv)
 		warnx_("fg: no such job");
 		return 1;
 	}
-	kill(j->pid, SIGCONT);
-	j->stopped = 0;
-	int st = 0;
-	while (waitpid(j->pid, &st, 0) < 0) {
-		if (errno != EINTR)
-			break;
-		sh_run_pending_traps(sh);
-	}
-	job_remove(sh, j);
-	return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+	int st = sh_job_fg(sh, j);
+	if (!j->stopped)
+		job_remove(sh, j);
+	return st;
 }
 
 #define STUB(fn, msg)                                    \

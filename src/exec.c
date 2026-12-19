@@ -122,9 +122,16 @@ static int wait_for_pid(shell *sh, pid_t pid)
 			return 127;
 	}
 	if (WIFSTOPPED(st)) {
-		/* stopped (e.g. Ctrl-Z): record it as a job */
+		pid_t pg = getpgid(pid);
+		if (pg < 0)
+			pg = pid;
+		/* record it as a stopped job (once per process group) */
+		for (job *j = sh->jobs; j; j = j->next)
+			if (j->pgid == pg)
+				return 128 + WSTOPSIG(st);
 		job *j = xcalloc(1, sizeof(*j));
 		j->pid = pid;
+		j->pgid = pg;
 		j->status = st;
 		j->stopped = 1;
 		j->next = sh->jobs;
@@ -138,6 +145,9 @@ static void add_job(shell *sh, pid_t pid)
 {
 	job *j = xcalloc(1, sizeof(*j));
 	j->pid = pid;
+	j->pgid = getpgid(pid);
+	if (j->pgid < 0)
+		j->pgid = pid;
 	j->next = sh->jobs;
 	sh->jobs = j;
 }
@@ -305,6 +315,70 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 	_exit(e == ENOENT ? 127 : 126);
 }
 
+/* ---- job control ---- */
+
+static void job_pgid_set(shell *sh, pid_t pid, pid_t pgid, int is_child)
+{
+	if (!sh->opt_monitor)
+		return;
+	if (is_child) {
+		sigset_t set, old;
+		sigemptyset(&set);
+		sigaddset(&set, SIGTTOU);
+		sigprocmask(SIG_BLOCK, &set, &old);
+		setpgid(0, pgid);
+		sigprocmask(SIG_SETMASK, &old, NULL);
+	} else {
+		setpgid(pid, pgid);
+	}
+}
+
+static void terminal_give(shell *sh, pid_t pgid)
+{
+	if (!sh->opt_monitor || !sh->interactive)
+		return;
+	signal(SIGTTOU, SIG_IGN);
+	tcsetpgrp(sh->tty_fd, pgid);
+}
+
+static void terminal_take(shell *sh)
+{
+	if (!sh->opt_monitor || !sh->interactive)
+		return;
+	signal(SIGTTOU, SIG_IGN);
+	tcsetpgrp(sh->tty_fd, sh->shell_pgid);
+}
+
+int sh_job_bg(shell *sh, job *j)
+{
+	pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
+	if (kill(-pg, SIGCONT) < 0)
+		kill(pg, SIGCONT);
+	j->stopped = 0;
+	return 0;
+}
+
+int sh_job_fg(shell *sh, job *j)
+{
+	pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
+	terminal_give(sh, pg);
+	kill(-pg, SIGCONT);
+	j->stopped = 0;
+	int st = 0;
+	while (waitpid(-pg, &st, WUNTRACED) < 0) {
+		if (errno != EINTR)
+			break;
+		sh_run_pending_traps(sh);
+	}
+	terminal_take(sh);
+	if (WIFSTOPPED(st)) {
+		j->status = st;
+		j->stopped = 1;
+		return 128 + WSTOPSIG(st);
+	}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
 static int exec_external(shell *sh, char **argv)
 {
 	fflush(NULL);
@@ -314,11 +388,16 @@ static int exec_external(shell *sh, char **argv)
 		return 1;
 	}
 	if (pid == 0) {
+		job_pgid_set(sh, 0, 0, 1);
 		reset_child_signals(sh);
 		char **envp = build_env(sh);
 		exec_command_vector(sh, argv, envp);
 	}
-	return wait_for_pid(sh, pid);
+	job_pgid_set(sh, pid, pid, 0);
+	terminal_give(sh, pid);
+	int st = wait_for_pid(sh, pid);
+	terminal_take(sh);
+	return st;
 }
 
 int sh_exec_replace(shell *sh, int argc, char **argv)
@@ -1431,8 +1510,11 @@ static int exec_async(shell *sh, command *c)
 		warnx_("fork: %s", strerror(errno));
 		return 1;
 	}
-	if (pid == 0)
+	if (pid == 0) {
+		job_pgid_set(sh, 0, 0, 1);
 		child_run(sh, c, -1, -1);
+	}
+	job_pgid_set(sh, pid, pid, 0);
 	add_job(sh, pid);
 	sh->last_bg_pid = pid;
 	return 0;
@@ -1502,6 +1584,7 @@ static int exec_pipeline(shell *sh, command *c)
 	pid_t *pids = xmalloc((size_t)n * sizeof(pid_t));
 	int prev_read = -1;
 	int last_here = 0;
+	pid_t pgid = -1;
 	for (int i = 0; i < n; i++) {
 		int fds[2] = { -1, -1 };
 		if (i < n - 1 && pipe(fds) < 0) {
@@ -1534,6 +1617,7 @@ static int exec_pipeline(shell *sh, command *c)
 			return 1;
 		}
 		if (pid == 0) {
+			job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
 			if (prev_read >= 0) {
 				dup2(prev_read, 0);
 				close(prev_read);
@@ -1548,6 +1632,9 @@ static int exec_pipeline(shell *sh, command *c)
 			child_run(sh, c->u.pipeline.cmds[i], -1, -1);
 		}
 		pids[i] = pid;
+		job_pgid_set(sh, pid, pgid < 0 ? pid : pgid, 0);
+		if (pgid < 0)
+			pgid = pid;
 		if (prev_read >= 0)
 			close(prev_read);
 		if (i < n - 1) {
@@ -1558,6 +1645,8 @@ static int exec_pipeline(shell *sh, command *c)
 	int st = 0;
 	int last = 0;
 	int *sts = xmalloc((size_t)n * sizeof(int));
+	if (pgid > 0)
+		terminal_give(sh, pgid);
 	for (int i = 0; i < n; i++) {
 		int s;
 		if (pids[i] == 0) {
@@ -1573,6 +1662,7 @@ static int exec_pipeline(shell *sh, command *c)
 	}
 	if (!sh->pipefail)
 		st = last;
+	terminal_take(sh);
 	set_pipestatus(sh, sts, n);
 	free(sts);
 	free(pids);
@@ -2679,6 +2769,8 @@ void shell_init(shell *sh, char **envp)
 	memset(sh, 0, sizeof(*sh));
 	g_sig_shell = sh;
 	sh->shell_pid = getpid();
+	sh->shell_pgid = getpgrp();
+	sh->tty_fd = 0;
 	sh->globals = scope_new(NULL);
 	sh->scope = sh->globals;
 	sh->argv0 = xstrdup("evsh");
