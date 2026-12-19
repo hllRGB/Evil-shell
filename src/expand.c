@@ -504,6 +504,7 @@ typedef struct expctx {
 	int tilde_next;
 	int assign_mode;
 	int no_procsub;
+	int force_dq; /* every part is treated as quoted (inside "${...}") */
 } expctx;
 
 static void register_procsub_fd(shell *sh, int fd)
@@ -1350,8 +1351,10 @@ static char *prompt_expand(shell *sh, const char *s)
 	return sb_finish(&b);
 }
 
+static void expand_parts(expctx *e, word_part *parts);
+
 static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *argword,
-		      word *replword, pval *v, int *at, int *star)
+		      word *replword, pval *v, int *at, int *star, int *emitted)
 {
 	shell *sh = e->sh;
 	char op[3] = { 0 };
@@ -1366,25 +1369,32 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 		int null = pval_null(v);
 		int unset = v->n == 0;
 		int test = op[0] == ':' ? null : unset;
-		if (which == '-') {
-			if (test) {
-				char *w = oparg_string(e, argword, inner + i, n - i);
+		if (which == '-' || which == '+') {
+			int use_word = (which == '-') ? test : !test;
+			if (use_word) {
+				/* splice the word into the field stream, keeping
+				 * its field structure and quote provenance */
+				int save_fdq = e->force_dq;
+				e->force_dq = e->in_dq || e->force_dq;
+				if (argword) {
+					expand_parts(e, argword->parts);
+					if (argword->explicit_empty)
+						xf_mark_quoted(e->xf);
+				} else {
+					expctx sub = *e;
+					expand_text(&sub, inner + i, inner + n);
+				}
+				e->force_dq = save_fdq;
 				pval_free(v);
-				pval_push(v, w);
-				free(w);
 				*at = *star = 0;
+				*emitted = 1;
+				return;
 			}
-		} else if (which == '+') {
-			if (!test) {
-				char *w = oparg_string(e, argword, inner + i, n - i);
-				pval_free(v);
-				pval_push(v, w);
-				free(w);
-				*at = *star = 0;
-			} else {
-				pval_free(v);
-			}
-		} else if (which == '=') {
+			if (which == '+')
+				pval_free(v); /* empty result */
+			return;
+		}
+		if (which == '=') {
 			if (test) {
 				char *w = oparg_string(e, argword, inner + i, n - i);
 				assign_named(sh, r, w);
@@ -1811,8 +1821,10 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 	if (indirect_name)
 		snprintf(r.name, sizeof(r.name), "%s", indirect_name);
 
-	apply_ops(e, &r, inner, n, NULL, NULL, &v, &at, &star);
-	append_pval(e, &v, at, star);
+	int emitted = 0;
+	apply_ops(e, &r, inner, n, NULL, NULL, &v, &at, &star, &emitted);
+	if (!emitted)
+		append_pval(e, &v, at, star);
 	pval_free(&v);
 	free(indirect_name);
 }
@@ -1853,9 +1865,11 @@ static void expand_param_part(expctx *e, word_part *part)
 	int at = 0, star = 0;
 	pval v = get_named(e->sh, r.name, r.has_sub ? r.sub : NULL, &at, &star);
 	check_nounset(e, r.name, part->u.param.text, part->u.param.len, r.op_start, &v, at, star);
+	int emitted = 0;
 	apply_ops(e, &r, part->u.param.text, part->u.param.len, part->u.param.argword,
-		  part->u.param.replword, &v, &at, &star);
-	append_pval(e, &v, at, star);
+		  part->u.param.replword, &v, &at, &star, &emitted);
+	if (!emitted)
+		append_pval(e, &v, at, star);
 	pval_free(&v);
 }
 
@@ -2494,7 +2508,7 @@ static void expand_parts(expctx *e, word_part *parts)
 {
 	for (; parts; parts = parts->next) {
 		int save = e->in_dq;
-		e->in_dq = parts->quoted ? 1 : 0;
+		e->in_dq = (parts->quoted || e->force_dq) ? 1 : 0;
 		switch (parts->type) {
 		case WE_LITERAL:
 			for (size_t i = 0; i < parts->u.lit.len; i++)

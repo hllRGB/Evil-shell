@@ -14,6 +14,17 @@
 static shell *g_sig_shell;
 static int g_save_n; /* active redirect-save depth (defined with the stack below) */
 
+/* a registered process-substitution fd is being reused as a redirect target */
+static void procsub_forget(shell *sh, int fd)
+{
+	for (int i = 0; i < sh->procsub_n; i++) {
+		if (sh->procsub_fds[i] == fd) {
+			sh->procsub_fds[i] = sh->procsub_fds[--sh->procsub_n];
+			return;
+		}
+	}
+}
+
 /* ================= exceptions ================= */
 
 void sh_throw(shell *sh, int kind, int code, int count)
@@ -416,7 +427,7 @@ static void unwind_redirects(int depth)
 		restore_fds(g_save_stack[--g_save_n]);
 }
 
-static int redirect_to(redir_save *sv, int from, int to)
+static int redirect_to(shell *sh, redir_save *sv, int from, int to)
 {
 	save_fd(sv, to);
 	if (from == to) {
@@ -424,6 +435,7 @@ static int redirect_to(redir_save *sv, int from, int to)
 		fcntl(to, F_SETFD, 0);
 		return 0;
 	}
+	procsub_forget(sh, to);
 	if (dup2(from, to) < 0)
 		return -1;
 	return 0;
@@ -517,6 +529,8 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				flags = O_WRONLY | O_CREAT | O_TRUNC;
 				target = target < 0 ? 1 : target;
 			}
+			/* save before open: open may return the target fd itself */
+			save_fd(sv, target);
 			fd = open(name, flags | O_CLOEXEC, 0666);
 			if (fd < 0) {
 				warnx_("%s: %s", name, strerror(errno));
@@ -534,7 +548,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				assign_name_value(sh, r->fd_var, nbuf);
 				break;
 			}
-			if (redirect_to(sv, fd, target) < 0) {
+			if (redirect_to(sh, sv, fd, target) < 0) {
 				close(fd);
 				return -1;
 			}
@@ -552,6 +566,8 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				return -1;
 			}
 			int flags = O_WRONLY | O_CREAT | (r->type == REDIR_APPEND_ERR ? O_APPEND : O_TRUNC);
+			save_fd(sv, 1);
+			save_fd(sv, 2);
 			int ofd = open(name, flags | O_CLOEXEC, 0666);
 			if (ofd < 0) {
 				warnx_("%s: %s", name, strerror(errno));
@@ -559,7 +575,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				return -1;
 			}
 			free(name);
-			if (redirect_to(sv, ofd, 1) < 0 || redirect_to(sv, ofd == 1 ? 1 : ofd, 2) < 0) {
+			if (redirect_to(sh, sv, ofd, 1) < 0 || redirect_to(sh, sv, ofd == 1 ? 1 : ofd, 2) < 0) {
 				close(ofd);
 				return -1;
 			}
@@ -569,7 +585,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 		}
 		case REDIR_DUP_OUT:
 		case REDIR_DUP_IN: {
-			char *name = expand_redirect_target(sh, r->target, 0);
+			char *name = expand_redirect_target(sh, r->target, 1);
 			if (!name)
 				return -1;
 			target = target < 0 ? (r->type == REDIR_DUP_IN ? 0 : 1) : target;
@@ -595,7 +611,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 					char nbuf[16];
 					snprintf(nbuf, sizeof(nbuf), "%d", nfd);
 					assign_name_value(sh, r->fd_var, nbuf);
-				} else if (redirect_to(sv, from, target) < 0) {
+				} else if (redirect_to(sh, sv, from, target) < 0) {
 					warnx_("%d: bad file descriptor", from);
 					free(name);
 					return -1;
@@ -612,7 +628,7 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 					free(name);
 					return -1;
 				}
-				if (redirect_to(sv, ofd, 1) < 0 || redirect_to(sv, ofd == 1 ? 1 : ofd, 2) < 0) {
+				if (redirect_to(sh, sv, ofd, 1) < 0 || redirect_to(sh, sv, ofd == 1 ? 1 : ofd, 2) < 0) {
 					close(ofd);
 					free(name);
 					return -1;
@@ -631,11 +647,12 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 			char *body = r->hdoc_expand ? expand_heredoc(sh, r->hdoc_body ? r->hdoc_body : "")
 						    : xstrdup(r->hdoc_body ? r->hdoc_body : "");
 			target = target < 0 ? 0 : target;
+			save_fd(sv, target);
 			fd = memfd_content(body);
 			free(body);
 			if (fd < 0)
 				return -1;
-			if (redirect_to(sv, fd, target) < 0) {
+			if (redirect_to(sh, sv, fd, target) < 0) {
 				close(fd);
 				return -1;
 			}
@@ -658,11 +675,12 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 			sv_free(&v);
 			char *content = sb_finish(&b);
 			target = target < 0 ? 0 : target;
+			save_fd(sv, target);
 			fd = memfd_content(content);
 			free(content);
 			if (fd < 0)
 				return -1;
-			if (redirect_to(sv, fd, target) < 0) {
+			if (redirect_to(sh, sv, fd, target) < 0) {
 				close(fd);
 				return -1;
 			}
@@ -1338,9 +1356,9 @@ static int exec_argv_redirected(shell *sh, int argc, char **argv, redirect *redi
 	int is_exec = argc > 0 && !strcmp(argv[0], "exec");
 	redir_save sv = { 0 };
 	int saved = 0;
-	if (apply_redirects(sh, redirs, is_exec ? NULL : &sv) < 0) {
-		if (!is_exec)
-			restore_fds(&sv);
+	if (apply_redirects(sh, redirs, &sv) < 0) {
+		/* bash rolls back everything on a failed redirect list */
+		restore_fds(&sv);
 		return 1;
 	}
 	if (!is_exec && redirs) {
@@ -1348,8 +1366,15 @@ static int exec_argv_redirected(shell *sh, int argc, char **argv, redirect *redi
 		saved = 1;
 	}
 	int st = run_command_argv(sh, argc, argv, 0);
-	if (saved)
+	if (saved) {
 		save_stack_restore(&sv);
+	} else if (sv.v) {
+		/* exec kept the redirects: drop the saved originals */
+		for (size_t i = 0; i < sv.n; i++)
+			if (sv.v[i].saved >= 0)
+				close(sv.v[i].saved);
+		free(sv.v);
+	}
 	return st;
 }
 
@@ -2029,6 +2054,7 @@ static int exec_node_inner(shell *sh, command *c)
 				      (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
 					rethrow(sh);
 				st = sh->exn_code;
+				sh->last_status = st;
 			}
 			sh->exn = f.prev;
 			if (c->u.list.right)
