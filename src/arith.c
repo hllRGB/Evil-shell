@@ -28,6 +28,7 @@ typedef struct aval {
 	char *key;
 	int has_idx;
 	intmax_t idx;
+	char name[128]; /* pending lvalue name when v is unset */
 } aval;
 
 static intmax_t a_comma(ap *a);
@@ -261,9 +262,13 @@ static intmax_t elem_value(ap *a, var *v, int has_idx, intmax_t idx, int is_asso
 
 static void assign_lval(ap *a, aval *l, intmax_t val)
 {
-	if (a->noeval || !l->v)
+	if (a->noeval)
 		return;
+	if (!l->v && l->name[0])
+		l->v = var_set(a->sh->scope, l->name);
 	var *v = l->v;
+	if (!v)
+		return;
 	char buf[32];
 	snprintf(buf, sizeof(buf), "%jd", val);
 	if (l->is_assoc) {
@@ -317,12 +322,17 @@ static aval a_primary(ap *a)
 			free(subexp);
 			if (err)
 				a->err = 1;
-			if (!v)
-				v = var_set(a->sh->scope, name);
-			r.lval = 1;
-			r.v = v;
 			r.has_idx = 1;
 			r.idx = idx;
+			if (!v) {
+				/* do not create on plain reference; only on assignment */
+				r.lval = 1;
+				snprintf(r.name, sizeof(r.name), "%s", name);
+				r.val = 0;
+				return r;
+			}
+			r.lval = 1;
+			r.v = v;
 			r.val = elem_value(a, v, 1, idx, 0, NULL, a->depth);
 			return r;
 		}
@@ -356,7 +366,11 @@ static aval a_primary(ap *a)
 				r.val = 0;
 				return r;
 			}
-			v = var_set(a->sh->scope, name);
+			/* unset variable: plain reference is 0 and does not create it */
+			r.lval = 1;
+			snprintf(r.name, sizeof(r.name), "%s", name);
+			r.val = 0;
+			return r;
 		}
 		r.lval = 1;
 		r.v = v;

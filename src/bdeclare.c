@@ -549,10 +549,19 @@ int bi_unset(shell *sh, int argc, char **argv)
 				}
 			} else {
 				for (var_scope *s = sh->scope; s; s = s->parent) {
-					if (var_find_local(s, name)) {
+					var *vv = var_find_local_raw(s, name);
+					if (!vv)
+						continue;
+					if (s->parent && !mode_n) {
+						/* bash keeps the local binding as
+						 * unset, so outer scopes stay
+						 * shadowed */
+						var_clear(vv);
+						vv->attrs = 0;
+					} else {
 						var_remove(s, name);
-						break;
 					}
+					break;
 				}
 			}
 		} else if (mode_f || !mode_v) {

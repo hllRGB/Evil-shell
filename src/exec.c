@@ -1429,13 +1429,26 @@ static int exec_case(shell *sh, command *c)
 	return st;
 }
 
+static int procsub_mark(shell *sh)
+{
+	return sh->procsub_n;
+}
+
+static void procsub_close(shell *sh, int mark)
+{
+	while (sh->procsub_n > mark)
+		close(sh->procsub_fds[--sh->procsub_n]);
+}
+
 static int exec_compound(shell *sh, command *c)
 {
+	int pmark = procsub_mark(sh);
 	redir_save sv = { 0 };
 	int saved = 0;
 	if (c->redirs) {
 		if (apply_redirects(sh, c->redirs, &sv) < 0) {
 			restore_fds(&sv);
+			procsub_close(sh, pmark);
 			return 1;
 		}
 		save_stack_push(&sv);
@@ -1465,6 +1478,7 @@ static int exec_compound(shell *sh, command *c)
 	}
 	if (saved)
 		save_stack_restore(&sv);
+	procsub_close(sh, pmark);
 	return st;
 }
 
@@ -1753,6 +1767,7 @@ static int exec_node_inner(shell *sh, command *c)
 
 static int exec_simple(shell *sh, command *c)
 {
+	int pmark = procsub_mark(sh);
 	strvec words;
 	sv_init(&words);
 	redirect *redirs = NULL, **rtail = &redirs;
@@ -1882,6 +1897,7 @@ static int exec_simple(shell *sh, command *c)
 	sv_free(&words);
 	free_assigns(assigns);
 	free_array_items(arrays);
+	procsub_close(sh, pmark);
 	return st;
 }
 

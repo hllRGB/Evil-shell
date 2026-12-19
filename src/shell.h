@@ -80,6 +80,10 @@ typedef struct shell {
 	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
 	int in_trap;
 	volatile sig_atomic_t last_signal;
+
+	/* process-substitution fds owned by the current command */
+	int procsub_fds[256];
+	int procsub_n;
 	int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
 	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe;
 	int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;

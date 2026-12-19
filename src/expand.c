@@ -504,6 +504,12 @@ typedef struct expctx {
 	int no_procsub;
 } expctx;
 
+static void register_procsub_fd(shell *sh, int fd)
+{
+	if (fd >= 0 && sh->procsub_n < (int)(sizeof(sh->procsub_fds) / sizeof(sh->procsub_fds[0])))
+		sh->procsub_fds[sh->procsub_n++] = fd;
+}
+
 static void expand_text(expctx *e, const char *p, const char *end);
 
 static char *option_string(shell *sh)
@@ -1835,6 +1841,7 @@ static void expand_text(expctx *e, const char *p, const char *end)
 					close(fds[1]);
 				else
 					close(fds[0]);
+				register_procsub_fd(e->sh, c == '<' ? fds[0] : fds[1]);
 			}
 			char buf[64];
 			snprintf(buf, sizeof(buf), "/dev/fd/%d", c == '<' ? rfd : wfd);
@@ -2163,6 +2170,7 @@ static void expand_parts(expctx *e, word_part *parts)
 					close(fds[0]);
 				else
 					close(fds[1]);
+				register_procsub_fd(e->sh, parts->u.procsub.direction ? fds[1] : fds[0]);
 			}
 			char buf[64];
 			snprintf(buf, sizeof(buf), "/dev/fd/%d",
