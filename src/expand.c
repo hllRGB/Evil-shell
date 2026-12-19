@@ -2721,6 +2721,10 @@ static void expand_parts(expctx *e, word_part *parts)
 			}
 			char *res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
 						     : xstrdup("");
+			/* later expansions on the same command line see the
+			 * command substitution's status as $? (bash) */
+			if (e->sh->subst_status >= 0)
+				e->sh->last_status = e->sh->subst_status;
 			xf_puts(e->xf, res, e->in_dq);
 			if (e->in_dq)
 				xf_mark_quoted(e->xf);
@@ -2730,6 +2734,10 @@ static void expand_parts(expctx *e, word_part *parts)
 		case WE_BACKTICK: {
 			char *res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
 						     : xstrdup("");
+			/* later expansions on the same command line see the
+			 * command substitution's status as $? (bash) */
+			if (e->sh->subst_status >= 0)
+				e->sh->last_status = e->sh->subst_status;
 			xf_puts(e->xf, res, e->in_dq);
 			if (e->in_dq)
 				xf_mark_quoted(e->xf);

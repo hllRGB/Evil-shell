@@ -245,6 +245,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== \$? after command substitution =="
+echo "$(false) $?"
+echo "$(true) $?"
+x=$(false) y=$?; echo "x=$x y=$y"
+echo "`false` $?"
+
 echo "== caller =="
 ( f_cl(){ g_cl; }; g_cl(){ caller; caller 0; caller 1; caller 9; echo "st=$?"; }; f_cl )
 ( caller x ); echo "st=$?"
