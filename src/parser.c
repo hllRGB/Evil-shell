@@ -401,12 +401,25 @@ static command *parse_arith_cmd(parser *p)
 
 /* ---------- compound commands ---------- */
 
+/* a command list with no actual command: NULL, `{ }', `( )' ... */
+static int null_list(const command *c)
+{
+	if (!c)
+		return 1;
+	if (c->type == CMD_GROUP || c->type == CMD_SUBSHELL)
+		return null_list(c->u.group.sub);
+	return 0;
+}
+
 static command *parse_subshell(parser *p)
 {
 	static const token_type stop[] = { TOK_RPAREN, TOK_EOF };
 	advance(p); /* ( */
 	stopset ss = { NULL, stop };
 	command *sub = parse_list(p, &ss);
+	if (null_list(sub))
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	if (p->tok.type != TOK_RPAREN)
 		perror_tok(p, &p->tok, "expected `)' but got %s", tok_name(&p->tok));
 	advance(p);
@@ -422,6 +435,9 @@ static command *parse_group(parser *p)
 	advance(p); /* { */
 	stopset ss = { stopw, NULL };
 	command *sub = parse_list(p, &ss);
+	if (null_list(sub))
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	expect_word(p, "}");
 	command *c = new_cmd(p, CMD_GROUP);
 	c->u.group.sub = sub;
@@ -456,16 +472,6 @@ static command *parse_if(parser *p)
 	expect_word(p, "fi");
 	parse_trailing_redirects(p, c);
 	return c;
-}
-
-/* a command list with no actual command: NULL, `{ }', `( )' ... */
-static int null_list(const command *c)
-{
-	if (!c)
-		return 1;
-	if (c->type == CMD_GROUP || c->type == CMD_SUBSHELL)
-		return null_list(c->u.group.sub);
-	return 0;
 }
 
 static command *parse_loop(parser *p, int until)
