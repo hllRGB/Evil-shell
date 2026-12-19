@@ -239,6 +239,9 @@ echo "== if: redirect after elif/fi =="
 ( rm -f /tmp/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > /tmp/evil_regress_ifr; cat /tmp/evil_regress_ifr; rm -f /tmp/evil_regress_ifr )
 ( if true; then echo hi; elif false; then :; fi > /nonexistent/x; echo "st=$?" )
 
+echo "== declare: -g ignores shadowing locals =="
+( x=0; f_dg(){ local x=1; declare -g x=2; echo "in=$x"; }; f_dg; echo "out=$x" )
+
 echo "== declare: -p/-F formats =="
 ( declare -A A=(["a b"]=v); declare -p A )
 ( declare -xl x=ABC; declare -p x )

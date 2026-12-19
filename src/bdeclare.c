@@ -212,7 +212,9 @@ static var *declare_target(shell *sh, const char *name, var_scope **scope_out, i
 		scope = sh->function_scope;
 	*scope_out = scope;
 	var *v;
-	if (raw)
+	if (global) /* -g: ignore shadowing locals */
+		v = raw ? var_find_raw(sh->globals, name) : var_find(sh->globals, name);
+	else if (raw)
 		v = var_find_raw(sh->scope, name);
 	else
 		v = scope ? var_find_local(scope, name) : var_find(sh->scope, name);
