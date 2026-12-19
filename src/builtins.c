@@ -638,15 +638,31 @@ static const char *const option_names[] = {
 	"verbose", "vi", "xtrace", NULL
 };
 
+/* state of a set -o option; a few are always on (we don't model them) */
+static int setopt_on(shell *sh, const char *name)
+{
+	if (!strcmp(name, "hashall") || !strcmp(name, "interactive-comments"))
+		return 1;
+	int *p = set_option_ptr(sh, name);
+	return p ? *p : 0;
+}
+
+/* enabled set -o options, alphabetical (for $SHELLOPTS) */
+void setopt_all(shell *sh, strvec *out)
+{
+	for (int i = 0; option_names[i]; i++)
+		if (setopt_on(sh, option_names[i]))
+			sv_push(out, xstrdup(option_names[i]));
+}
+
 static void print_options(shell *sh, int reusable)
 {
 	for (int i = 0; option_names[i]; i++) {
-		int *p = set_option_ptr(sh, option_names[i]);
-		int on = p ? *p : 0;
+		int on = setopt_on(sh, option_names[i]);
 		if (reusable)
 			printf("set %s %s\n", on ? "-o" : "+o", option_names[i]);
 		else
-			printf("%-24s %s\n", option_names[i], on ? "on" : "off");
+			printf("%-15s\t%s\n", option_names[i], on ? "on" : "off");
 	}
 }
 
@@ -885,7 +901,7 @@ int bi_shopt(shell *sh, int argc, char **argv)
 			if (printable)
 				printf("shopt -%s %s\n", *e.ptr ? "s" : "u", e.name);
 			else
-				printf("%-24s %s\n", e.name, *e.ptr ? "on" : "off");
+				printf("%-20s\t%s\n", e.name, *e.ptr ? "on" : "off");
 		}
 		for (extra_opt *e = g_extra_opts; e; e = e->next) {
 			if (action == 1 && !e->on)
@@ -897,7 +913,7 @@ int bi_shopt(shell *sh, int argc, char **argv)
 			if (printable)
 				printf("shopt -%s %s\n", e->on ? "s" : "u", e->name);
 			else
-				printf("%-24s %s\n", e->name, e->on ? "on" : "off");
+				printf("%-20s\t%s\n", e->name, e->on ? "on" : "off");
 		}
 		return 0;
 	}
@@ -922,7 +938,7 @@ int bi_shopt(shell *sh, int argc, char **argv)
 			if (printable)
 				printf("shopt -%s %s\n", *p ? "s" : "u", argv[i]);
 			else
-				printf("%s\t%s\n", argv[i], *p ? "on" : "off");
+				printf("%-20s\t%s\n", argv[i], *p ? "on" : "off");
 			/* query returns failure if the option is off (bash) */
 			if (!*p)
 				status = 1;
