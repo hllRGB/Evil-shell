@@ -2560,13 +2560,15 @@ static int exec_node_inner(shell *sh, command *c)
 		int err = 0;
 		intmax_t v = arith_eval(sh, exp, &err);
 		if (err == 3)
-			sh_error(sh, 1, "attempted assignment to non-variable: %s", exp);
-		if (err)
-			sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+			warnx_("attempted assignment to non-variable: %s", exp);
+		else if (err)
+			warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
 		if (saved)
 			save_stack_restore(&sv);
 		procsub_close(sh, pmark);
+		if (err)
+			return 1; /* (( )) errors are not fatal (bash) */
 		return v == 0 ? 1 : 0;
 	}
 	case CMD_COND: {

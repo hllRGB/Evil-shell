@@ -168,4 +168,11 @@ echo "== loop: break/continue in while/until condition =="
 timeout 1 "$BASH" -c 'while continue; do break; done'
 echo "rc=$?"
 
+echo "== arith: (( )) errors are soft =="
+( (( 1/0 )) ); echo "st=$?"
+( (( 1=2 )) ); echo "st=$?"
+if (( 1/0 )); then echo T; else echo E; fi; echo "st=$?"
+(( 1/0 )) || echo or-run
+! (( 1/0 )); echo "st=$?"
+
 echo done
