@@ -188,6 +188,10 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== local: no-arg listing =="
+( f_ll(){ local a=1; local; }; f_ll )
+( f_ll2(){ local; echo "st=$?"; }; f_ll2 )
+
 echo "== if: redirect after elif/fi =="
 ( rm -f /tmp/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > /tmp/evil_regress_ifr; cat /tmp/evil_regress_ifr; rm -f /tmp/evil_regress_ifr )
 ( if true; then echo hi; elif false; then :; fi > /nonexistent/x; echo "st=$?" )

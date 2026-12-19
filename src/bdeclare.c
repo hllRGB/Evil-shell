@@ -508,8 +508,15 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 	}
 
 	if (argi >= argc) {
-		if (local_mode)
+		if (local_mode) {
+			/* bash lists the current function's locals */
+			var_scope *s = sh->function_scope;
+			if (s)
+				for (size_t i = 0; i < s->nbuckets; i++)
+					for (var *v = s->buckets[i]; v; v = v->next)
+						print_decl(v);
 			return 0;
+		}
 		/* list all variables */
 		strvec seen;
 		sv_init(&seen);
