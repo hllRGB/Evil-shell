@@ -1613,10 +1613,30 @@ int bi_times(shell *sh, int argc, char **argv)
 
 /* ================= mapfile ================= */
 
+/* evaluate `callback INDEX 'LINE'` like bash's mapfile -C */
+static void mapfile_callback(shell *sh, const char *cb, size_t idx, const char *line)
+{
+	strbuf b;
+	sb_init(&b);
+	sb_printf(&b, "%s %zu '", cb, idx);
+	for (const char *p = line; *p; p++) {
+		if (*p == '\'')
+			sb_puts(&b, "'\\''");
+		else
+			sb_putc(&b, *p);
+	}
+	sb_putc(&b, '\'');
+	char *text = sb_finish(&b);
+	sh_exec_text_eval(sh, text);
+	free(text);
+}
+
 int bi_mapfile(shell *sh, int argc, char **argv)
 {
 	int strip = 0;
 	int maxn = -1, skip = 0, origin = 0, fd = 0;
+	long quantum = 5000, line_count = 0;
+	const char *callback = NULL;
 	char delim = '\n';
 	const char *arrname = NULL;
 	int argi = 1;
@@ -1636,9 +1656,12 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 			break;
 		}
 		case 'C':
+			callback = (argi + 1 < argc) ? argv[++argi] : "";
+			break;
 		case 'c':
-			if (argi + 1 < argc)
-				argi++;
+			quantum = (argi + 1 < argc) ? atol(argv[++argi]) : 5000;
+			if (quantum <= 0)
+				quantum = 1;
 			break;
 		default: break;
 		}
@@ -1690,6 +1713,8 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 				free(s);
 				continue;
 			}
+			if (callback && (++line_count % quantum) == 0)
+				mapfile_callback(sh, callback, (size_t)(origin + count), s);
 			var_array_set(v, (size_t)(origin + count), s);
 			count++;
 			free(s);

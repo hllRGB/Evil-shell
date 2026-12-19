@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== mapfile: -C callback and -c quantum =="
+cb(){ echo "CB i=$1 l=[$2]"; }
+printf 'a\nb\nc\nd\n' | { mapfile -C cb -c 2 -t arr; declare -p arr; }
+printf 'a\nb\nc\nd\n' | { mapfile -C cb -c 2 -O 5 -s 1 arr; declare -p arr; }
+
 echo "== getopts: OPTARG semantics =="
 ( getopts ":a:" o -a; echo "o=$o optarg=[${OPTARG-UNSET}]" )
 ( getopts a o -a; echo "o=$o optarg=[${OPTARG-UNSET}]" )
