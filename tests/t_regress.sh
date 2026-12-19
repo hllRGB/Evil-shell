@@ -254,6 +254,11 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== pipeline: fd aliasing =="
+( exec 0<&-; echo x | cat ); echo "st=$?"
+( echo x | cat )
+( echo x | cat | cat )
+
 echo "== getopts: local OPTIND in recursive functions =="
 ( f_go(){ local OPTIND=1; local opt; while getopts ":ab" opt; do echo "opt=$opt"; [ "$opt" = a ] && f_go -b; done; }; f_go -ab )
 ( set -- -a; f_go2(){ getopts a o; echo "in=$o"; }; f_go2; getopts a o; echo "out=$o st=$?" )

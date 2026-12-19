@@ -1911,8 +1911,10 @@ static int exec_pipeline(shell *sh, command *c)
 			int saved = 0;
 			if (prev_read >= 0) {
 				save_fd(&sv, 0);
-				dup2(prev_read, 0);
-				close(prev_read);
+				if (prev_read != 0) {
+					dup2(prev_read, 0);
+					close(prev_read);
+				}
 				prev_read = -1;
 				saved = 1;
 			}
@@ -1931,14 +1933,18 @@ static int exec_pipeline(shell *sh, command *c)
 		}
 		if (pid == 0) {
 			job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
-			if (prev_read >= 0) {
+			if (prev_read >= 0 && prev_read != 0) {
 				dup2(prev_read, 0);
 				close(prev_read);
 			}
 			if (i < n - 1) {
-				dup2(fds[1], 1);
-				close(fds[1]);
-				close(fds[0]);
+				if (fds[1] != 1) {
+					dup2(fds[1], 1);
+					close(fds[1]);
+				}
+				/* the read end may already be fd 0/1: keep it then */
+				if (fds[0] != 0 && fds[0] != 1)
+					close(fds[0]);
 				if (c->u.pipeline.pipe_amp[i])
 					dup2(1, 2);
 			}
