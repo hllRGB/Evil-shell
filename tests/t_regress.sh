@@ -144,4 +144,9 @@ echo "== for/select: unsetting the loop variable is safe =="
 ( unset x; for x in; do :; done; echo "x=[${x-unset}]" )
 ( printf '1\n2\n' | { select x in a b; do echo "sel=$x"; unset REPLY; [ "$x" = b ] && break; done; } )
 
+echo "== function: FUNCNEST stops recursion =="
+( FUNCNEST=5; f_fn(){ f_fn; }; f_fn; echo after )
+echo "rc=$?"
+( FUNCNEST=abc; f_ok(){ echo ok; }; f_ok )
+
 echo done

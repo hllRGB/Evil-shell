@@ -1445,6 +1445,16 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	int save_loop = sh->loop_depth;
 	const char *save_fn = sh->funcname;
 
+	const char *fnc = var_get_str(sh->scope, "FUNCNEST");
+	if (fnc && *fnc) {
+		long lim = strtol(fnc, NULL, 10);
+		if (lim > 0 && sh->func_depth >= lim) {
+			warnx_("%s: maximum function nesting level exceeded (%ld)",
+			       fn->name, lim);
+			sh_throw(sh, EXN_FATAL, 1, 0);
+		}
+	}
+
 	var_scope *fnscope = scope_new(sh->scope);
 	sh->argv = argc > 1 ? &argv[1] : NULL;
 	sh->argc = argc - 1;
