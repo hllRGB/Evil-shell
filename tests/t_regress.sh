@@ -188,6 +188,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== read: EOF status, NUL, -t 0, TMOUT, -u =="
+printf abc | { read x; echo "st=$? x=$x"; }
+printf 'a\0b\n' | { read x; echo "st=$? x=$x"; }
+x=old; echo hi | { read -t 0 x; echo "st=$? x=[$x]"; read y; echo "y=$y"; }
+read -t 0 x < /dev/null; echo "st=$?"
+TMOUT=0.1; sleep 0.5 | { read x; echo "st=$?"; }; unset TMOUT
+read -u 99 x; echo "st=$?"
+
 echo "== mapfile: -C callback and -c quantum =="
 cb(){ echo "CB i=$1 l=[$2]"; }
 printf 'a\nb\nc\nd\n' | { mapfile -C cb -c 2 -t arr; declare -p arr; }

@@ -3,6 +3,7 @@
 #include "exec.h"
 #include "expand.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <termios.h>
 #include <wchar.h>
@@ -180,6 +181,7 @@ int bi_read(shell *sh, int argc, char **argv)
 	int raw = 0, silent = 0, fd = 0;
 	int maxchars = -1, exact = 0;
 	int timeout_ms = -1;
+	int bad = 0;
 	char delim = '\n';
 	const char *prompt = NULL;
 	const char *arrayname = NULL;
@@ -226,7 +228,14 @@ int bi_read(shell *sh, int argc, char **argv)
 				if (*o) { val = o; o += strlen(o); }
 				else if (argi + 1 < argc) val = argv[++argi];
 				else val = "0";
-				maxchars = atoi(val);
+				char *end = NULL;
+				long lv = strtol(val, &end, 10);
+				if (!*val || (end && *end) || lv < 0) {
+					warnx_("read: %s: invalid number", val);
+					bad = 1;
+					lv = 0;
+				}
+				maxchars = (int)lv;
 				exact = flag == 'N';
 				break;
 			}
@@ -235,7 +244,13 @@ int bi_read(shell *sh, int argc, char **argv)
 				if (*o) { val = o; o += strlen(o); }
 				else if (argi + 1 < argc) val = argv[++argi];
 				else val = "0";
-				double t = atof(val);
+				char *end = NULL;
+				double t = strtod(val, &end);
+				if (!*val || (end && *end) || t < 0) {
+					warnx_("read: %s: invalid timeout specification", val);
+					bad = 1;
+					t = 0;
+				}
 				timeout_ms = (int)(t * 1000);
 				break;
 			}
@@ -244,7 +259,14 @@ int bi_read(shell *sh, int argc, char **argv)
 				if (*o) { val = o; o += strlen(o); }
 				else if (argi + 1 < argc) val = argv[++argi];
 				else val = "0";
-				fd = atoi(val);
+				char *end = NULL;
+				long lv = strtol(val, &end, 10);
+				if (!*val || (end && *end)) {
+					warnx_("read: %s: invalid file descriptor specification", val);
+					bad = 1;
+					lv = 0;
+				}
+				fd = (int)lv;
 				break;
 			}
 			case 'i':
@@ -258,7 +280,27 @@ int bi_read(shell *sh, int argc, char **argv)
 		argi++;
 	}
 
-	if (prompt) {
+	if (bad)
+		return 1;
+	if (timeout_ms < 0) {
+		const char *tm = var_get_str(sh->scope, "TMOUT");
+		if (tm && *tm) {
+			double t = atof(tm);
+			if (t > 0)
+				timeout_ms = (int)(t * 1000);
+		}
+	}
+	if (fd < 0 || fcntl(fd, F_GETFD) < 0) {
+		warnx_("read: %d: invalid file descriptor: %s", fd, strerror(errno));
+		return 1;
+	}
+	if (timeout_ms == 0) {
+		/* -t 0: report readiness only, never consume input (bash) */
+		struct pollfd pfd = { .fd = fd, .events = POLLIN };
+		int r = poll(&pfd, 1, 0);
+		return r > 0 && (pfd.revents & POLLIN) ? 0 : 1;
+	}
+	if (prompt && isatty(fd)) {
 		fputs(prompt, stderr);
 		fflush(stderr);
 	}
@@ -298,6 +340,8 @@ int bi_read(shell *sh, int argc, char **argv)
 				status = 1;
 			break;
 		}
+		if (c == '\0' && delim != '\0')
+			continue; /* bash skips NUL bytes */
 		if (maxchars >= 0) {
 			/* -n/-N count characters, not bytes */
 			char chbuf[MB_LEN_MAX];
@@ -391,7 +435,7 @@ int bi_read(shell *sh, int argc, char **argv)
 
 	if (status)
 		return status;
-	if (eof && nread == 0)
-		return 1;
+	if (eof)
+		return 1; /* EOF before a complete line (bash) */
 	return 0;
 }
