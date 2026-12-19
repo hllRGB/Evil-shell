@@ -359,6 +359,10 @@ int bi_exit(shell *sh, int argc, char **argv)
 
 int bi_return(shell *sh, int argc, char **argv)
 {
+	if (sh->func_depth == 0 && sh->source_depth == 0) {
+		warnx_("return: can only `return' from a function or sourced script");
+		return 1;
+	}
 	int code = sh->last_status;
 	if (argc > 1)
 		code = (int)(strtol(argv[1], NULL, 10) & 0xff);
@@ -371,6 +375,10 @@ int bi_break(shell *sh, int argc, char **argv)
 	int n = argc > 1 ? atoi(argv[1]) : 1;
 	if (n < 1)
 		n = 1;
+	if (sh->loop_depth == 0) {
+		warnx_("break: only meaningful in a `for', `while', or `until' loop");
+		return 1;
+	}
 	sh_throw(sh, EXN_BREAK, 0, n);
 	return 0;
 }
@@ -380,6 +388,10 @@ int bi_continue(shell *sh, int argc, char **argv)
 	int n = argc > 1 ? atoi(argv[1]) : 1;
 	if (n < 1)
 		n = 1;
+	if (sh->loop_depth == 0) {
+		warnx_("continue: only meaningful in a `for', `while', or `until' loop");
+		return 1;
+	}
 	sh_throw(sh, EXN_CONTINUE, 0, n);
 	return 0;
 }

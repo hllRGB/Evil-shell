@@ -2336,23 +2336,39 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 	if (sh->shopt_dotglob)
 		flags |= GLOB_PERIOD;
 	int r = glob(pat, flags, NULL, &g);
+	size_t kept = 0;
 	if (r == 0) {
-		for (size_t i = 0; i < g.gl_pathc; i++)
-			sv_push(out, xstrdup(g.gl_pathv[i]));
-		globfree(&g);
-	} else if (r == GLOB_NOMATCH) {
-		if (sh->shopt_failglob) {
-			warnx_("no match: %s", pat);
-			sh->last_status = 1;
-		} else if (sh->shopt_nullglob) {
-			/* nothing */
-		} else {
-			sv_push_owned(out, field_literal(f));
+		for (size_t i = 0; i < g.gl_pathc; i++) {
+			const char *p = g.gl_pathv[i];
+			size_t l = strlen(p);
+			/* bash never matches . or .. */
+			if (!strcmp(p, ".") || !strcmp(p, ".."))
+				continue;
+			if (l >= 2 && !strcmp(p + l - 2, "/."))
+				continue;
+			if (l >= 3 && !strcmp(p + l - 3, "/.."))
+				continue;
+			sv_push(out, xstrdup(p));
+			kept++;
 		}
 		globfree(&g);
-	} else {
-		sv_push_owned(out, field_literal(f));
-		globfree(&g);
+	}
+	if (r != 0 || kept == 0) {
+		if (r == 0 || r == GLOB_NOMATCH) {
+			if (sh->shopt_failglob) {
+				warnx_("no match: %s", pat);
+				sh->last_status = 1;
+			} else if (sh->shopt_nullglob) {
+				/* nothing */
+			} else {
+				sv_push_owned(out, field_literal(f));
+			}
+			if (r == 0)
+				globfree(&g);
+		} else {
+			sv_push_owned(out, field_literal(f));
+			globfree(&g);
+		}
 	}
 	free(pat);
 }

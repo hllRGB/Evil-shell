@@ -80,6 +80,11 @@ static int put_escape(const char **pp, strbuf *out)
 		if (c >= '0' && c <= '7') {
 			int v = c - '0';
 			int k = 1;
+			if (c == '0') {
+				/* \0nnn: up to three digits after the 0 */
+				v = 0;
+				k = 0;
+			}
 			while (k < 3 && *p >= '0' && *p <= '7') {
 				v = v * 8 + (*p - '0');
 				p++;
@@ -259,7 +264,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 				while (*q) {
 					if (*q == '\\') {
 						if (put_escape(&q, &out))
-							break;
+							goto done; /* \c stops all output */
 					} else {
 						sb_putc(&out, *q++);
 					}

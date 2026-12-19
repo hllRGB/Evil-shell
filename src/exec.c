@@ -1549,7 +1549,10 @@ static int exec_loop(shell *sh, command *c, int until)
 			break;
 		if (!c->u.loop.body)
 			continue;
-		if (run_loop_body(sh, c->u.loop.body, &st))
+		sh->loop_depth++;
+		int brk = run_loop_body(sh, c->u.loop.body, &st);
+		sh->loop_depth--;
+		if (brk)
 			break;
 	}
 	return st;
@@ -1577,7 +1580,10 @@ static int exec_for(shell *sh, command *c)
 					break;
 			}
 			if (c->u.for_cmd.body) {
-				if (run_loop_body(sh, c->u.for_cmd.body, &st))
+				sh->loop_depth++;
+				int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+				sh->loop_depth--;
+				if (brk)
 					break;
 			}
 			if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
@@ -1607,7 +1613,10 @@ static int exec_for(shell *sh, command *c)
 		}
 		if (!c->u.for_cmd.body)
 			continue;
-		if (run_loop_body(sh, c->u.for_cmd.body, &st))
+		sh->loop_depth++;
+		int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+		sh->loop_depth--;
+		if (brk)
 			break;
 	}
 	sv_free(&words);
