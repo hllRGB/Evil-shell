@@ -718,12 +718,15 @@ static int exec_external(shell *sh, char **argv)
 	return st;
 }
 
-int sh_exec_replace(shell *sh, int argc, char **argv)
+int sh_exec_replace(shell *sh, int argc, char **argv, int clear_env,
+		    const char *exe)
 {
 	if (argc == 0)
 		return 0;
-	char **envp = build_env(sh);
-	const char *cmd = argv[0];
+	char *empty_env[] = { NULL };
+	char **envp = clear_env ? empty_env : build_env(sh);
+	/* exe is the resolved program; argv[0] may have been renamed */
+	const char *cmd = exe ? exe : argv[0];
 	int e = ENOENT;
 	if (strchr(cmd, '/')) {
 		execve(cmd, argv, envp);

@@ -434,7 +434,8 @@ int main(int argc, char **argv)
 			sh.argv = &argv[i + 1];
 			sh.argc = argc - i - 1;
 		} else {
-			sh.argv0 = xstrdup("evil");
+			/* bash: $0 is the shell as invoked */
+			sh.argv0 = xstrdup(argv[0]);
 			sh.argv = NULL;
 			sh.argc = 0;
 		}

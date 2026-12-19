@@ -34,7 +34,8 @@ int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interacti
 int sh_exec_text_reuse(shell *nonnull sh, const char *nonnull text, int resume_top_level);
 /* eval entry: arithmetic errors abort the eval text but not the caller */
 int sh_exec_text_eval(shell *nonnull sh, const char *nonnull text);
-int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv);
+int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv,
+		    int clear_env, const char *nullable exe);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);

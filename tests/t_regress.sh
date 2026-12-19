@@ -254,6 +254,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== exec: options =="
+( exec -a renamed "$BASH" -c 'echo $0' )
+( MYVAR=1; exec -c "$BASH" -c 'echo ${MYVAR-unset}' )
+( exec -- echo hi )
+( exec; echo "st=$?" )
+( exec -Z true ); echo "st=$?"
+
 echo "== builtin: no-op and options =="
 ( builtin ); echo "st=$?"
 ( builtin -x ); echo "st=$?"

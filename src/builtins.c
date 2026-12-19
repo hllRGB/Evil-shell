@@ -2402,9 +2402,63 @@ int bi_eval(shell *sh, int argc, char **argv)
 
 int bi_exec(shell *sh, int argc, char **argv)
 {
-	if (argc < 2)
+	int clear_env = 0, login = 0;
+	const char *a0 = NULL;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (argv[i][0] != '-' || !argv[i][1])
+			break;
+		if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			if (*q == 'c') {
+				clear_env = 1;
+			} else if (*q == 'l') {
+				login = 1;
+			} else if (*q == 'a') {
+				if (i + 1 < argc)
+					a0 = argv[++i];
+			} else {
+				warnx_("exec: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (i >= argc) {
+		/* redirections only: nothing to replace */
 		return 0;
-	int st = sh_exec_replace(sh, argc - 1, argv + 1);
+	}
+	int n = argc - i;
+	/* resolve the program before argv[0] may be renamed */
+	const char *cmdword = argv[i];
+	char *exe;
+	if (strchr(cmdword, '/')) {
+		exe = xstrdup(cmdword);
+	} else {
+		char *sp = search_path(sh, cmdword);
+		exe = sp ? sp : xstrdup(cmdword);
+	}
+	char **av = xmalloc(((size_t)n + 1) * sizeof(char *));
+	for (int k = 0; k < n; k++)
+		av[k] = argv[i + k];
+	av[n] = NULL;
+	char *login0 = NULL;
+	if (a0) {
+		av[0] = (char *)a0;
+	} else if (login) {
+		strbuf b;
+		sb_init(&b);
+		sb_putc(&b, '-');
+		sb_puts(&b, av[0]);
+		login0 = sb_finish(&b);
+		av[0] = login0;
+	}
+	int st = sh_exec_replace(sh, n, av, clear_env, exe);
+	free(login0);
+	free(exe);
+	free(av);
 	if (!sh->interactive)
 		sh_throw(sh, EXN_EXIT, st, 0);
 	return st;
