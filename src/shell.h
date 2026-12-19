@@ -23,6 +23,7 @@ typedef struct job {
 	pid_t pid;
 	int status;
 	int done;
+	int stopped;
 	struct job *next;
 } job;
 

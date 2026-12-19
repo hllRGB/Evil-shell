@@ -111,7 +111,7 @@ static int wait_for_pid(shell *sh, pid_t pid)
 {
 	int st = 0;
 	for (;;) {
-		pid_t r = waitpid(pid, &st, 0);
+		pid_t r = waitpid(pid, &st, WUNTRACED);
 		if (r == pid)
 			break;
 		if (r < 0 && errno == EINTR) {
@@ -120,6 +120,16 @@ static int wait_for_pid(shell *sh, pid_t pid)
 		}
 		if (r < 0)
 			return 127;
+	}
+	if (WIFSTOPPED(st)) {
+		/* stopped (e.g. Ctrl-Z): record it as a job */
+		job *j = xcalloc(1, sizeof(*j));
+		j->pid = pid;
+		j->status = st;
+		j->stopped = 1;
+		j->next = sh->jobs;
+		sh->jobs = j;
+		return 128 + WSTOPSIG(st);
 	}
 	return status_from_wait(st);
 }

@@ -787,17 +787,22 @@ int bi_jobs(shell *sh, int argc, char **argv)
 			pids_only = 1;
 	int n = 1;
 	for (job *j = sh->jobs; j; j = j->next) {
-		if (!j->done) {
+		if (!j->done && !j->stopped) {
 			int st = 0;
-			if (waitpid(j->pid, &st, WNOHANG) == j->pid) {
+			pid_t r = waitpid(j->pid, &st, WNOHANG | WUNTRACED);
+			if (r == j->pid) {
 				j->status = st;
-				j->done = 1;
+				if (WIFSTOPPED(st))
+					j->stopped = 1;
+				else
+					j->done = 1;
 			}
 		}
 		if (pids_only)
 			printf("%d\n", (int)j->pid);
 		else
-			printf("[%d]+  %-10s %d\n", n, j->done ? "Done" : "Running", (int)j->pid);
+			printf("[%d]+  %-10s %d\n", n,
+			       j->done ? "Done" : (j->stopped ? "Stopped" : "Running"), (int)j->pid);
 		n++;
 	}
 	return 0;
@@ -1630,6 +1635,75 @@ int bi_disown(shell *sh, int argc, char **argv)
 	return 0;
 }
 
+static job *job_by_spec(shell *sh, const char *spec)
+{
+	if (!spec || !*spec)
+		return sh->jobs;
+	if (spec[0] == '%')
+		spec++;
+	if (isdigit((unsigned char)spec[0])) {
+		int n = atoi(spec);
+		int k = 1;
+		for (job *j = sh->jobs; j; j = j->next, k++)
+			if (k == n)
+				return j;
+	}
+	return NULL;
+}
+
+static void job_remove(shell *sh, job *target)
+{
+	job **pp = &sh->jobs;
+	while (*pp) {
+		if (*pp == target) {
+			*pp = target->next;
+			free(target);
+			return;
+		}
+		pp = &(*pp)->next;
+	}
+}
+
+int bi_bg(shell *sh, int argc, char **argv)
+{
+	if (!sh->opt_monitor && !sh->interactive) {
+		warnx_("bg: no job control");
+		return 1;
+	}
+	job *j = job_by_spec(sh, argc > 1 ? argv[1] : NULL);
+	if (!j) {
+		warnx_("bg: no such job");
+		return 1;
+	}
+	kill(j->pid, SIGCONT);
+	j->stopped = 0;
+	printf("[1]+ %d &\n", (int)j->pid);
+	return 0;
+}
+
+int bi_fg(shell *sh, int argc, char **argv)
+{
+	if (!sh->opt_monitor && !sh->interactive) {
+		warnx_("fg: no job control");
+		return 1;
+	}
+	job *j = job_by_spec(sh, argc > 1 ? argv[1] : NULL);
+	if (!j) {
+		warnx_("fg: no such job");
+		return 1;
+	}
+	kill(j->pid, SIGCONT);
+	j->stopped = 0;
+	int st = 0;
+	while (waitpid(j->pid, &st, 0) < 0) {
+		if (errno != EINTR)
+			break;
+		sh_run_pending_traps(sh);
+	}
+	job_remove(sh, j);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
+
 #define STUB(fn, msg)                                    \
 	int fn(shell *sh, int argc, char **argv)         \
 	{                                               \
@@ -1640,8 +1714,6 @@ int bi_disown(shell *sh, int argc, char **argv)
 		return 1;                               \
 	}
 
-STUB(bi_bg, "bg: job control not supported")
-STUB(bi_fg, "fg: job control not supported")
 STUB(bi_suspend, "suspend: job control not supported")
 STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
