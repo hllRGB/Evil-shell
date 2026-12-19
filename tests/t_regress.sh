@@ -254,6 +254,9 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== export -f =="
+( f_ef(){ :; }; export -f f_ef; export -pf f_ef | grep -c 'declare -fx f_ef'; "$BASH" -c 'f_ef; echo ran'; export -nf f_ef; "$BASH" -c 'f_ef; echo st=$?' )
+
 echo "== declare: name[sub] without a value =="
 ( a=(1 2); declare -i a[0]; declare -p a )
 ( declare a[5]; declare -p a )

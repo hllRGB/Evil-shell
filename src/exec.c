@@ -397,6 +397,17 @@ static char **build_env(shell *sh)
 			}
 		}
 	}
+	for (func_entry *f = sh->functions; f; f = f->next) {
+		if (!(f->attrs & V_EXPORT))
+			continue;
+		char *body = sh_command_to_text(f->body);
+		strbuf b;
+		sb_init(&b);
+		sb_printf(&b, "BASH_FUNC_%s%%%%=() { %s }", f->name,
+			  body ? body : "");
+		sv_push_owned(&env, sb_finish(&b));
+		free(body);
+	}
 	sv_free(&seen);
 	sv_push(&env, NULL);
 	return env.v;
@@ -3465,6 +3476,22 @@ void shell_init(shell *sh, char **envp)
 			continue;
 		char *name = xstrndup(*e, (size_t)(eq - *e));
 		if (strncmp(name, "BASH_FUNC_", 10) == 0) {
+			/* imported function: BASH_FUNC_name%%=() { ... } */
+			char *fn = name + 10;
+			size_t fl = strlen(fn);
+			if (fl > 2 && !strcmp(fn + fl - 2, "%%")) {
+				fn[fl - 2] = 0;
+				strbuf b;
+				sb_init(&b);
+				sb_puts(&b, fn);
+				sb_puts(&b, eq + 1);
+				char *text = sb_finish(&b);
+				sh_parse_and_exec(sh, text, 0);
+				free(text);
+				func_entry *fe = sh_find_function(sh, fn);
+				if (fe)
+					fe->attrs |= V_EXPORT;
+			}
 			free(name);
 			continue;
 		}

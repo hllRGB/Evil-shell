@@ -506,6 +506,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			for (func_entry *f = sh->functions; f; f = f->next) {
 				if (readonly_mode && !(f->attrs & V_READONLY))
 					continue;
+				if (export_mode && !(f->attrs & V_EXPORT))
+					continue;
 				sv_push(&names, xstrdup(f->name));
 			}
 			qsort(names.v, names.len, sizeof(char *), cmp_name);
@@ -513,9 +515,10 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				func_entry *f = sh_find_function(sh, names.v[i]);
 				if (!func_name_only)
 					sh_print_func_def(f);
-				if (func_name_only || readonly_mode)
-					printf("declare -f%s %s\n",
+				if (func_name_only || readonly_mode || export_mode)
+					printf("declare -f%s%s %s\n",
 					       (f->attrs & V_READONLY) ? "r" : "",
+					       (f->attrs & V_EXPORT) ? "x" : "",
 					       f->name);
 			}
 			sv_free(&names);
@@ -531,7 +534,11 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			}
 			if (set_mask & V_READONLY)
 				f->attrs |= V_READONLY;
-			if (readonly_mode)
+			if (set_mask & V_EXPORT)
+				f->attrs |= V_EXPORT;
+			if (clear_mask & V_EXPORT)
+				f->attrs &= ~V_EXPORT;
+			if (readonly_mode || export_mode)
 				continue; /* setting does not print */
 			if (func_name_only) {
 				if (print_mode)
