@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== getopts: OPTIND reset and clamp =="
+( set -- -ab; getopts ab o; OPTIND=1; getopts ab o; echo $o )
+( set -- -ab; getopts ab o; getopts ab o; echo $o )
+( set -- -a; OPTIND=99; getopts a o; echo "OPTIND=$OPTIND" )
+
 echo "== read: escapes with -n/-N =="
 printf 'a\\ b\n' | { read -n 4 x; echo "1:[$x]"; }
 printf 'a\\ b' | { read -N 3 x; echo "2:[$x]"; }

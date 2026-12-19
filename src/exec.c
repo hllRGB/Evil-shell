@@ -1060,6 +1060,9 @@ static char *str_concat(const char *a, const char *b)
 
 static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 {
+	/* bash's OPTIND hook: any assignment restarts getopts */
+	if (!strcmp(ai->name, "OPTIND"))
+		sh->optind_assigned = 1;
 	/* expand the RHS now: earlier assignments on the same command line
 	 * are already visible (bash expands and assigns left to right) */
 	if (!ai->value) {

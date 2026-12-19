@@ -126,6 +126,7 @@ typedef struct shell {
 	char *last_arg;
 	const char *funcname;
 	int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
+	int optind_assigned; /* OPTIND was assigned: getopts restarts */
 	int resume_top; /* resume after arithmetic errors at top-level commands */
 	int resume_abort; /* ... and after assignment-abort errors (file units) */
 	int current_line; /* line of the command being executed */

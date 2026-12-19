@@ -1195,9 +1195,13 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	int optind = vind && vind->value ? atoi(vind->value) : 1;
 	if (optind <= 0)
 		optind = 1;
-	if (optind != g_optind_last) {
+	/* bash clamps OPTIND to the argument count */
+	if (optind > nargs + 1)
+		optind = nargs + 1;
+	if (sh->optind_assigned || optind != g_optind_last) {
 		g_optpos = 1;
 		g_optind_last = optind;
+		sh->optind_assigned = 0;
 	}
 	int ret = 1;
 	char optchar = '?';
