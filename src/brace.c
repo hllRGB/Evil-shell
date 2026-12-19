@@ -433,8 +433,11 @@ static BRACE_LIST_T *expand_seqterm(BRACE_CTX_T *a, const char *s, size_t n)
 		abuf[flen] = '\0';
 		memcpy(bbuf, t, tlen);
 		bbuf[tlen] = '\0';
+		errno = 0;
 		from = strtoll(abuf, NULL, 10);
 		to = strtoll(bbuf, NULL, 10);
+		if (errno)
+			return NULL; /* overflow: bash leaves it literal */
 	} else {
 		from = (long long)(unsigned char)*f;
 		to = (long long)(unsigned char)*t;
