@@ -245,6 +245,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== read: identifier and readonly checks =="
+( echo x | { read "a b"; echo "st=$?"; } )
+( readonly x=1; echo new | { read x; echo "st=$? x=$x"; } )
+( readonly y; echo new | { read z y; echo "st=$? y=$y z=$z"; } )
+( readonly REPLY; echo new | { read; echo "st=$?"; } )
+
 echo "== cd: arguments and CDPATH =="
 ( cd /tmp / ); echo "st=$?"
 ( cd "" ); echo "st=$?"

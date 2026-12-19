@@ -46,9 +46,15 @@ static int is_ifs(const char *ifs, char c)
 	return strchr(ifs, c) != NULL;
 }
 
-static void set_var_str(shell *sh, const char *name, const char *val)
+static int set_var_str(shell *sh, const char *name, const char *val)
 {
+	var *v = var_find(sh->scope, name);
+	if (v && (v->attrs & V_READONLY)) {
+		warnx_("%s: readonly variable", name);
+		return 1;
+	}
 	assign_name_value(sh, name, val);
+	return 0;
 }
 
 static void clear_var_array(var *v)
@@ -74,9 +80,10 @@ static void strip_escapes(char *s)
 	*d = 0;
 }
 
-static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr,
-			  int no_split)
+static int assign_fields(shell *sh, char *line, int nnames, char **names, var *arr,
+			 int no_split)
 {
+	int st = 0;
 	/* copy: assigning to a variable may free the IFS value */
 	const char *ifs_env = no_split ? "" : var_get_str(sh->scope, "IFS");
 	char *ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
@@ -145,7 +152,7 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 				       is_ifs(ifs, val[vl - 1]) && is_ifs_ws_char(val[vl - 1]))
 					vl--;
 				char *s = xstrndup(val, vl);
-				set_var_str(sh, names[i], s);
+				st |= set_var_str(sh, names[i], s);
 				free(s);
 				break;
 			}
@@ -154,11 +161,11 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 				p++;
 			char save = *p;
 			*p = 0;
-			set_var_str(sh, names[i], start);
+			st |= set_var_str(sh, names[i], start);
 			*p = save;
 			if (!*p) {
 				for (int k = i + 1; k < nnames; k++)
-					set_var_str(sh, names[k], "");
+					st |= set_var_str(sh, names[k], "");
 				break;
 			}
 			if (is_ifs_ws_char(*p)) {
@@ -175,6 +182,7 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 	free(prot);
 	free(clean);
 	free(ifs_copy);
+	return st;
 }
 
 int bi_read(shell *sh, int argc, char **argv)
@@ -283,6 +291,28 @@ int bi_read(shell *sh, int argc, char **argv)
 
 	if (bad)
 		return 1;
+	for (int i = argi; i < argc; i++) {
+		const char *s = argv[i];
+		int ok = s[0] == '_' || isalpha((unsigned char)s[0]);
+		for (s++; ok && *s && *s != '['; s++)
+			if (!(*s == '_' || isalnum((unsigned char)*s)))
+				ok = 0;
+		if (!ok) {
+			warnx_("read: `%s': not a valid identifier", argv[i]);
+			return 1;
+		}
+	}
+	if (arrayname) {
+		const char *s = arrayname;
+		int ok = s[0] == '_' || isalpha((unsigned char)s[0]);
+		for (s++; ok && *s && *s != '['; s++)
+			if (!(*s == '_' || isalnum((unsigned char)*s)))
+				ok = 0;
+		if (!ok) {
+			warnx_("read: `%s': not a valid identifier", arrayname);
+			return 1;
+		}
+	}
 	if (timeout_ms < 0) {
 		const char *tm = var_get_str(sh->scope, "TMOUT");
 		if (tm && *tm) {
@@ -428,22 +458,31 @@ int bi_read(shell *sh, int argc, char **argv)
 		arr->attrs |= V_ARRAY;
 	}
 	int nnames = argc - argi;
+	int ast = 0;
 	if (exact && nnames > 0 && !arr) {
 		/* -N assigns the raw characters without field splitting */
 		strip_escapes(text);
-		assign_name_value(sh, argv[argi], text);
+		ast |= set_var_str(sh, argv[argi], text);
 		for (int i = 1; i < nnames; i++)
-			assign_name_value(sh, argv[argi + i], "");
+			ast |= set_var_str(sh, argv[argi + i], "");
 	} else if (nnames > 0 || arr) {
-		assign_fields(sh, text, nnames, argv + argi, arr, exact);
+		ast = assign_fields(sh, text, nnames, argv + argi, arr, exact);
 	} else {
 		strip_escapes(text);
-		assign_name_value(sh, "REPLY", text);
+		var *rv = var_find(sh->scope, "REPLY");
+		if (rv && (rv->attrs & V_READONLY)) {
+			warnx_("REPLY: readonly variable");
+			status = 2;
+		} else {
+			assign_name_value(sh, "REPLY", text);
+		}
 	}
 	free(text);
 
 	if (status)
 		return status;
+	if (ast)
+		return 1;
 	if (eof)
 		return 1; /* EOF before a complete line (bash) */
 	return 0;
