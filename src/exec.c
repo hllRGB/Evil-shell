@@ -40,6 +40,7 @@ static int exn_status(shell *sh)
 	case EXN_EXIT:
 	case EXN_ERREXIT:
 	case EXN_FATAL:
+	case EXN_ARITH:
 	case EXN_RETURN:
 		return sh->exn_code;
 	default:
@@ -69,6 +70,18 @@ void sh_cmd_error(shell *sh, int status, const char *fmt, ...)
 	va_end(ap);
 	fputc('\n', stderr);
 	sh_throw(sh, EXN_CMDERR, status, 0);
+}
+
+void sh_arith_error(shell *sh, const char *fmt, ...)
+{
+	va_list ap;
+	fflush(stdout);
+	fputs("evsh: ", stderr);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+	sh_throw(sh, EXN_ARITH, 1, 0);
 }
 
 /* ================= helpers ================= */
@@ -1697,6 +1710,28 @@ static int exec_node_inner(shell *sh, command *c)
 				st = exec_command(sh, c->u.list.right);
 			return st;
 		}
+		if (c->top_list && sh->resume_top) {
+			/* bash aborts the current input unit on arithmetic
+			 * errors; for file-like input the unit is one
+			 * top-level command, then reading continues */
+			exn_frame f;
+			f.prev = sh->exn;
+			f.redir_depth = g_save_n;
+			sh->exn = &f;
+			if (setjmp(f.jb) == 0) {
+				st = exec_command(sh, c->u.list.left);
+			} else {
+				unwind_redirects(f.redir_depth);
+				sh->exn = f.prev;
+				if (sh->exn_kind != EXN_ARITH)
+					rethrow(sh);
+				st = sh->exn_code;
+			}
+			sh->exn = f.prev;
+			if (c->u.list.right)
+				st = exec_command(sh, c->u.list.right);
+			return st;
+		}
 		st = exec_command(sh, c->u.list.left);
 		if (c->u.list.right)
 			st = exec_command(sh, c->u.list.right);
@@ -1753,7 +1788,7 @@ static int exec_node_inner(shell *sh, command *c)
 		int err = 0;
 		intmax_t v = arith_eval(sh, exp, &err);
 		if (err)
-			sh_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+			sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
 		return v == 0 ? 1 : 0;
 	}
@@ -2034,7 +2069,7 @@ static int run_text_current(shell *sh, const char *text)
 	return exec_text_core(sh, text);
 }
 
-static int exec_text_core_arena(shell *sh, const char *text, arena *reuse)
+static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_top_level)
 {
 	if (!text)
 		return 0;
@@ -2046,12 +2081,18 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse)
 	}
 	int save_keep = sh->arena_keep;
 	arena *save_arena = sh->cur_arena;
+	int save_resume = sh->resume_top;
 	sh->cur_arena = a;
 	sh->arena_keep = 0;
+	sh->resume_top = resume_top_level;
 
 	parser p;
 	parser_init(&p, a, text, strlen(text));
 	command *c = parse_script(&p);
+	if (c) {
+		for (command *q = c; q && q->type == CMD_LIST; q = q->u.list.left)
+			q->top_list = 1;
+	}
 	int st = 0;
 	if (!c) {
 		if (p.error[0]) {
@@ -2074,17 +2115,38 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse)
 	}
 	sh->cur_arena = save_arena;
 	sh->arena_keep = save_keep;
+	sh->resume_top = save_resume;
 	return st;
 }
 
 static int exec_text_core(shell *sh, const char *text)
 {
-	return exec_text_core_arena(sh, text, NULL);
+	return exec_text_core_arena(sh, text, NULL, 0);
 }
 
-int sh_exec_text_reuse(shell *sh, const char *text)
+int sh_exec_text_reuse(shell *sh, const char *text, int resume_top_level)
 {
-	return exec_text_core_arena(sh, text, &sh->main_arena);
+	return exec_text_core_arena(sh, text, &sh->main_arena, resume_top_level);
+}
+
+int sh_exec_text_eval(shell *sh, const char *text)
+{
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st = 0;
+	if (setjmp(f.jb) == 0) {
+		st = exec_text_core(sh, text);
+	} else {
+		unwind_redirects(f.redir_depth);
+		sh->exn = f.prev;
+		if (sh->exn_kind != EXN_ARITH)
+			rethrow(sh);
+		st = sh->exn_code;
+	}
+	sh->exn = f.prev;
+	return st;
 }
 
 int sh_exec_text(shell *sh, const char *text)
@@ -2150,7 +2212,7 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	sh->exn = &f;
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
-		st = exec_text_core(sh, text);
+		st = exec_text_core_arena(sh, text, NULL, 1);
 	} else {
 		unwind_redirects(f.redir_depth);
 		if (sh->exn_kind == EXN_RETURN) {

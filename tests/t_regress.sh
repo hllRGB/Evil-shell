@@ -95,6 +95,12 @@ i=0
 while ((i<1000)); do read _x < <(echo hi); ((i++)); done
 echo "fd-count-small=$([[ $(ls /proc/$$/fd | wc -l) -lt 20 ]] && echo yes || echo no)"
 
+echo "== arith: file mode resumes after error =="
+echo $((1/0))
+echo resumed-after-error
+eval 'echo $((1/0))'
+echo after-eval
+
 echo "== signal trap runs after command =="
 trap 'echo got-winch' WINCH
 kill -WINCH $$

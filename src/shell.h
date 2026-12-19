@@ -4,7 +4,7 @@
 #include "ast.h"
 #include "var.h"
 
-enum { EXN_NONE = 0, EXN_EXIT, EXN_RETURN, EXN_BREAK, EXN_CONTINUE, EXN_ERREXIT, EXN_FATAL, EXN_CMDERR };
+enum { EXN_NONE = 0, EXN_EXIT, EXN_RETURN, EXN_BREAK, EXN_CONTINUE, EXN_ERREXIT, EXN_FATAL, EXN_CMDERR, EXN_ARITH };
 
 typedef struct exn_frame {
 	jmp_buf jb;
@@ -101,6 +101,7 @@ typedef struct shell {
 
 	char *last_arg;
 	const char *funcname;
+	int resume_top; /* resume after arithmetic errors at top-level commands */
 
 	/* misc runtime state */
 	int subst_status;
@@ -114,5 +115,7 @@ typedef struct shell {
 void sh_error(shell *nonnull sh, int status, const char *nonnull fmt, ...) PRINTF_FMT(3, 4);
 /* like sh_error but only aborts the current command, not the shell */
 void sh_cmd_error(shell *nonnull sh, int status, const char *nonnull fmt, ...) PRINTF_FMT(3, 4);
+/* arithmetic error: aborts the current input unit (bash semantics) */
+void sh_arith_error(shell *nonnull sh, const char *nonnull fmt, ...) PRINTF_FMT(2, 3);
 
 #endif

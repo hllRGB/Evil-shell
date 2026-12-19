@@ -18,8 +18,12 @@ int sh_is_special_builtin(const char *nonnull name);
 func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
 void sh_unset_function(shell *nonnull sh, const char *nonnull name);
 int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interactive_mode);
-/* top-level entry: reuses the shell's persistent arena (flush after use) */
-int sh_exec_text_reuse(shell *nonnull sh, const char *nonnull text);
+/* top-level entry: reuses the shell's persistent arena (flush after use).
+ * resume_top_level: continue at the next top-level command after an
+ * arithmetic error (bash file/source semantics). */
+int sh_exec_text_reuse(shell *nonnull sh, const char *nonnull text, int resume_top_level);
+/* eval entry: arithmetic errors abort the eval text but not the caller */
+int sh_exec_text_eval(shell *nonnull sh, const char *nonnull text);
 int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);

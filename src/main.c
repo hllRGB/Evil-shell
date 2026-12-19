@@ -37,7 +37,7 @@ static char *read_file(const char *path)
 	return text;
 }
 
-static int run_top(shell *sh, const char *text)
+static int run_top(shell *sh, const char *text, int resume_top_level)
 {
 	exn_frame f;
 	f.prev = NULL;
@@ -45,7 +45,7 @@ static int run_top(shell *sh, const char *text)
 	sh->exn = &f;
 	int status = 0;
 	if (setjmp(f.jb) == 0) {
-		status = sh_exec_text_reuse(sh, text);
+		status = sh_exec_text_reuse(sh, text, resume_top_level);
 	} else {
 		sh_unwind_redirects(f.redir_depth);
 		switch (sh->exn_kind) {
@@ -53,6 +53,7 @@ static int run_top(shell *sh, const char *text)
 		case EXN_RETURN:
 		case EXN_ERREXIT:
 		case EXN_FATAL:
+		case EXN_ARITH:
 			status = sh->exn_code;
 			break;
 		default:
@@ -207,7 +208,7 @@ static int repl(shell *sh)
 			sb_init(&pending);
 			continue;
 		}
-		status = run_top(sh, pending.s);
+		status = run_top(sh, pending.s, 1);
 		sb_free(&pending);
 		sb_init(&pending);
 		if (sh->exn_kind == EXN_EXIT) {
@@ -302,18 +303,18 @@ int main(int argc, char **argv)
 
 	int status = 0;
 	if (cmd_string) {
-		status = run_top(&sh, command);
+		status = run_top(&sh, command, 0);
 	} else if (!force_stdin && i < argc) {
 		char *text = read_file(argv[i]);
 		if (!text)
 			return 127;
-		status = run_top(&sh, text);
+		status = run_top(&sh, text, 1);
 		free(text);
 	} else if (interactive) {
 		status = repl(&sh);
 	} else {
 		char *text = read_fd_all(0);
-		status = run_top(&sh, text);
+		status = run_top(&sh, text, 1);
 		free(text);
 	}
 

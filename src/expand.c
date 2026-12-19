@@ -1575,7 +1575,7 @@ static void expand_arith_part(expctx *e, const char *text, size_t len)
 	int err = 0;
 	intmax_t val = arith_eval(sh, exp, &err);
 	if (err)
-		sh_error(sh, 1, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+		sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 	free(exp);
 	char *s = itoa_s(val);
 	xf_puts(e->xf, s, e->in_dq);

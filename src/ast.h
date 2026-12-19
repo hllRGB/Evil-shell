@@ -150,7 +150,8 @@ typedef struct command command;
 struct command {
 	cmd_type type;
 	int line;
-	redirect *redirs; /* compound command redirections */
+	unsigned top_list : 1; /* direct child of the script's top-level list */
+	redirect *redirs;     /* compound command redirections */
 	union {
 		struct {
 			elem *elems;
