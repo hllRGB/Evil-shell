@@ -1,5 +1,6 @@
 # build output
 /build/
+/release-build/
 
 # unpacked reference sources (bash, dash, coreutils)
 /ref/

@@ -816,11 +816,15 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 			free(key);
 		} else {
 			int err = 0;
-			intmax_t idx = arith_eval(sh, sub, &err);
+			char *subexp = expand_to_string(sh, sub);
+			intmax_t idx = arith_eval(sh, subexp, &err);
+			if (err)
+				sh_error(sh, 1, "bad array subscript: %s", subexp);
+			free(subexp);
 			if (idx < 0)
 				idx += (intmax_t)v->array_len;
 			if (idx < 0)
-				idx = 0;
+				sh_error(sh, 1, "%s: bad array subscript", ai->name);
 			if (append) {
 				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
 				char *nv = str_concat(old, val);
@@ -1296,11 +1300,33 @@ static int exec_pipeline(shell *sh, command *c)
 
 /* ================= compound commands ================= */
 
+/* Run a command in a "tested" context: an arithmetic error becomes
+ * status 1 and execution continues (bash if/while/&&/|| behavior). */
+static int exec_catching_arith(shell *sh, command *c)
+{
+	exn_frame f;
+	f.prev = sh->exn;
+	f.redir_depth = g_save_n;
+	sh->exn = &f;
+	int st;
+	if (setjmp(f.jb) == 0) {
+		st = exec_command(sh, c);
+	} else {
+		unwind_redirects(f.redir_depth);
+		sh->exn = f.prev;
+		if (sh->exn_kind != EXN_ARITH)
+			rethrow(sh);
+		st = 1;
+	}
+	sh->exn = f.prev;
+	return st;
+}
+
 static int exec_if(shell *sh, command *c)
 {
 	int st;
 	sh->errexit_ignore++;
-	st = exec_command(sh, c->u.if_cmd.cond);
+	st = exec_catching_arith(sh, c->u.if_cmd.cond);
 	sh->errexit_ignore--;
 	if (st == 0)
 		return exec_command(sh, c->u.if_cmd.then_part);
@@ -1347,7 +1373,7 @@ static int exec_loop(shell *sh, command *c, int until)
 	for (;;) {
 		int cs;
 		sh->errexit_ignore++;
-		cs = exec_command(sh, c->u.loop.cond);
+		cs = exec_catching_arith(sh, c->u.loop.cond);
 		sh->errexit_ignore--;
 		if (until ? (cs == 0) : (cs != 0))
 			break;
@@ -1706,7 +1732,7 @@ static int exec_node_inner(shell *sh, command *c)
 	case CMD_ANDOR: {
 		int st;
 		sh->errexit_ignore++;
-		st = exec_command(sh, c->u.andor.left);
+		st = exec_catching_arith(sh, c->u.andor.left);
 		sh->errexit_ignore--;
 		if (c->u.andor.op == ANDOR_AND) {
 			if (st == 0)
@@ -1802,6 +1828,8 @@ static int exec_node_inner(shell *sh, command *c)
 		char *exp = expand_to_string(sh, c->u.arith.text);
 		int err = 0;
 		intmax_t v = arith_eval(sh, exp, &err);
+		if (err == 3)
+			sh_error(sh, 1, "attempted assignment to non-variable: %s", exp);
 		if (err)
 			sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
@@ -2152,7 +2180,7 @@ int sh_exec_text_eval(shell *sh, const char *text)
 	sh->exn = &f;
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
-		st = exec_text_core(sh, text);
+		st = exec_text_core_arena(sh, text, NULL, 1);
 	} else {
 		unwind_redirects(f.redir_depth);
 		sh->exn = f.prev;

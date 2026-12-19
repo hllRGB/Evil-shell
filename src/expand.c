@@ -563,8 +563,14 @@ static void assign_named(shell *sh, pref *r, const char *value)
 			int err = 0;
 			char *subexp = expand_to_string(sh, r->sub);
 			intmax_t idx = arith_eval(sh, subexp, &err);
+			if (err)
+				sh_error(sh, 1, "bad array subscript: %s", subexp);
 			free(subexp);
-			var_array_set(v, idx < 0 ? 0 : (size_t)idx, value);
+			if (idx < 0)
+				idx += (intmax_t)v->array_len;
+			if (idx < 0)
+				sh_error(sh, 1, "%s: bad array subscript", r->name);
+			var_array_set(v, (size_t)idx, value);
 		}
 	} else if (v->attrs & V_ARRAY) {
 		var_array_set(v, 0, value);
@@ -743,6 +749,8 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 			int err = 0;
 			char *subexp = expand_to_string(sh, usub);
 			intmax_t idx = arith_eval(sh, subexp, &err);
+			if (err)
+				sh_error(sh, 1, "bad array subscript: %s", subexp);
 			free(subexp);
 			if (v->attrs & V_ARRAY) {
 				if (idx < 0)
@@ -1183,6 +1191,8 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 		char *offexp = expand_to_string(sh, offtxt);
 		intmax_t off = arith_eval(sh, offexp, &err);
 		free(offexp);
+		if (err)
+			sh_error(sh, 1, "arithmetic syntax error in substring");
 		intmax_t llen = -1;
 		int has_len = 0;
 		if (lentxt) {
@@ -1190,6 +1200,8 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			llen = arith_eval(sh, lenexp, &err);
 			free(lenexp);
 			has_len = 1;
+			if (err)
+				sh_error(sh, 1, "arithmetic syntax error in substring");
 		}
 		free(offtxt);
 		free(lentxt);
@@ -1574,6 +1586,8 @@ static void expand_arith_part(expctx *e, const char *text, size_t len)
 	free(raw);
 	int err = 0;
 	intmax_t val = arith_eval(sh, exp, &err);
+	if (err == 3)
+		sh_error(sh, 1, "attempted assignment to non-variable: %s", exp);
 	if (err)
 		sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 	free(exp);

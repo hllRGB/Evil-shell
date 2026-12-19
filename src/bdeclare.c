@@ -204,9 +204,13 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 			int err = 0;
 			char *subexp = expand_to_string(sh, sub);
 			intmax_t idx = arith_eval(sh, subexp, &err);
+			if (err)
+				sh_error(sh, 1, "bad array subscript: %s", subexp);
 			free(subexp);
 			if (idx < 0)
-				idx = 0;
+				idx += (intmax_t)v->array_len;
+			if (idx < 0)
+				sh_error(sh, 1, "%s: bad array subscript", v->name);
 			if (append) {
 				char *old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
 				strbuf b;

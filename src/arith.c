@@ -93,6 +93,19 @@ static void a_next(ap *a)
 		while (isdigit((unsigned char)*r))
 			base = base * 10 + (*r++ - '0');
 		if (*r == '#' && r > q) {
+			/* validate the base like bash (C integer constant) */
+			char bbuf[32];
+			size_t blen = (size_t)(r - q);
+			if (blen >= sizeof(bbuf))
+				blen = sizeof(bbuf) - 1;
+			memcpy(bbuf, q, blen);
+			bbuf[blen] = '\0';
+			char *bend = NULL;
+			errno = 0;
+			long bv = strtol(bbuf, &bend, 0);
+			if (errno || !bend || *bend || bv < 2 || bv > 64)
+				a->err = 1;
+			base = bv;
 			r++;
 			int any = 0;
 			while (isalnum((unsigned char)*r) || *r == '@' || *r == '_') {
@@ -108,7 +121,8 @@ static void a_next(ap *a)
 				any = 1;
 				r++;
 			}
-			(void)any;
+			if (!any)
+				a->err = 1;
 			a->p = r;
 			a->t.type = AT_NUM;
 			a->t.num = v;
@@ -247,6 +261,9 @@ static intmax_t elem_value(ap *a, var *v, int has_idx, intmax_t idx, int is_asso
 	char *s = NULL;
 	if (is_assoc) {
 		s = var_assoc_get(v, key);
+	} else if (has_idx && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+		if (idx == 0)
+			s = v->value;
 	} else if (has_idx || (v->attrs & V_ARRAY)) {
 		intmax_t i = idx;
 		if (i < 0)
@@ -274,12 +291,19 @@ static void assign_lval(ap *a, aval *l, intmax_t val)
 	snprintf(buf, sizeof(buf), "%jd", val);
 	if (l->is_assoc) {
 		var_assoc_set(v, l->key, buf);
+	} else if (l->has_idx && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+		if (l->idx == 0) {
+			free(v->value);
+			v->value = xstrdup(buf);
+		} else {
+			var_array_set(v, (size_t)l->idx, buf);
+		}
 	} else if (l->has_idx || (v->attrs & (V_ARRAY | V_ASSOC))) {
 		intmax_t i = l->idx;
 		if (i < 0)
 			i += (intmax_t)v->array_len;
 		if (i < 0)
-			i = 0;
+			return; /* out of range: no write (bash: bad subscript) */
 		if (v->attrs & V_ASSOC)
 			var_assoc_set(v, buf, buf); /* unusual path */
 		else
@@ -423,11 +447,18 @@ static intmax_t ipow(intmax_t b, intmax_t e)
 
 static aval a_pow(ap *a)
 {
-	aval l = a_postfix(a);
+	aval l = a_unary(a);
 	if (a_is_op(a, "**")) {
 		a_next(a);
-		aval r = a_unary(a);
-		return (aval){ .val = ipow(l.val, r.val) };
+		aval r = a_pow(a);
+		if (r.val < 0) {
+			if (!a->err)
+				a->err = 1;
+			l.val = 0;
+		} else {
+			l.val = ipow(l.val, r.val);
+		}
+		l.lval = 0;
 	}
 	return l;
 }
@@ -463,16 +494,16 @@ static aval a_unary(ap *a)
 		assign_lval(a, &v, nv);
 		return (aval){ .val = nv };
 	}
-	return a_pow(a);
+	return a_postfix(a);
 }
 
 static aval a_mul(ap *a)
 {
-	aval l = a_unary(a);
+	aval l = a_pow(a);
 	while (a_is_op(a, "*") || a_is_op(a, "/") || a_is_op(a, "%")) {
 		char op = a->t.op[0];
 		a_next(a);
-		aval r = a_unary(a);
+		aval r = a_pow(a);
 		if (op == '*') {
 			l.val *= r.val;
 		} else if (op == '/') {
@@ -650,6 +681,7 @@ static aval a_ternary(ap *a)
 		a->noeval = 1;
 		a_ternary(a);
 		a->noeval = saved;
+		m.lval = 0; /* the result of ?: is not an lvalue */
 		return m;
 	}
 	int saved = a->noeval;
@@ -657,7 +689,9 @@ static aval a_ternary(ap *a)
 	a_assign(a);
 	a->noeval = saved;
 	a_expect_op(a, ":");
-	return a_ternary(a);
+	aval e = a_ternary(a);
+	e.lval = 0;
+	return e;
 }
 
 static int is_assign_op(const char *op)
@@ -715,8 +749,10 @@ static aval a_assign(ap *a)
 		} else {
 			nv = ipow(l.val, r.val);
 		}
-		if (!l.lval)
-			a->err = 1;
+		if (!l.lval) {
+			a->err = 3; /* assignment to non-variable: fatal */
+			return l;
+		}
 		assign_lval(a, &l, nv);
 		l.val = nv;
 		l.lval = 0;
