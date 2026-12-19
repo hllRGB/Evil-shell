@@ -1,6 +1,7 @@
 #include "cond.h"
 
 #include "arith.h"
+#include "builtins.h"
 #include "expand.h"
 #include "pattern.h"
 
@@ -227,29 +228,7 @@ static int file_test(const char *op, const char *arg)
 
 static int option_test(shell *sh, const char *name)
 {
-	if (!strcmp(name, "errexit"))
-		return sh->opt_errexit;
-	if (!strcmp(name, "nounset"))
-		return sh->opt_nounset;
-	if (!strcmp(name, "xtrace"))
-		return sh->opt_xtrace;
-	if (!strcmp(name, "verbose"))
-		return sh->opt_verbose;
-	if (!strcmp(name, "noglob"))
-		return sh->opt_noglob;
-	if (!strcmp(name, "pipefail"))
-		return sh->pipefail;
-	if (!strcmp(name, "posix"))
-		return sh->opt_posix;
-	if (!strcmp(name, "monitor"))
-		return sh->opt_monitor;
-	if (!strcmp(name, "noclobber"))
-		return sh->opt_noclobber;
-	if (!strcmp(name, "noexec"))
-		return sh->opt_noexec;
-	if (!strcmp(name, "physical"))
-		return sh->opt_physical;
-	return 0;
+	return shell_option_on(sh, name);
 }
 
 /* -v/-o/-R, shared with test(1); returns -1 for other operators */

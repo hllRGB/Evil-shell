@@ -288,6 +288,9 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+echo "== [[ -o ]] option set =="
+( set -a; [[ -o allexport ]]; echo "st=$?"; [[ -o hashall ]]; echo "st=$?"; [[ -o extglob ]]; echo "st=$?"; [[ -o nosuchopt ]]; echo "st=$?"; set +a )
+
 echo "== parse: keywords split by line continuation =="
 ( i\
 f true; th\

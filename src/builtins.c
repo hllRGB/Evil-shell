@@ -731,6 +731,11 @@ void setopt_all(shell *sh, strvec *out)
 			sv_push(out, xstrdup(option_names[i]));
 }
 
+int shell_option_on(shell *sh, const char *name)
+{
+	return setopt_on(sh, name);
+}
+
 static void print_options(shell *sh, int reusable)
 {
 	for (int i = 0; option_names[i]; i++) {

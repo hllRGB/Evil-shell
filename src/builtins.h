@@ -19,6 +19,8 @@ void shopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
 void setopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
 /* enabled set -o options, alphabetical (for $SHELLOPTS) */
 void setopt_all(shell *nonnull sh, strvec *nonnull out);
+/* state of one set -o option (unknown names are off) */
+int shell_option_on(shell *nonnull sh, const char *nonnull name);
 /* shared [[ ]]/test unary operators -v, -o, -R; -1 for others */
 int shell_unary_special(shell *nonnull sh, const char *nonnull op,
 			const char *nonnull arg, int *nullable error);
