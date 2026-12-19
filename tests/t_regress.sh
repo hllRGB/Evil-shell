@@ -254,6 +254,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== set: -P, -a, - keeps positionals =="
+( cd /bin; set -P; cd ..; pwd )
+( set -a; x_al=1; env | grep -c '^x_al=' )
+( set -- a b; set -; echo "n=$# 1=$1" )
+( set -- a b; set - c d; echo "n=$# 1=$1" )
+
 echo "== export -f =="
 ( f_ef(){ :; }; export -f f_ef; export -pf f_ef | grep -c 'declare -fx f_ef'; "$BASH" -c 'f_ef; echo ran'; export -nf f_ef; "$BASH" -c 'f_ef; echo st=$?' )
 

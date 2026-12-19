@@ -1350,6 +1350,8 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		free(v->value);
 		v->value = xstrdup(val);
 	}
+	if (sh->opt_allexport && v)
+		v->attrs |= V_EXPORT; /* set -a */
 	if (!strcmp(ai->name, "RANDOM"))
 		sh->rand_state = (unsigned)strtoul(val, NULL, 10) * 2654435761u + 1;
 	free(tmp);

@@ -329,7 +329,7 @@ static char *canon_logical(const char *path)
 
 int bi_cd(shell *sh, int argc, char **argv)
 {
-	int physical = 0;
+	int physical = -1; /* default: set -P */
 	int print = 0;
 	int i = 1;
 	for (; i < argc; i++) {
@@ -368,6 +368,8 @@ int bi_cd(shell *sh, int argc, char **argv)
 		}
 		print = 1;
 	}
+	if (physical < 0)
+		physical = sh->opt_physical; /* set -P */
 	/* logical current dir (bash -L default) */
 	const char *pwdv = var_get_str(sh->scope, "PWD");
 	struct stat pst, cst;
@@ -790,7 +792,9 @@ int bi_set(shell *sh, int argc, char **argv)
 		if (!strcmp(a, "-")) {
 			sh->opt_xtrace = 0;
 			sh->opt_verbose = 0;
-			set_positional(sh, argc - i - 1, argv + i + 1);
+			/* `set -' alone keeps the positional parameters */
+			if (i + 1 < argc)
+				set_positional(sh, argc - i - 1, argv + i + 1);
 			return 0;
 		}
 		if (a[0] != '-' && a[0] != '+')
