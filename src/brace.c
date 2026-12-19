@@ -391,8 +391,11 @@ static BRACE_LIST_T *expand_seqterm(BRACE_CTX_T *a, const char *s, size_t n)
 	if (numeric) {
 		if (!term_is_numeric(t, tlen))
 			return NULL;
-	} else if (flen != 1 || tlen != 1) {
-		return NULL;
+	} else {
+		/* char sequence: single alphabetic chars, not numeric endpoints */
+		if (term_is_numeric(t, tlen) || flen != 1 || tlen != 1 ||
+		    !isalpha((unsigned char)*f) || !isalpha((unsigned char)*t))
+			return NULL;
 	}
 
 	long long step = 1;
@@ -402,7 +405,11 @@ static BRACE_LIST_T *expand_seqterm(BRACE_CTX_T *a, const char *s, size_t n)
 			return NULL;
 		memcpy(buf, st, slen);
 		buf[slen] = '\0';
-		step = strtoll(buf, NULL, 10);
+		char *step_end = NULL;
+		errno = 0;
+		step = strtoll(buf, &step_end, 10);
+		if (errno || !step_end || *step_end != '\0')
+			return NULL; /* trailing garbage: not a sequence */
 		if (step == 0)
 			step = 1;
 	}
@@ -433,8 +440,7 @@ static BRACE_LIST_T *expand_seqterm(BRACE_CTX_T *a, const char *s, size_t n)
 		to = (long long)(unsigned char)*t;
 	}
 	/* direction comes from from/to; magnitude from |step| */
-	if (to < from)
-		step = -labs((long)step);
+	step = (to >= from ? 1 : -1) * (step < 0 ? -step : step);
 
 	long long cnt;
 	long long mag = step < 0 ? -step : step;

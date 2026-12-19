@@ -477,17 +477,21 @@ static aval a_mul(ap *a)
 			l.val *= r.val;
 		} else if (op == '/') {
 			if (r.val == 0) {
-				if (!a->err)
+				if (!a->err && !a->noeval)
 					a->err = 2;
 				l.val = 0;
+			} else if (l.val == INTMAX_MIN && r.val == -1) {
+				l.val = INTMAX_MIN; /* avoid SIGFPE; bash wraps */
 			} else {
 				l.val /= r.val;
 			}
 		} else {
 			if (r.val == 0) {
-				if (!a->err)
+				if (!a->err && !a->noeval)
 					a->err = 2;
 				l.val = 0;
+			} else if (l.val == INTMAX_MIN && r.val == -1) {
+				l.val = 0; /* bash: INTMAX_MIN % -1 == 0 */
 			} else {
 				l.val %= r.val;
 			}
