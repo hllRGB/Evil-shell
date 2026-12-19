@@ -1715,6 +1715,14 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 		sh_error(sh, 2, "bad substitution: `${%s'", inner);
 	pref r;
 	sh_param_parse(inner, n, &r);
+	if (n == 0)
+		sh_error(sh, 1, "bad substitution: ${}");
+	if (r.length && r.op_start < n) {
+		char opx[3];
+		sh_param_op(inner, n, r.op_start, opx);
+		if (opx[0])
+			sh_error(sh, 1, "bad substitution: ${%s}", inner);
+	}
 	int at = 0, star = 0;
 	char *indirect_name = NULL;
 
@@ -1853,6 +1861,8 @@ static void check_nounset(expctx *e, const char *name, const char *inner, size_t
 
 static void expand_param_part(expctx *e, word_part *part)
 {
+	if (part->u.param.len == 0)
+		sh_error(e->sh, 1, "bad substitution: ${}");
 	if (part->u.param.length || part->u.param.indirect) {
 		/* length/indirect logic lives in the text path */
 		expand_param(e, part->u.param.text, part->u.param.len, 1);
