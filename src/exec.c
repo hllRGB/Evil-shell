@@ -468,6 +468,18 @@ static int memfd_content(const char *content)
 	return fd;
 }
 
+static int noclobber_check(shell *sh, const char *name)
+{
+	if (!sh->opt_noclobber)
+		return 0;
+	struct stat st;
+	if (stat(name, &st) == 0 && S_ISREG(st.st_mode)) {
+		warnx_("%s: cannot overwrite existing file", name);
+		return -1;
+	}
+	return 0;
+}
+
 static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 {
 	fflush(NULL);
@@ -489,13 +501,9 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				target = target < 0 ? 0 : target;
 			} else if (r->type == REDIR_OUT) {
 				flags = O_WRONLY | O_CREAT | O_TRUNC;
-				if (sh->opt_noclobber) {
-					struct stat st;
-					if (stat(name, &st) == 0 && S_ISREG(st.st_mode)) {
-						warnx_("%s: cannot overwrite existing file", name);
-						free(name);
-						return -1;
-					}
+				if (noclobber_check(sh, name) < 0) {
+					free(name);
+					return -1;
 				}
 				target = target < 0 ? 1 : target;
 			} else if (r->type == REDIR_APPEND) {
@@ -538,6 +546,10 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 			char *name = expand_redirect_target(sh, r->target, 1);
 			if (!name)
 				return -1;
+			if (r->type == REDIR_OUT_ERR && noclobber_check(sh, name) < 0) {
+				free(name);
+				return -1;
+			}
 			int flags = O_WRONLY | O_CREAT | (r->type == REDIR_APPEND_ERR ? O_APPEND : O_TRUNC);
 			int ofd = open(name, flags | O_CLOEXEC, 0666);
 			if (ofd < 0) {
@@ -589,6 +601,10 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 				}
 			} else if (r->type == REDIR_DUP_OUT) {
 				/* bash: >&file == >file 2>&1 */
+				if (noclobber_check(sh, name) < 0) {
+					free(name);
+					return -1;
+				}
 				int ofd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
 				if (ofd < 0) {
 					warnx_("%s: %s", name, strerror(errno));

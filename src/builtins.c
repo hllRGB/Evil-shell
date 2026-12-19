@@ -223,7 +223,11 @@ int bi_echo(shell *sh, int argc, char **argv)
 	}
 	if (newline && !stop)
 		putchar('\n');
-	fflush(stdout);
+	if (fflush(stdout) != 0 || ferror(stdout)) {
+		warnx_("echo: write error: %s", strerror(errno));
+		clearerr(stdout);
+		return 1;
+	}
 	return 0;
 }
 

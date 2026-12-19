@@ -325,6 +325,10 @@ done:
 			fwrite(out.s, 1, out.len, stdout);
 	}
 	sb_free(&out);
-	fflush(stdout);
+	if (fflush(stdout) != 0 || ferror(stdout)) {
+		warnx_("printf: write error: %s", strerror(errno));
+		clearerr(stdout);
+		return 1;
+	}
 	return 0;
 }
