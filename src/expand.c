@@ -7,6 +7,8 @@
 
 #include <glob.h>
 #include <pwd.h>
+#include <wchar.h>
+#include <wctype.h>
 
 /* ================= xfields ================= */
 
@@ -876,7 +878,7 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 				best = bd[i];
 				break;
 			}
-		if (best != SIZE_MAX && best != 0) {
+		if (best != SIZE_MAX) {
 			sb_puts(&out, repl);
 			sb_puts(&out, s + best);
 			free(s);
@@ -895,7 +897,7 @@ static void replace_pat(shell *sh, char **sp, const char *pat, const unsigned ch
 				best = bd[i];
 				break;
 			}
-		if (best != SIZE_MAX && best != total) {
+		if (best != SIZE_MAX) {
 			sb_putn(&out, s, best);
 			sb_puts(&out, repl);
 			free(s);
@@ -1055,6 +1057,79 @@ static char *oparg_pattern(expctx *e, word *argword, const char *fallback, size_
 	char *r = expand_pattern(e->sh, t, q);
 	free(t);
 	return r;
+}
+
+/* convert one multibyte character (upper/lower); *adv = bytes consumed */
+static char *mb_convert_char(const char *p, size_t *adv, int upper)
+{
+	mbstate_t st;
+	memset(&st, 0, sizeof(st));
+	wchar_t wc;
+	size_t r = mbrtowc(&wc, p, MB_CUR_MAX, &st);
+	if (r == (size_t)-1 || r == (size_t)-2 || r == 0) {
+		*adv = 1;
+		char *o = xmalloc(2);
+		o[0] = upper ? (char)toupper((unsigned char)*p) : (char)tolower((unsigned char)*p);
+		o[1] = 0;
+		return o;
+	}
+	*adv = r;
+	wchar_t nwc = upper ? towupper(wc) : towlower(wc);
+	char tmp[MB_LEN_MAX * 2];
+	mbstate_t ost;
+	memset(&ost, 0, sizeof(ost));
+	size_t w = wcrtomb(tmp, nwc, &ost);
+	if (w == (size_t)-1)
+		return xstrndup(p, r);
+	tmp[w] = 0;
+	return xstrdup(tmp);
+}
+
+static char *case_convert_str(const char *s, int upper, int all)
+{
+	strbuf b;
+	sb_init(&b);
+	const char *p = s;
+	while (*p) {
+		size_t used = 0;
+		char *conv = mb_convert_char(p, &used, upper);
+		sb_puts(&b, conv);
+		free(conv);
+		p += used;
+		if (!all) {
+			sb_puts(&b, p);
+			break;
+		}
+	}
+	return sb_finish(&b);
+}
+
+/* $'...' style quoting for values with control characters */
+static char *ansi_c_quote(const char *s)
+{
+	strbuf b;
+	sb_init(&b);
+	sb_puts(&b, "$'");
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		switch (*p) {
+		case '\n': sb_puts(&b, "\\n"); break;
+		case '\t': sb_puts(&b, "\\t"); break;
+		case '\r': sb_puts(&b, "\\r"); break;
+		case '\a': sb_puts(&b, "\\a"); break;
+		case '\b': sb_puts(&b, "\\b"); break;
+		case '\f': sb_puts(&b, "\\f"); break;
+		case '\v': sb_puts(&b, "\\v"); break;
+		case '\\': sb_puts(&b, "\\\\"); break;
+		case '\'': sb_puts(&b, "\\'"); break;
+		default:
+			if (*p < 0x20 || *p == 0x7f)
+				sb_printf(&b, "\\%03o", *p);
+			else
+				sb_putc(&b, *p);
+		}
+	}
+	sb_puts(&b, "'");
+	return sb_finish(&b);
 }
 
 static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *argword,
@@ -1239,13 +1314,16 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			intmax_t o = off;
 			if (o < 0)
 				o += len;
-			if (o < 0)
-				o = 0;
 			intmax_t cnt = has_len ? llen : len - o;
-			if (cnt < 0)
-				cnt = len - o + cnt;
-			if (cnt < 0)
+			if (o < 0) {
+				/* offset before start: empty */
+				o = len;
 				cnt = 0;
+			} else if (cnt < 0) {
+				cnt = len - o + cnt;
+				if (cnt < 0)
+					sh_error(sh, 1, "substring expression < 0");
+			}
 			if (o > len)
 				o = len;
 			if (o + cnt > len)
@@ -1264,10 +1342,14 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			if (o < 0)
 				o += len;
 			intmax_t cnt = has_len ? llen : len - o;
-			if (cnt < 0)
+			if (o < 0) {
+				o = len;
+				cnt = 0;
+			} else if (cnt < 0) {
 				cnt = len - o + cnt;
-			if (o < 0)
-				o = 0;
+				if (cnt < 0)
+					sh_error(sh, 1, "substring expression < 0");
+			}
 			if (o > len)
 				o = len;
 			if (cnt < 0)
@@ -1400,6 +1482,9 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 							snprintf(buf, sizeof(buf), "%zu", k);
 							pval_push(&keys, buf);
 						}
+				} else if (v->value) {
+					/* scalar counts as a one-element array */
+					pval_push(&keys, "0");
 				}
 			}
 			at = !strcmp(r.sub, "@");
@@ -1435,8 +1520,8 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 			indirect_name = xstrdup(tmp.v[0]);
 		pval_free(&tmp);
 		if (!indirect_name) {
-			/* unset: behaves as unset variable with empty name */
-			indirect_name = xstrdup("");
+			/* bash: invalid indirect expansion is a fatal error */
+			sh_error(sh, 1, "%s: invalid indirect expansion", r.name);
 		}
 		/* ${!ref} where the value is name[sub] */
 		if (indirect_name && !r.has_sub) {

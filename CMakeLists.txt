@@ -41,6 +41,14 @@ add_custom_target(check
   COMMENT "Running bash differential tests"
   VERBATIM)
 
+# bash's own test suite (needs the unpacked bash source in ref/)
+add_custom_target(check-bash
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bash_suite.sh $<TARGET_FILE:evsh>
+  DEPENDS evsh
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  COMMENT "Running bash's own test suite against evsh"
+  VERBATIM)
+
 # GNU readline for the interactive REPL (optional but expected here)
 find_path(READLINE_INCLUDE_DIR readline/readline.h)
 find_library(READLINE_LIBRARY readline)

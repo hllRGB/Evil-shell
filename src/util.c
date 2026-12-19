@@ -497,7 +497,7 @@ char *ansi_c_decode(const char *p, const char *end, const char **out_end)
 	sb_init(&b);
 	while (p < end) {
 		if (*p == '\\' && p + 1 < end) {
-			char tmp[8] = { '\\', p[1], 0, 0, 0, 0, 0, 0 };
+			char tmp[16] = { '\\', p[1], 0, 0, 0, 0, 0, 0 };
 			p += 2;
 			/* let decode_escapes handle it, including octal/x/u digits */
 			const char *q = p;

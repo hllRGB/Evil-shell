@@ -61,9 +61,10 @@ static void clear_var_array(var *v)
 
 static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
 {
-	const char *ifs = var_get_str(sh->scope, "IFS");
-	if (!ifs)
-		ifs = " \t\n";
+	/* copy: assigning to a variable may free the IFS value */
+	const char *ifs_env = var_get_str(sh->scope, "IFS");
+	char *ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
+	const char *ifs = ifs_copy;
 	char *p = line;
 
 	if (arr) {
@@ -83,6 +84,7 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 			var_array_set(arr, idx++, start);
 			*p = save;
 		}
+		free(ifs_copy);
 		return;
 	}
 
@@ -107,6 +109,7 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 		set_var_str(sh, names[i], start);
 		*p = save;
 	}
+	free(ifs_copy);
 }
 
 int bi_read(shell *sh, int argc, char **argv)

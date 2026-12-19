@@ -7,9 +7,9 @@
 static int t_unary(const char *op, const char *arg)
 {
 	struct stat st;
-	char o = op[1];
 	if (op[0] != '-' || !op[1] || op[2])
 		return -1;
+	char o = op[1];
 	switch (o) {
 	case 'a':
 	case 'e':
