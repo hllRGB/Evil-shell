@@ -188,6 +188,12 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== shopt: option handling =="
+( shopt -su extglob ); echo "st=$?"
+( shopt -s nosuch ); echo "st=$?"
+( shopt -q; echo "q=$?" )
+( shopt -z ); echo "st=$?"
+
 echo "== getopts: OPTIND reset and clamp =="
 ( set -- -ab; getopts ab o; OPTIND=1; getopts ab o; echo $o )
 ( set -- -ab; getopts ab o; getopts ab o; echo $o )

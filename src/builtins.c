@@ -837,9 +837,9 @@ static int *shopt_ptr(shell *sh, const char *name)
 
 int bi_shopt(shell *sh, int argc, char **argv)
 {
-	int mode = 0; /* 0 list, 1 set, 2 unset, 3 quiet */
-	int printable = 0;
-	int set_o_mode = 0;
+	int action = 0; /* 0 list, 1 set, 2 unset */
+	int quiet = 0, printable = 0, set_o_mode = 0;
+	int s_seen = 0, u_seen = 0;
 	int i = 1;
 	for (; i < argc; i++) {
 		if (argv[i][0] != '-' || !argv[i][1])
@@ -850,30 +850,49 @@ int bi_shopt(shell *sh, int argc, char **argv)
 		}
 		for (char *q = argv[i] + 1; *q; q++) {
 			switch (*q) {
-			case 's': mode = 1; break;
-			case 'u': mode = 2; break;
-			case 'q': mode = 3; break;
+			case 's': action = 1; s_seen = 1; break;
+			case 'u': action = 2; u_seen = 1; break;
+			case 'q': quiet = 1; break;
 			case 'p': printable = 1; break;
 			case 'o': set_o_mode = 1; break;
-			default: break;
+			default:
+				warnx_("shopt: -%c: invalid option", *q);
+				return 2;
 			}
 		}
 	}
+	if (s_seen && u_seen) {
+		warnx_("shopt: cannot set and unset shell options simultaneously");
+		return 1;
+	}
 	if (i >= argc) {
 		if (set_o_mode) {
-			print_options(sh, printable);
+			if (!quiet)
+				print_options(sh, printable);
 			return 0;
 		}
 		for (int k = 0;; k++) {
 			struct shopt_entry e = shopt_table(sh, k);
 			if (!e.name)
 				break;
+			if (action == 1 && !*e.ptr)
+				continue;
+			if (action == 2 && *e.ptr)
+				continue;
+			if (quiet)
+				continue;
 			if (printable)
 				printf("shopt -%s %s\n", *e.ptr ? "s" : "u", e.name);
 			else
 				printf("%-24s %s\n", e.name, *e.ptr ? "on" : "off");
 		}
 		for (extra_opt *e = g_extra_opts; e; e = e->next) {
+			if (action == 1 && !e->on)
+				continue;
+			if (action == 2 && e->on)
+				continue;
+			if (quiet)
+				continue;
 			if (printable)
 				printf("shopt -%s %s\n", e->on ? "s" : "u", e->name);
 			else
@@ -885,17 +904,17 @@ int bi_shopt(shell *sh, int argc, char **argv)
 	for (; i < argc; i++) {
 		int *p = set_o_mode ? set_option_ptr(sh, argv[i]) : shopt_ptr(sh, argv[i]);
 		if (!p)
-			p = extra_opt_ptr(argv[i], mode != 0);
+			p = extra_opt_ptr(argv[i], 0); /* never invent options */
 		if (!p) {
 			warnx_("shopt: %s: invalid shell option name", argv[i]);
 			status = 1;
 			continue;
 		}
-		if (mode == 1)
+		if (action == 1) {
 			*p = 1;
-		else if (mode == 2)
+		} else if (action == 2) {
 			*p = 0;
-		else if (mode == 3) {
+		} else if (quiet) {
 			if (!*p)
 				status = 1;
 		} else {
