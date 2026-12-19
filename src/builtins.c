@@ -142,6 +142,25 @@ int bi_false(shell *sh, int argc, char **argv)
 	return 1;
 }
 
+static void put_utf8(unsigned long cp)
+{
+	if (cp < 0x80) {
+		putchar((int)cp);
+	} else if (cp < 0x800) {
+		putchar((int)(0xC0 | (cp >> 6)));
+		putchar((int)(0x80 | (cp & 0x3F)));
+	} else if (cp < 0x10000) {
+		putchar((int)(0xE0 | (cp >> 12)));
+		putchar((int)(0x80 | ((cp >> 6) & 0x3F)));
+		putchar((int)(0x80 | (cp & 0x3F)));
+	} else {
+		putchar((int)(0xF0 | ((cp >> 18) & 0x07)));
+		putchar((int)(0x80 | ((cp >> 12) & 0x3F)));
+		putchar((int)(0x80 | ((cp >> 6) & 0x3F)));
+		putchar((int)(0x80 | (cp & 0x3F)));
+	}
+}
+
 static int echo_escapes(const char *s)
 {
 	while (*s) {
@@ -151,8 +170,10 @@ static int echo_escapes(const char *s)
 		}
 		s++;
 		char c = *s;
-		if (!c)
+		if (!c) {
+			putchar('\\'); /* trailing backslash is kept */
 			break;
+		}
 		s++;
 		switch (c) {
 		case 'a': putchar('\a'); break;
@@ -183,7 +204,31 @@ static int echo_escapes(const char *s)
 				s++;
 				k++;
 			}
-			putchar(v);
+			if (k == 0) {
+				/* no hex digits: passed through (bash) */
+				putchar('\\');
+				putchar('x');
+			} else {
+				putchar(v);
+			}
+			break;
+		}
+		case 'u':
+		case 'U': {
+			int max = c == 'u' ? 4 : 8;
+			unsigned long v = 0;
+			int k = 0;
+			while (k < max && isxdigit((unsigned char)*s)) {
+				v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower((unsigned char)*s) - 'a' + 10);
+				s++;
+				k++;
+			}
+			if (k == 0) {
+				putchar('\\');
+				putchar(c);
+			} else {
+				put_utf8(v);
+			}
 			break;
 		}
 		default:

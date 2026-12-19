@@ -188,6 +188,12 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== echo: escapes =="
+echo -e '\x' | od -An -c
+echo -e 'a\' | od -An -c
+echo -e '\u00e9 \U0001F600 \u \U'
+echo -e '\x41 \0101'
+
 echo "== eval: -- and options =="
 eval -- echo hi
 eval -; echo "st=$?"
