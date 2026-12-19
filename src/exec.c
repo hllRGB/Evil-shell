@@ -1498,6 +1498,9 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	}
 	arr_save ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
 	arr_save fnsv = arr_push(sh, "FUNCNAME", fn->name);
+	char lbuf[32];
+	snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
+	arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
 		st = exec_command(sh, fn->body);
@@ -1520,12 +1523,14 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			procsub_close(sh, pmark);
 			arr_pop(sh, &ssv);
 			arr_pop(sh, &fnsv);
+			arr_pop(sh, &lsv);
 			rethrow(sh);
 		}
 	}
 	sh->exn = f.prev;
 	arr_pop(sh, &ssv);
 	arr_pop(sh, &fnsv);
+	arr_pop(sh, &lsv);
 	if (fsaved)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);
@@ -3088,6 +3093,9 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	/* push BASH_SOURCE[0] = path and FUNCNAME[0] = source */
 	arr_save ssv = arr_push(sh, "BASH_SOURCE", path);
 	arr_save fnsv = arr_push(sh, "FUNCNAME", "source");
+	char lbuf[32];
+	snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
+	arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
 
 	sh->source_depth++;
 	exn_frame f;
@@ -3110,6 +3118,7 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 			}
 			arr_pop(sh, &ssv);
 			arr_pop(sh, &fnsv);
+			arr_pop(sh, &lsv);
 			free(text);
 			rethrow(sh);
 		}
@@ -3122,6 +3131,7 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	}
 	arr_pop(sh, &ssv);
 	arr_pop(sh, &fnsv);
+	arr_pop(sh, &lsv);
 	free(text);
 	return st;
 }

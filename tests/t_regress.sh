@@ -188,6 +188,13 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== BASH_LINENO =="
+f_bl(){ echo "L0=${BASH_LINENO[0]}"; }
+f_bl
+g_bl(){ echo "g0=${BASH_LINENO[0]} g1=${BASH_LINENO[1]}"; }
+f2_bl(){ g_bl; }
+f2_bl
+
 echo "== BASH_SUBSHELL =="
 echo $BASH_SUBSHELL
 ( echo $BASH_SUBSHELL; ( echo $BASH_SUBSHELL ) )
