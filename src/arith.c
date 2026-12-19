@@ -117,7 +117,8 @@ static void a_next(ap *a)
 		if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
 			q += 2;
 			while (isxdigit((unsigned char)*q)) {
-				v = v * 16 + digit_val((unsigned char)*q);
+				v = v * 16 + (isdigit((unsigned char)*q) ? *q - '0'
+								       : tolower((unsigned char)*q) - 'a' + 10);
 				q++;
 			}
 		} else if (q[0] == '0' && isdigit((unsigned char)q[1])) {

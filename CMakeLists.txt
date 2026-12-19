@@ -32,6 +32,15 @@ add_custom_target(analyze
   COMMENT "Running clang static analyzer"
   VERBATIM)
 
+# bash differential regression tests
+file(GLOB EVSH_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/t_*.sh)
+add_custom_target(check
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_diff.sh $<TARGET_FILE:evsh> ${EVSH_TESTS}
+  DEPENDS evsh
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+  COMMENT "Running bash differential tests"
+  VERBATIM)
+
 # GNU readline for the interactive REPL (optional but expected here)
 find_path(READLINE_INCLUDE_DIR readline/readline.h)
 find_library(READLINE_LIBRARY readline)
