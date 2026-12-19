@@ -23,24 +23,25 @@ static int attr_bit(char c)
 static void attr_letters(int attrs, char *buf, size_t n)
 {
 	size_t k = 0;
+	/* bash's order: a A f i n r t x c l u */
 	if (attrs & V_ASSOC)
 		buf[k++] = 'A';
 	else if (attrs & V_ARRAY)
 		buf[k++] = 'a';
 	if (attrs & V_INTEGER)
 		buf[k++] = 'i';
-	if (attrs & V_LOWER)
-		buf[k++] = 'l';
 	if (attrs & V_NAMEREF)
 		buf[k++] = 'n';
 	if (attrs & V_READONLY)
 		buf[k++] = 'r';
 	if (attrs & V_TRACE)
 		buf[k++] = 't';
-	if (attrs & V_UPPER)
-		buf[k++] = 'u';
 	if (attrs & V_EXPORT)
 		buf[k++] = 'x';
+	if (attrs & V_LOWER)
+		buf[k++] = 'l';
+	if (attrs & V_UPPER)
+		buf[k++] = 'u';
 	buf[k] = 0;
 	(void)n;
 }
@@ -91,31 +92,40 @@ static void print_decl(var *v)
 	char letters[16];
 	attr_letters(v->attrs, letters, sizeof(letters));
 	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
-	if (v->attrs & V_ARRAY) {
-		if (v->array_len) {
-			printf("=(");
-			int first = 1;
-			for (size_t i = 0; i < v->array_len; i++) {
-				if (!v->array[i])
-					continue;
-				if (!first)
-					putchar(' ');
-				first = 0;
-				printf("[%zu]=", i);
-				print_quoted(v->array[i]);
-			}
-			printf(")");
-		}
-	} else if (v->attrs & V_ASSOC) {
-		if (v->assoc_len) {
-			printf("=(");
-			for (size_t i = 0; i < v->assoc_len; i++) {
-				printf("[%s]=", v->assoc[i].key);
-				print_quoted(v->assoc[i].val);
+	if ((v->attrs & V_ARRAY) && v->array_len) {
+		printf("=(");
+		int first = 1;
+		for (size_t i = 0; i < v->array_len; i++) {
+			if (!v->array[i])
+				continue;
+			if (!first)
 				putchar(' ');
-			}
-			printf(")");
+			first = 0;
+			printf("[%zu]=", i);
+			print_quoted(v->array[i]);
 		}
+		printf(")");
+	} else if ((v->attrs & V_ASSOC) && v->assoc_len) {
+		printf("=(");
+		for (size_t i = 0; i < v->assoc_len; i++) {
+			const char *key = v->assoc[i].key;
+			int plain = 1;
+			for (const char *p = key; *p; p++)
+				if (!isalnum((unsigned char)*p) && !strchr("_.-", *p)) {
+					plain = 0;
+					break;
+				}
+			putchar('[');
+			if (plain)
+				fputs(key, stdout);
+			else
+				print_quoted(key);
+			putchar(']');
+			putchar('=');
+			print_quoted(v->assoc[i].val);
+			putchar(' ');
+		}
+		printf(")");
 	} else if (v->value) {
 		putchar('=');
 		print_quoted(v->value);
@@ -473,7 +483,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		if (argi >= argc) {
 			for (func_entry *f = sh->functions; f; f = f->next) {
 				if (func_name_only)
-					printf("%s\n", f->name);
+					printf("declare -f %s\n", f->name);
 				else
 					sh_print_func_def(f);
 			}
@@ -485,10 +495,14 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 				status = 1;
 				continue;
 			}
-			if (func_name_only)
-				printf("%s\n", f->name);
-			else
+			if (func_name_only) {
+				if (print_mode)
+					printf("declare -f %s\n", f->name);
+				else
+					printf("%s\n", f->name);
+			} else {
 				sh_print_func_def(f);
+			}
 		}
 		return status;
 	}
@@ -580,6 +594,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		/* plain name */
 		v = declare_target(sh, arg, &scope, global, !print_mode, print_mode || (set_mask & V_NAMEREF));
 		if (!v) {
+			if (print_mode)
+				warnx_("declare: %s: not found", arg);
 			status = 1;
 			continue;
 		}

@@ -188,6 +188,12 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== declare: -p/-F formats =="
+( declare -A A=(["a b"]=v); declare -p A )
+( declare -xl x=ABC; declare -p x )
+( f_df(){ :; }; declare -F f_df; declare -pF f_df )
+( declare -p nope ); echo "st=$?"
+
 echo "== select: menu, PS3, EOF =="
 ( printf '1\n2\n' | { select x in a b; do echo "x=$x"; [ "$x" = b ] && break; done; } )
 ( printf '' | { select x in a b; do :; done; }; echo "st=$?" )
