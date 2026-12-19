@@ -2455,7 +2455,31 @@ static void glob_walk(shell *sh, const char *pat, const unsigned char *q, const 
 		} else if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob) {
 			continue;
 		}
-		int m = sh->shopt_extglob ? sh_match_extglob(comp, cq, nm) : sh_match(comp, cq, nm);
+		/* nocaseglob only affects components with pattern magic:
+		 * literal components are used verbatim (bash/glibc) */
+		int magic = strpbrk(comp, "*?[") != NULL;
+		if (sh->shopt_extglob && !magic)
+			for (const char *mp = comp; *mp; mp++)
+				if (strchr("@+!?", *mp) && mp[1] == '(') {
+					magic = 1;
+					break;
+				}
+		int m;
+		if (sh->shopt_nocaseglob && magic) {
+			char *lc = xstrdup(comp);
+			char *ln = xstrdup(nm);
+			for (char *z = lc; *z; z++)
+				*z = (char)tolower((unsigned char)*z);
+			for (char *z = ln; *z; z++)
+				*z = (char)tolower((unsigned char)*z);
+			m = sh->shopt_extglob ? sh_match_extglob(lc, cq, ln)
+					      : sh_match(lc, cq, ln);
+			free(lc);
+			free(ln);
+		} else {
+			m = sh->shopt_extglob ? sh_match_extglob(comp, cq, nm)
+					      : sh_match(comp, cq, nm);
+		}
 		if (!m)
 			continue;
 		strbuf pb;
@@ -2500,7 +2524,7 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 		sv_push_owned(out, field_literal(f));
 		return;
 	}
-	if (sh->shopt_extglob && field_has_extglob(f)) {
+	if ((sh->shopt_extglob && field_has_extglob(f)) || sh->shopt_nocaseglob) {
 		strvec res;
 		sv_init(&res);
 		glob_walk(sh, f->s, f->q, "", &res, 0);

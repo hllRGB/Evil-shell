@@ -296,6 +296,11 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+echo "== nocaseglob =="
+mkdir -p /tmp/evil_regress_nc/Sub
+( shopt -s nocaseglob; echo /tmp/evil_regress_nc/su*; echo /TMP/evil_regress_nc/Sub; echo /tmp/evil_regress_nc/SU[B] )
+rm -rf /tmp/evil_regress_nc
+
 echo "== shopt -o namespace =="
 ( shopt -o braceexpand | cat -A )
 ( shopt -o braceexpand; echo "st=$?" )
