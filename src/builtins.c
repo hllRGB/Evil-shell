@@ -1573,11 +1573,17 @@ int bi_command(shell *sh, int argc, char **argv)
 
 int bi_builtin(shell *sh, int argc, char **argv)
 {
-	if (argc < 2) {
+	int i = 1;
+	if (i < argc && !strcmp(argv[i], "--"))
+		i++;
+	if (i >= argc)
+		return 0; /* no-op (bash) */
+	if (argv[i][0] == '-' && argv[i][1]) {
+		warnx_("builtin: %s: invalid option", argv[i]);
 		warnx_("builtin: usage: builtin [shell-builtin [arg ...]]");
 		return 2;
 	}
-	return sh_run_builtin_argv(sh, argc - 1, argv + 1);
+	return sh_run_builtin_argv(sh, argc - i, argv + i);
 }
 
 /* print every match for name (type -a); returns the number printed */

@@ -254,6 +254,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== builtin: no-op and options =="
+( builtin ); echo "st=$?"
+( builtin -x ); echo "st=$?"
+builtin echo hi
+builtin -- echo hi
+( builtin nosuch ); echo "st=$?"
+
 echo "== command: options and -p =="
 ( command -vV ls; command -Vv ls )
 ( PATH=/nonexistent; command -pv ls )
