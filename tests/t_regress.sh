@@ -188,6 +188,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== break/continue: counts =="
+( while true; do break 0; done; echo "st=$?" )
+( while true; do continue 0; done; echo "st=$?" )
+( while true; do break; done; echo "st=$?" )
+( break; echo "st=$?" )
+( continue; echo "st=$?" )
+( while true; do break abc; done; echo after ); echo "st=$?"
+
 echo "== shift: validation =="
 ( set -- a b; shift abc; echo "st=$? n=$#" )
 ( set -- a b; shift -- 2; echo "st=$? n=$#" )

@@ -2027,6 +2027,7 @@ static int run_loop_body(shell *sh, command *body, int *st, int catch_arith)
 				sh->exn = f.prev;
 				rethrow(sh);
 			}
+			*st = sh->exn_code; /* break/continue status (bash) */
 			res = 1;
 		} else if (sh->exn_kind == EXN_CONTINUE) {
 			if (--sh->exn_count > 0 && sh->loop_depth > 1) {

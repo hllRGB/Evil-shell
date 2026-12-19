@@ -460,27 +460,58 @@ int bi_return(shell *sh, int argc, char **argv)
 	return 0;
 }
 
+/* parse the break/continue count.  Returns the count; *code is the
+ * builtin's status (1 when the count is out of range, breaking all
+ * loops like bash).  Invalid counts are fatal in non-interactive shells. */
+static int loop_count(shell *sh, int argc, char **argv, const char *name, int *code)
+{
+	*code = 0;
+	if (argc < 2)
+		return 1;
+	if (argc > 2 && sh->loop_depth > 0) {
+		/* bash's no_args(): abandon the loop with EX_BADUSAGE */
+		warnx_("%s: too many arguments", name);
+		sh_throw(sh, EXN_BREAK, 2, sh->loop_depth);
+	}
+	const char *a = argv[1];
+	char *end = NULL;
+	errno = 0;
+	long long v = strtoll(a, &end, 10);
+	if (!*a || (end && *end) || errno == ERANGE) {
+		warnx_("%s: %s: numeric argument required", name, a);
+		sh_throw(sh, EXN_EXIT, 2, 0);
+	}
+	if (v <= 0) {
+		warnx_("%s: %s: loop count out of range", name, a);
+		*code = 1;
+		return sh->loop_depth > 0 ? sh->loop_depth : 1;
+	}
+	return (int)v;
+}
+
 int bi_break(shell *sh, int argc, char **argv)
 {
-	int n = argc > 1 ? atoi(argv[1]) : 1;
-	if (n < 1)
-		n = 1;
+	int code;
+	int n = loop_count(sh, argc, argv, "break", &code);
 	if (sh->loop_depth == 0) {
 		warnx_("break: only meaningful in a `for', `while', or `until' loop");
-		return 1;
+		return 0;
 	}
-	sh_throw(sh, EXN_BREAK, 0, n);
+	sh_throw(sh, EXN_BREAK, code, code ? sh->loop_depth : n);
 	return 0;
 }
 
 int bi_continue(shell *sh, int argc, char **argv)
 {
-	int n = argc > 1 ? atoi(argv[1]) : 1;
-	if (n < 1)
-		n = 1;
+	int code;
+	int n = loop_count(sh, argc, argv, "continue", &code);
 	if (sh->loop_depth == 0) {
 		warnx_("continue: only meaningful in a `for', `while', or `until' loop");
-		return 1;
+		return 0;
+	}
+	if (code) {
+		/* loop count out of range: bash breaks all loops */
+		sh_throw(sh, EXN_BREAK, 1, sh->loop_depth);
 	}
 	sh_throw(sh, EXN_CONTINUE, 0, n);
 	return 0;
