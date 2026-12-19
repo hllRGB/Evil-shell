@@ -1267,7 +1267,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 		intmax_t off = arith_eval(sh, offexp, &err);
 		free(offexp);
 		if (err)
-			sh_error(sh, 1, "arithmetic syntax error in substring");
+			sh_error(sh, 1, "arithmetic syntax error in substring offset: %s", offtxt);
 		intmax_t llen = -1;
 		int has_len = 0;
 		if (lentxt) {
@@ -1276,7 +1276,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 			free(lenexp);
 			has_len = 1;
 			if (err)
-				sh_error(sh, 1, "arithmetic syntax error in substring");
+				sh_error(sh, 1, "arithmetic syntax error in substring length: %s", lentxt);
 		}
 		free(offtxt);
 		free(lentxt);

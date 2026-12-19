@@ -774,6 +774,8 @@ static intmax_t arith_depth(shell *sh, const char *expr, int depth, int *err)
 {
 	ap a = { .sh = sh, .p = expr, .depth = depth };
 	a_next(&a);
+	if (a.t.type == AT_END)
+		return 0; /* empty expression is 0 */
 	intmax_t v = a_comma(&a);
 	if (a.t.type != AT_END)
 		a.err = 1;

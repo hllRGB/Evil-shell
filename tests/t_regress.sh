@@ -111,4 +111,9 @@ trap 'echo got-winch' WINCH
 kill -WINCH $$
 echo after-kill
 
+echo "== empty arithmetic and empty substring offset =="
+echo "empty-arith=$(( ))"
+x=abcdef
+echo "empty-offset=[${x::2}]"
+
 echo done
