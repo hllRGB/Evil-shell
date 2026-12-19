@@ -286,6 +286,46 @@ int bi_echo(shell *sh, int argc, char **argv)
 
 /* ================= cd / pwd ================= */
 
+/* lexical canonicalization for cd -L: drop . and resolve .. textually */
+static char *canon_logical(const char *path)
+{
+	size_t cap = strlen(path) / 2 + 2;
+	char **parts = xmalloc(cap * sizeof(*parts));
+	size_t n = 0;
+	const char *p = path;
+	while (*p) {
+		while (*p == '/')
+			p++;
+		const char *s = p;
+		while (*p && *p != '/')
+			p++;
+		size_t len = (size_t)(p - s);
+		if (len == 0 || (len == 1 && s[0] == '.'))
+			continue;
+		if (len == 2 && s[0] == '.' && s[1] == '.') {
+			if (n)
+				n--;
+			continue;
+		}
+		if (n == cap) {
+			cap *= 2;
+			parts = xrealloc(parts, cap * sizeof(*parts));
+		}
+		parts[n++] = xstrndup(s, len);
+	}
+	strbuf b;
+	sb_init(&b);
+	for (size_t i = 0; i < n; i++) {
+		sb_putc(&b, '/');
+		sb_puts(&b, parts[i]);
+		free(parts[i]);
+	}
+	free(parts);
+	if (n == 0)
+		sb_putc(&b, '/');
+	return sb_finish(&b);
+}
+
 int bi_cd(shell *sh, int argc, char **argv)
 {
 	int physical = 0;
@@ -319,7 +359,16 @@ int bi_cd(shell *sh, int argc, char **argv)
 		}
 		print = 1;
 	}
-	char *oldpwd = getcwd(NULL, 0);
+	/* logical current dir (bash -L default) */
+	const char *pwdv = var_get_str(sh->scope, "PWD");
+	struct stat pst, cst;
+	char *oldpwd;
+	if (pwdv && pwdv[0] == '/' && stat(pwdv, &pst) == 0 &&
+	    stat(".", &cst) == 0 && pst.st_dev == cst.st_dev &&
+	    pst.st_ino == cst.st_ino)
+		oldpwd = xstrdup(pwdv);
+	else
+		oldpwd = getcwd(NULL, 0);
 	char *target = NULL;
 	if (dir[0] != '/') {
 		const char *cdpath = var_get_str(sh->scope, "CDPATH");
@@ -342,18 +391,28 @@ int bi_cd(shell *sh, int argc, char **argv)
 	}
 	if (!target)
 		target = xstrdup(dir);
-	if (chdir(target) < 0) {
+	/* -L chdirs to the lexical path, so /bin/../usr/bin works even
+	 * when /bin is a symlink (bash) */
+	char *logical = NULL;
+	if (!physical) {
+		strbuf b;
+		sb_init(&b);
+		if (target[0] == '/')
+			sb_puts(&b, target);
+		else
+			sb_printf(&b, "%s/%s", oldpwd ? oldpwd : "/", target);
+		char *abs = sb_finish(&b);
+		logical = canon_logical(abs);
+		free(abs);
+	}
+	if (chdir(physical ? target : logical) < 0) {
 		warnx_("cd: %s: %s", target, strerror(errno));
+		free(logical);
 		free(target);
 		free(oldpwd);
 		return 1;
 	}
-	char *newpwd;
-	if (physical || !var_find(sh->scope, "PWD")) {
-		newpwd = getcwd(NULL, 0);
-	} else {
-		newpwd = getcwd(NULL, 0);
-	}
+	char *newpwd = physical ? getcwd(NULL, 0) : logical;
 	if (!newpwd)
 		newpwd = xstrdup(target);
 	if (oldpwd) {

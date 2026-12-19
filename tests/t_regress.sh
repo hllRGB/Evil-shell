@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== cd/pwd: logical path =="
+( cd /bin; pwd; pwd -P; cd ..; pwd )
+( cd /bin/../usr/bin; pwd )
+( cd /tmp; cd /; cd - > /dev/null; echo "PWD=$PWD OLDPWD=$OLDPWD" )
+
 echo "== type/command: alias, keyword, function =="
 ( alias aa='echo x'; type aa; echo "st=$?"; shopt -s expand_aliases; type aa; type -t aa; command -v aa; command -V aa )
 ( type if; type -t if; command -v if; command -V if )

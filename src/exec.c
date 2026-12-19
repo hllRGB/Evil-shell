@@ -3192,7 +3192,16 @@ void shell_init(shell *sh, char **envp)
 			v->value = xstrdup(defs[i].val ? defs[i].val : "");
 		}
 	}
-	char *pwd = getcwd(NULL, 0);
+	/* keep an inherited logical PWD when it names the current directory */
+	const char *env_pwd = var_get_str(sh->globals, "PWD");
+	struct stat pst, cst;
+	char *pwd = NULL;
+	if (env_pwd && env_pwd[0] == '/' && stat(env_pwd, &pst) == 0 &&
+	    stat(".", &cst) == 0 && pst.st_dev == cst.st_dev &&
+	    pst.st_ino == cst.st_ino)
+		pwd = xstrdup(env_pwd);
+	else
+		pwd = getcwd(NULL, 0);
 	if (pwd) {
 		var *v = var_set(sh->globals, "PWD");
 		free(v->value);
