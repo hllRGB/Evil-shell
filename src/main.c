@@ -1,5 +1,6 @@
 #include "exec.h"
 
+#include "expand.h"
 #include "parser.h"
 
 #include <locale.h>
@@ -221,6 +222,65 @@ static int repl(shell *sh)
 	return status;
 }
 
+static int file_readable(const char *p)
+{
+	return p && *p && access(p, R_OK) == 0;
+}
+
+/* bash startup files: profile for login shells, rc for interactive,
+ * BASH_ENV for non-interactive shells */
+static void run_startup_files(shell *sh, int login, int interactive, int norc, int noprofile,
+			      const char *rcfile)
+{
+	char *home = var_get_str(sh->scope, "HOME");
+	if (login) {
+		if (noprofile)
+			return;
+		if (file_readable("/etc/profile"))
+			sh_source(sh, "/etc/profile", 0, NULL);
+		static const char *const profs[] = { ".bash_profile", ".bash_login", ".profile", NULL };
+		for (int k = 0; home && profs[k]; k++) {
+			strbuf b;
+			sb_init(&b);
+			sb_printf(&b, "%s/%s", home, profs[k]);
+			int ok = file_readable(b.s);
+			char *path = sb_finish(&b);
+			if (ok) {
+				sh_source(sh, path, 0, NULL);
+				free(path);
+				break;
+			}
+			free(path);
+		}
+		return;
+	}
+	if (interactive) {
+		if (norc)
+			return;
+		if (rcfile) {
+			sh_source(sh, rcfile, 0, NULL);
+			return;
+		}
+		if (home) {
+			strbuf b;
+			sb_init(&b);
+			sb_printf(&b, "%s/.bashrc", home);
+			char *path = sb_finish(&b);
+			if (file_readable(path))
+				sh_source(sh, path, 0, NULL);
+			free(path);
+		}
+		return;
+	}
+	const char *be = var_get_str(sh->scope, "BASH_ENV");
+	if (be && *be) {
+		char *path = expand_to_string(sh, be);
+		if (file_readable(path))
+			sh_source(sh, path, 0, NULL);
+		free(path);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	setlocale(LC_ALL, "");
@@ -228,54 +288,103 @@ int main(int argc, char **argv)
 	shell_init(&sh, environ);
 
 	int cmd_string = 0, force_stdin = 0, interactive = 0;
+	int login = argv[0] && argv[0][0] == '-';
+	int norc = 0, noprofile = 0;
+	const char *rcfile = NULL;
 	const char *command = NULL;
 	int i = 1;
-	while (i < argc && argv[i][0] == '-' && argv[i][1]) {
+	int saw_short = 0; /* GNU long options must precede short ones */
+	for (; i < argc; i++) {
 		char *a = argv[i];
 		if (!strcmp(a, "--")) {
 			i++;
 			break;
 		}
-		if (!strcmp(a, "-c")) {
-			if (i + 1 >= argc) {
-				fprintf(stderr, "evsh: -c: option requires an argument\n");
+		if (a[0] == '-' && a[1] == '-') {
+			if (saw_short) {
+				fprintf(stderr, "evsh: %s: invalid option\n", a);
 				return 2;
 			}
-			cmd_string = 1;
-			command = argv[i + 1];
-			i += 2;
-			break;
-		}
-		if (!strcmp(a, "-o") || !strcmp(a, "+o")) {
-			if (i + 1 < argc) {
-				char *sargv[3] = { (char *)"set", a, argv[i + 1] };
-				sh_run_builtin_argv(&sh, 3, sargv);
-				i += 2;
+			if (!strcmp(a, "--login")) {
+				login = 1;
+			} else if (!strcmp(a, "--norc")) {
+				norc = 1;
+			} else if (!strcmp(a, "--noprofile")) {
+				noprofile = 1;
+			} else if ((!strcmp(a, "--rcfile") || !strcmp(a, "--init-file")) && i + 1 < argc) {
+				rcfile = argv[++i];
+			} else if (!strcmp(a, "--posix")) {
+				sh.opt_posix = 1;
+			} else if (!strcmp(a, "--verbose")) {
+				sh.opt_verbose = 1;
+			} else if (!strcmp(a, "--version")) {
+				printf("evsh 0.1\n");
+				return 0;
+			} else if (!strcmp(a, "--help")) {
+				printf("usage: evsh [options] [script [args]]\n"
+				       "  -c string   execute string\n"
+				       "  -s          read from stdin\n"
+				       "  -i          interactive\n"
+				       "  -l          login shell\n");
+				return 0;
 			} else {
-				i++;
+				fprintf(stderr, "evsh: %s: invalid option\n", a);
+				return 2;
 			}
 			continue;
 		}
-		for (char *q = a + 1; *q; q++) {
-			switch (*q) {
-			case 'e': sh.opt_errexit = 1; break;
-			case 'u': sh.opt_nounset = 1; break;
-			case 'x': sh.opt_xtrace = 1; break;
-			case 'v': sh.opt_verbose = 1; break;
-			case 'f': sh.opt_noglob = 1; break;
-			case 'n': sh.opt_noexec = 1; break;
-			case 'i': interactive = 1; break;
-			case 's': force_stdin = 1; break;
-			case 'c':
-				break;
-			default:
-				break;
-			}
+		if (!strcmp(a, "-")) {
+			i++; /* end of options */
+			break;
 		}
-		i++;
+		if (a[0] != '-' && a[0] != '+')
+			break;
+		saw_short = 1;
+		int on = a[0] == '-';
+		for (char *q = a + 1; *q; q++) {
+			char c = *q;
+			if (c == 'c' || c == 's' || c == 'i' || c == 'l') {
+				if (!on)
+					continue;
+				if (c == 'c')
+					cmd_string = 1;
+				else if (c == 's')
+					force_stdin = 1;
+				else if (c == 'i')
+					interactive = 1;
+				else
+					login = 1;
+				continue;
+			}
+			if (c == 'r')
+				continue; /* restricted mode: accepted, not enforced */
+			if (c == 'o' || c == 'O') {
+				if (i + 1 >= argc)
+					continue;
+				char *optname = argv[++i];
+				if (c == 'o') {
+					char opt[3] = { on ? '-' : '+', 'o', 0 };
+					char *setargs[3] = { (char *)"set", opt, optname };
+					sh_run_builtin_argv(&sh, 3, setargs);
+				} else {
+					char *shargs[3] = { (char *)"shopt", (char *)(on ? "-s" : "-u"),
+							   optname };
+					sh_run_builtin_argv(&sh, 3, shargs);
+				}
+				continue;
+			}
+			char opt[3] = { on ? '-' : '+', c, 0 };
+			char *setargs[2] = { (char *)"set", opt };
+			sh_run_builtin_argv(&sh, 2, setargs);
+		}
 	}
 
 	if (cmd_string) {
+		if (i >= argc) {
+			fprintf(stderr, "evsh: -c: option requires an argument\n");
+			return 2;
+		}
+		command = argv[i++];
 		if (i < argc) {
 			sh.argv0 = xstrdup(argv[i]);
 			sh.argv = &argv[i + 1];
@@ -294,13 +403,16 @@ int main(int argc, char **argv)
 		var_array_set(bs, 0, argv[i]);
 	} else {
 		sh.argv0 = xstrdup("evsh");
-		sh.argv = NULL;
-		sh.argc = 0;
+		sh.argv = &argv[i];
+		sh.argc = argc - i;
 	}
 
 	if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
 		interactive = 1;
 	sh.interactive = interactive;
+
+	if (!sh.opt_noexec)
+		run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
 
 	int status = 0;
 	if (cmd_string) {
