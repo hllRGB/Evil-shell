@@ -2053,7 +2053,7 @@ void shopt_all(shell *sh, strvec *out){
 			sv_push(out, xstrdup(e->name));
 }
 
-void shopt_init_defaults(void)
+void shopt_init_defaults(shell *sh)
 {
 	/* options bash enables by default (we only track their state) */
 	static const char *const defaults[] = { "checkwinsize", "cmdhist",
@@ -2063,7 +2063,11 @@ void shopt_init_defaults(void)
 					       "interactive_comments", "patsub_replacement",
 					       "progcomp", "promptvars", "sourcepath", NULL };
 	for (int i = 0; defaults[i]; i++) {
-		int *p = extra_opt_ptr(defaults[i], 1);
+		/* real options (e.g. sourcepath) live in the table, not in
+		 * the state-only extras; don't create a duplicate */
+		int *p = shopt_ptr(sh, defaults[i]);
+		if (!p)
+			p = extra_opt_ptr(defaults[i], 1);
 		*p = 1;
 	}
 }

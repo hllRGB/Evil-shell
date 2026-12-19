@@ -3125,7 +3125,7 @@ void shell_init(shell *sh, char **envp)
 	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
 	sh->shopt_globskipdots = 1; /* bash default */
-	shopt_init_defaults();
+	shopt_init_defaults(sh);
 	/* bash honors inherited BASHOPTS/SHELLOPTS at startup */
 	const char *bo = getenv("BASHOPTS");
 	if (bo) {

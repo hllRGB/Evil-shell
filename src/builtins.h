@@ -13,7 +13,7 @@ const builtin *nullable find_builtin(const char *nonnull name);
 /* append all enabled shopt option names (for $BASHOPTS) */
 void shopt_all(shell *nonnull sh, strvec *nonnull out);
 /* enable bash's default shopt options (called from shell_init) */
-void shopt_init_defaults(void);
+void shopt_init_defaults(shell *nonnull sh);
 /* apply options by name (for inherited BASHOPTS/SHELLOPTS) */
 void shopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
 void setopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);

@@ -188,6 +188,9 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== source: sourcepath defaults on =="
+( cd /tmp; shopt -q sourcepath; echo "sp=$?"; source evilinfo >/dev/null; echo "st=$?"; shopt -u sourcepath; source evilinfo >/dev/null; echo "st=$?" )
+
 echo "== echo: escapes =="
 echo -e '\x' | od -An -c
 echo -e 'a\' | od -An -c
