@@ -1994,19 +1994,23 @@ static int run_text_current(shell *sh, const char *text)
 	return exec_text_core(sh, text);
 }
 
-static int exec_text_core(shell *sh, const char *text)
+static int exec_text_core_arena(shell *sh, const char *text, arena *reuse)
 {
 	if (!text)
 		return 0;
-	arena a;
-	arena_init(&a);
+	arena local;
+	arena *a = reuse;
+	if (!a) {
+		arena_init(&local);
+		a = &local;
+	}
 	int save_keep = sh->arena_keep;
 	arena *save_arena = sh->cur_arena;
-	sh->cur_arena = &a;
+	sh->cur_arena = a;
 	sh->arena_keep = 0;
 
 	parser p;
-	parser_init(&p, &a, text, strlen(text));
+	parser_init(&p, a, text, strlen(text));
 	command *c = parse_script(&p);
 	int st = 0;
 	if (!c) {
@@ -2017,11 +2021,30 @@ static int exec_text_core(shell *sh, const char *text)
 	} else {
 		st = exec_command(sh, c);
 	}
-	if (!sh->arena_keep)
-		arena_destroy(&a);
+	if (sh->arena_keep) {
+		/* function bodies point into this arena: never free it.
+		 * For the reused arena, abandon the old blocks (still alive)
+		 * and start fresh so a later flush cannot free them. */
+		if (reuse)
+			stinit(reuse);
+	} else if (reuse) {
+		arena_reset(reuse); /* stflush: keep blocks for the next input */
+	} else {
+		arena_destroy(a);
+	}
 	sh->cur_arena = save_arena;
 	sh->arena_keep = save_keep;
 	return st;
+}
+
+static int exec_text_core(shell *sh, const char *text)
+{
+	return exec_text_core_arena(sh, text, NULL);
+}
+
+int sh_exec_text_reuse(shell *sh, const char *text)
+{
+	return exec_text_core_arena(sh, text, &sh->main_arena);
 }
 
 int sh_exec_text(shell *sh, const char *text)
@@ -2140,6 +2163,7 @@ void shell_init(shell *sh, char **envp)
 	sh->run_text = run_text_current;
 	sh->cmdsub_ast = cmd_substitute_ast;
 	sh->spawn_ast = spawn_ast_subshell;
+	stinit(&sh->main_arena);
 	sh->subst_status = -1;
 	for (char **e = envp; e && *e; e++) {
 		const char *eq = strchr(*e, '=');

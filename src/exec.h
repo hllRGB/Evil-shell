@@ -18,6 +18,8 @@ int sh_is_special_builtin(const char *nonnull name);
 func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
 void sh_unset_function(shell *nonnull sh, const char *nonnull name);
 int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interactive_mode);
+/* top-level entry: reuses the shell's persistent arena (flush after use) */
+int sh_exec_text_reuse(shell *nonnull sh, const char *nonnull text);
 int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);

@@ -45,7 +45,7 @@ static int run_top(shell *sh, const char *text)
 	sh->exn = &f;
 	int status = 0;
 	if (setjmp(f.jb) == 0) {
-		status = sh_exec_text(sh, text);
+		status = sh_exec_text_reuse(sh, text);
 	} else {
 		sh_unwind_redirects(f.redir_depth);
 		switch (sh->exn_kind) {

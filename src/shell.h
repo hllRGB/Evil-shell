@@ -101,6 +101,7 @@ typedef struct shell {
 	var_scope *function_scope;
 	arena *cur_arena;
 	int arena_keep;
+	arena main_arena; /* persistent arena for the top-level flow (flushed) */
 } shell;
 
 /* implemented in exec.c: print error and abort current command */
