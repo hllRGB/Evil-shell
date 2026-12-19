@@ -1380,6 +1380,8 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 		arrname = argv[argi];
 	if (!arrname)
 		arrname = "MAPFILE";
+	if (maxn == 0)
+		maxn = -1; /* bash: -n 0 copies all lines */
 	var *v = var_set(sh->scope, arrname);
 	v->attrs |= V_ARRAY;
 	if (origin == 0) {
@@ -1412,10 +1414,9 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 			break;
 		}
 		if (c == delim) {
+			if (!strip)
+				sb_putc(&line, c); /* bash keeps the delimiter without -t */
 			char *s = sb_finish(&line);
-			if (!strip || 1) {
-				/* s has no delimiter */
-			}
 			sb_init(&line);
 			if (skipped < skip) {
 				skipped++;

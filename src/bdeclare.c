@@ -47,6 +47,36 @@ static void attr_letters(int attrs, char *buf, size_t n)
 
 static void print_quoted(const char *s)
 {
+	int ctrl = 0;
+	for (const char *p = s; p && *p; p++)
+		if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+			ctrl = 1;
+			break;
+		}
+	if (ctrl) {
+		/* bash uses $'...' when control characters are present */
+		fputs("$'", stdout);
+		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+			switch (*p) {
+			case '\n': fputs("\\n", stdout); break;
+			case '\t': fputs("\\t", stdout); break;
+			case '\r': fputs("\\r", stdout); break;
+			case '\a': fputs("\\a", stdout); break;
+			case '\b': fputs("\\b", stdout); break;
+			case '\f': fputs("\\f", stdout); break;
+			case '\v': fputs("\\v", stdout); break;
+			case '\\': fputs("\\\\", stdout); break;
+			case '\'': fputs("\\'", stdout); break;
+			default:
+				if (*p < 0x20 || *p == 0x7f)
+					printf("\\%03o", *p);
+				else
+					putchar(*p);
+			}
+		}
+		putchar('\'');
+		return;
+	}
 	putchar('"');
 	for (; s && *s; s++) {
 		if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
