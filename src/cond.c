@@ -252,7 +252,8 @@ static int option_test(shell *sh, const char *name)
 	return 0;
 }
 
-static int unary_test(shell *sh, const char *op, const char *arg, int *error)
+/* -v/-o/-R, shared with test(1); returns -1 for other operators */
+int shell_unary_special(shell *sh, const char *op, const char *arg, int *error)
 {
 	if (!strcmp(op, "-v")) {
 		const char *br = strchr(arg, '[');
@@ -296,6 +297,14 @@ static int unary_test(shell *sh, const char *op, const char *arg, int *error)
 		var *v = var_find_raw(sh->scope, arg);
 		return v && (v->attrs & V_NAMEREF);
 	}
+	return -1;
+}
+
+static int unary_test(shell *sh, const char *op, const char *arg, int *error)
+{
+	int sp = shell_unary_special(sh, op, arg, error);
+	if (sp >= 0)
+		return sp;
 	if (!strcmp(op, "-t")) {
 		char *end = NULL;
 		long fd = strtol(arg, &end, 10);

@@ -17,5 +17,8 @@ void shopt_init_defaults(void);
 /* apply options by name (for inherited BASHOPTS/SHELLOPTS) */
 void shopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
 void setopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
+/* shared [[ ]]/test unary operators -v, -o, -R; -1 for others */
+int shell_unary_special(shell *nonnull sh, const char *nonnull op,
+			const char *nonnull arg, int *nullable error);
 
 #endif

@@ -4,9 +4,17 @@
 
 #include <sys/stat.h>
 
-static int t_unary(const char *op, const char *arg)
+static int t_unary(shell *sh, int *errp, const char *op, const char *arg)
 {
 	struct stat st;
+	int error = 0;
+	int sp = shell_unary_special(sh, op, arg, &error);
+	if (error) {
+		*errp = 1;
+		return 0;
+	}
+	if (sp >= 0)
+		return sp;
 	if (op[0] != '-' || !op[1] || op[2])
 		return -1;
 	char o = op[1];
@@ -36,7 +44,13 @@ static int t_unary(const char *op, const char *arg)
 	case 's':
 		return stat(arg, &st) == 0 && st.st_size > 0;
 	case 't': {
-		long fd = strtol(arg, NULL, 10);
+		char *end = NULL;
+		long fd = strtol(arg, &end, 10);
+		if (!*arg || (end && *end)) {
+			warnx_("%s: integer expected", arg);
+			*errp = 1;
+			return 0;
+		}
 		return isatty((int)fd) == 1;
 	}
 	case 'u':
@@ -142,7 +156,7 @@ static int t_prim(texpr *t)
 		}
 	}
 	if (t->argc - t->pos >= 2) {
-		int r = t_unary(t->argv[t->pos], t->argv[t->pos + 1]);
+		int r = t_unary(t->sh, &t->err, t->argv[t->pos], t->argv[t->pos + 1]);
 		if (r >= 0) {
 			t->pos += 2;
 			return r;
