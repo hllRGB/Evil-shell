@@ -23,7 +23,7 @@ void die(const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evsh: ", stderr);
+	fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -35,7 +35,7 @@ void warnx_(const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evsh: ", stderr);
+	fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);

@@ -64,7 +64,7 @@ void sh_error(shell *sh, int status, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evsh: ", stderr);
+	fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -76,7 +76,7 @@ void sh_cmd_error(shell *sh, int status, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evsh: ", stderr);
+	fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -88,7 +88,7 @@ void sh_arith_error(shell *sh, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evsh: ", stderr);
+	fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -663,7 +663,7 @@ static char *expand_redirect_target(shell *sh, word *w, int split)
 
 static int memfd_content(const char *content)
 {
-	int fd = memfd_create("evsh-hd", MFD_CLOEXEC);
+	int fd = memfd_create("evil-hd", MFD_CLOEXEC);
 	if (fd < 0)
 		return -1;
 	size_t len = strlen(content);
@@ -2004,7 +2004,7 @@ static int exec_case(shell *sh, command *c)
 				}
 				int m = sh->shopt_extglob ? sh_match_extglob(pat_use, q, subj_use)
 							 : sh_match(pat_use, q, subj_use);
-				if (getenv("EVSH_DEBUG_CASE") && !strcmp(subject, "arch"))
+				if (getenv("EVIL_DEBUG_CASE") && !strcmp(subject, "arch"))
 					fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
 						pat, subject, m, executing);
 				free(pat);
@@ -2894,7 +2894,7 @@ void shell_init(shell *sh, char **envp)
 	sh->tty_fd = 0;
 	sh->globals = scope_new(NULL);
 	sh->scope = sh->globals;
-	sh->argv0 = xstrdup("evsh");
+	sh->argv0 = xstrdup("evil");
 	sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
 	sh->start_time = time(NULL);
 	sh->cmdsub = cmd_substitute;

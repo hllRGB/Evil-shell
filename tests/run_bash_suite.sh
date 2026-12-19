@@ -1,25 +1,25 @@
 #!/bin/bash
-# Run bash's own test suite against evsh.
+# Run bash's own test suite against evil.
 #
 # The suite is taken from the unpacked bash source (ref/bash/tests), which is
 # gitignored: unpack bash with `eb bash unpack` first. Each `run-*' script
 # starts the shell under test via $THIS_SH and diffs its output against the
 # expected `.right' file.
 #
-# usage: run_bash_suite.sh <evsh-binary> [name ...]   (name = run- suffix)
+# usage: run_bash_suite.sh <evil-binary> [name ...]   (name = run- suffix)
 # env:
 #   BASH_SUITE_TIMEOUT  per-test timeout in seconds (default 10)
 #   BASH_SUITE_STRICT   1 = exit nonzero when a test fails (default 0)
 #   BASH_SUITE_DIR     override the suite directory
 set -u
 
-evsh=$1
+evil=$1
 shift
 # the suite cd's elsewhere: THIS_SH must be absolute
-case $evsh in
+case $evil in
 	/*) ;;
-	*/*) evsh=$(cd "$(dirname "$evsh")" && pwd)/$(basename "$evsh") ;;
-	*) evsh=$(command -v "$evsh" || echo "$evsh") ;;
+	*/*) evil=$(cd "$(dirname "$evil")" && pwd)/$(basename "$evil") ;;
+	*) evil=$(command -v "$evil" || echo "$evil") ;;
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,7 +46,7 @@ if [ -d "$helper_src" ]; then
 	export PATH
 fi
 
-export THIS_SH=$evsh
+export THIS_SH=$evil
 export BASH_TSTOUT=$tmp/tstout
 export BUILD_DIR=$tmp
 

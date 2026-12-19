@@ -75,11 +75,11 @@ true | false
 echo "pipe2=$?"
 
 echo "== redirect =="
-echo filecontent > /tmp/evsh_test.txt
-cat /tmp/evsh_test.txt
-echo append >> /tmp/evsh_test.txt
-cat < /tmp/evsh_test.txt
-rm -f /tmp/evsh_test.txt
+echo filecontent > /tmp/evil_test.txt
+cat /tmp/evil_test.txt
+echo append >> /tmp/evil_test.txt
+cat < /tmp/evil_test.txt
+rm -f /tmp/evil_test.txt
 
 echo "== heredoc =="
 cat <<EOF

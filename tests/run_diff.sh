@@ -1,10 +1,10 @@
 #!/bin/bash
-# Differential test runner: run each test under bash and under evsh and
+# Differential test runner: run each test under bash and under evil and
 # compare stdout. stderr is intentionally discarded: the shells word their
 # diagnostics differently, only the observable stdout matters.
-# usage: run_diff.sh <evsh-binary> <test.sh>...
+# usage: run_diff.sh <evil-binary> <test.sh>...
 
-evsh=$1
+evil=$1
 shift
 fail=0
 for t in "$@"; do
@@ -12,7 +12,7 @@ for t in "$@"; do
 	bo=$(mktemp)
 	eo=$(mktemp)
 	bash "$t" > "$bo" 2>/dev/null
-	"$evsh" "$t" > "$eo" 2>/dev/null
+	"$evil" "$t" > "$eo" 2>/dev/null
 	if diff -q "$bo" "$eo" > /dev/null; then
 		echo "PASS $name"
 	else

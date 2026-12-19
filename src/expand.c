@@ -307,7 +307,7 @@ static void split_amble(const char *text, size_t start, size_t end, int dotdot, 
 	sv_push(parts, xstrndup(text + seg, end - seg));
 }
 
-/* legacy evsh brace implementation kept for reference;
+/* legacy evil brace implementation kept for reference;
  * the active one is src/brace.c (ported from sh-dev brace11). */
 static void brace_expand_rec(const char *text, size_t len, strvec *out, int depth, int *count)
 	__attribute__((unused));
@@ -693,7 +693,7 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 			return r;
 		}
 		if (!strcmp(name, "0")) {
-			pval_push(&r, sh->argv0 ? sh->argv0 : "evsh");
+			pval_push(&r, sh->argv0 ? sh->argv0 : "evil");
 			return r;
 		}
 		if (name[0] && strspn(name, "0123456789") == strlen(name)) {
@@ -1341,7 +1341,7 @@ static char *prompt_expand(shell *sh, const char *s)
 			sb_putc(&b, '\\');
 			break;
 		case 's':
-			sb_puts(&b, "evsh");
+			sb_puts(&b, "evil");
 			break;
 		case 'v':
 			sb_puts(&b, "0.1");
@@ -1520,7 +1520,7 @@ static void apply_ops(expctx *e, pref *r, const char *inner, size_t n, word *arg
 		if (positional) {
 			/* list is $0 then params */
 			pval tmp = { 0 };
-			pval_push(&tmp, sh->argv0 ? sh->argv0 : "evsh");
+			pval_push(&tmp, sh->argv0 ? sh->argv0 : "evil");
 			for (int k = 0; k < sh->argc; k++)
 				pval_push(&tmp, sh->argv[k]);
 			intmax_t len = (intmax_t)tmp.n;

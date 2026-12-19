@@ -6,7 +6,7 @@
  * - the scanner is a direct translation of bash 5.3 brace_gobbler
  * - the arena is supplied by the caller (parser-owned)
  *
- * evsh adapter: pieces are flattened into one arena string per candidate
+ * evil adapter: pieces are flattened into one arena string per candidate
  * because the current word AST stores contiguous text.
  */
 

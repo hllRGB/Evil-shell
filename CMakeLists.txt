@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(evsh C)
+project(evil C)
 
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -9,44 +9,44 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
-file(GLOB EVSH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+file(GLOB EVIL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
-add_executable(evsh ${EVSH_SOURCES})
-target_include_directories(evsh PRIVATE src)
-target_compile_options(evsh PRIVATE
+add_executable(evil ${EVIL_SOURCES})
+target_include_directories(evil PRIVATE src)
+target_compile_options(evil PRIVATE
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
   -Wnullability -Wno-nullability-completeness
   -fno-omit-frame-pointer)
-target_link_libraries(evsh PRIVATE m)
+target_link_libraries(evil PRIVATE m)
 
-option(EVSH_NULLABILITY_COMPLETENESS "Warn about missing nullability annotations" OFF)
-if(EVSH_NULLABILITY_COMPLETENESS)
-  target_compile_options(evsh PRIVATE -Wnullability-completeness)
+option(EVIL_NULLABILITY_COMPLETENESS "Warn about missing nullability annotations" OFF)
+if(EVIL_NULLABILITY_COMPLETENESS)
+  target_compile_options(evil PRIVATE -Wnullability-completeness)
 endif()
 
 # static analysis: clang --analyze over all sources
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
-          -std=gnu23 -Isrc ${EVSH_SOURCES}
+          -std=gnu23 -Isrc ${EVIL_SOURCES}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running clang static analyzer"
   VERBATIM)
 
 # bash differential regression tests
-file(GLOB EVSH_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/t_*.sh)
+file(GLOB EVIL_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/t_*.sh)
 add_custom_target(check
-  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_diff.sh $<TARGET_FILE:evsh> ${EVSH_TESTS}
-  DEPENDS evsh
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_diff.sh $<TARGET_FILE:evil> ${EVIL_TESTS}
+  DEPENDS evil
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running bash differential tests"
   VERBATIM)
 
 # bash's own test suite (needs the unpacked bash source in ref/)
 add_custom_target(check-bash
-  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bash_suite.sh $<TARGET_FILE:evsh>
-  DEPENDS evsh
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bash_suite.sh $<TARGET_FILE:evil>
+  DEPENDS evil
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  COMMENT "Running bash's own test suite against evsh"
+  COMMENT "Running bash's own test suite against evil"
   VERBATIM)
 
 # scan-build static analysis (HTML report under design/findings/scan-build)
@@ -63,7 +63,7 @@ endif()
 find_path(READLINE_INCLUDE_DIR readline/readline.h)
 find_library(READLINE_LIBRARY readline)
 if(READLINE_INCLUDE_DIR AND READLINE_LIBRARY)
-  target_include_directories(evsh PRIVATE ${READLINE_INCLUDE_DIR})
-  target_link_libraries(evsh PRIVATE ${READLINE_LIBRARY})
-  target_compile_definitions(evsh PRIVATE HAVE_READLINE=1)
+  target_include_directories(evil PRIVATE ${READLINE_INCLUDE_DIR})
+  target_link_libraries(evil PRIVATE ${READLINE_LIBRARY})
+  target_compile_definitions(evil PRIVATE HAVE_READLINE=1)
 endif()

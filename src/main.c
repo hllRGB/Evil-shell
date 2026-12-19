@@ -130,7 +130,7 @@ static char *expand_prompt(shell *sh, const char *ps)
 			sb_putc(&b, geteuid() == 0 ? '#' : '$');
 			break;
 		case 's':
-			sb_puts(&b, "evsh");
+			sb_puts(&b, "evil");
 			break;
 		case 'v':
 			sb_puts(&b, "0.1");
@@ -262,8 +262,8 @@ static void run_startup_files(shell *sh, int login, int interactive, int norc, i
 			return;
 		}
 		if (home) {
-			/* evsh-specific rc takes precedence over .bashrc */
-			const char *names[] = { ".evshrc", ".bashrc", NULL };
+			/* evil-specific rc takes precedence over .bashrc */
+			const char *names[] = { ".evilrc", ".bashrc", NULL };
 			for (int k = 0; names[k]; k++) {
 				strbuf b;
 				sb_init(&b);
@@ -309,7 +309,7 @@ int main(int argc, char **argv)
 		}
 		if (a[0] == '-' && a[1] == '-') {
 			if (saw_short) {
-				fprintf(stderr, "evsh: %s: invalid option\n", a);
+				fprintf(stderr, "evil: %s: invalid option\n", a);
 				return 2;
 			}
 			if (!strcmp(a, "--login")) {
@@ -325,17 +325,17 @@ int main(int argc, char **argv)
 			} else if (!strcmp(a, "--verbose")) {
 				sh.opt_verbose = 1;
 			} else if (!strcmp(a, "--version")) {
-				printf("evsh 0.1\n");
+				printf("evil 0.1\n");
 				return 0;
 			} else if (!strcmp(a, "--help")) {
-				printf("usage: evsh [options] [script [args]]\n"
+				printf("usage: evil [options] [script [args]]\n"
 				       "  -c string   execute string\n"
 				       "  -s          read from stdin\n"
 				       "  -i          interactive\n"
 				       "  -l          login shell\n");
 				return 0;
 			} else {
-				fprintf(stderr, "evsh: %s: invalid option\n", a);
+				fprintf(stderr, "evil: %s: invalid option\n", a);
 				return 2;
 			}
 			continue;
@@ -388,7 +388,7 @@ int main(int argc, char **argv)
 
 	if (cmd_string) {
 		if (i >= argc) {
-			fprintf(stderr, "evsh: -c: option requires an argument\n");
+			fprintf(stderr, "evil: -c: option requires an argument\n");
 			return 2;
 		}
 		command = argv[i++];
@@ -397,7 +397,7 @@ int main(int argc, char **argv)
 			sh.argv = &argv[i + 1];
 			sh.argc = argc - i - 1;
 		} else {
-			sh.argv0 = xstrdup("evsh");
+			sh.argv0 = xstrdup("evil");
 			sh.argv = NULL;
 			sh.argc = 0;
 		}
@@ -409,7 +409,7 @@ int main(int argc, char **argv)
 		bs->attrs |= V_ARRAY;
 		var_array_set(bs, 0, argv[i]);
 	} else {
-		sh.argv0 = xstrdup("evsh");
+		sh.argv0 = xstrdup("evil");
 		sh.argv = &argv[i];
 		sh.argc = argc - i;
 	}

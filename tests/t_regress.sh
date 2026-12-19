@@ -62,10 +62,10 @@ sx=abcdef
 echo "${sx:$(echo 2):$(echo 2)}"
 
 echo "== cmdsub: file read =="
-printf 'line1\nline2\n\n' > /tmp/evsh_regress_file.txt
-fv=$(</tmp/evsh_regress_file.txt); echo "[$fv]"
-echo $(</tmp/evsh_regress_missing) st=$?
-rm -f /tmp/evsh_regress_file.txt
+printf 'line1\nline2\n\n' > /tmp/evil_regress_file.txt
+fv=$(</tmp/evil_regress_file.txt); echo "[$fv]"
+echo $(</tmp/evil_regress_missing) st=$?
+rm -f /tmp/evil_regress_file.txt
 
 echo "== cmdsub: heredoc with ) in body =="
 hv=$(cat <<EOF
