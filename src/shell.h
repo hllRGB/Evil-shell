@@ -129,6 +129,9 @@ typedef struct shell {
 	int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
 	int optind_assigned; /* OPTIND was assigned: getopts restarts */
 	int expand_failed; /* failglob: abandon the current command */
+	int script_mode; /* running a script file (not -c/stdin) */
+	const char *script_path;
+	int main_frames; /* FUNCNAME 'main' frames currently pushed */
 	int resume_top; /* resume after arithmetic errors at top-level commands */
 	int resume_abort; /* ... and after assignment-abort errors (file units) */
 	int current_line; /* line of the command being executed */

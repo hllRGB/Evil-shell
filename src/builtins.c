@@ -2291,7 +2291,39 @@ STUB(bi_history, "history: history not supported")
 STUB(bi_bind, "bind: line editing not supported")
 STUB(bi_enable, "enable: not supported")
 STUB(bi_help, "help: not supported")
-STUB(bi_caller, "caller: not supported")
+static const char *array_elem(shell *sh, const char *name, size_t idx)
+{
+	var *v = var_find(sh->scope, name);
+	if (!v || !(v->attrs & V_ARRAY) || idx >= v->array_len)
+		return NULL;
+	return v->array[idx];
+}
+
+int bi_caller(shell *sh, int argc, char **argv)
+{
+	if (argc == 1) {
+		const char *src = array_elem(sh, "BASH_SOURCE", 1);
+		if (!src)
+			return 1;
+		const char *ln = array_elem(sh, "BASH_LINENO", 0);
+		printf("%s %s\n", ln ? ln : "", src);
+		return 0;
+	}
+	char *end = NULL;
+	long n = strtol(argv[1], &end, 10);
+	if (!argv[1][0] || (end && *end) || n < 0) {
+		warnx_("caller: %s: invalid number", argv[1]);
+		warnx_("caller: usage: caller [expr]");
+		return 2;
+	}
+	const char *fn = array_elem(sh, "FUNCNAME", (size_t)n + 1);
+	if (!fn)
+		return 1;
+	const char *src = array_elem(sh, "BASH_SOURCE", (size_t)n + 1);
+	const char *ln = array_elem(sh, "BASH_LINENO", (size_t)n);
+	printf("%s %s %s\n", ln ? ln : "", fn, src ? src : "");
+	return 0;
+}
 
 static void compgen_line(const char *prefix, const char *s, const char *suffix)
 {

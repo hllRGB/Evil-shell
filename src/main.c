@@ -445,6 +445,9 @@ int main(int argc, char **argv)
 		var *bs = var_set(sh.scope, "BASH_SOURCE");
 		bs->attrs |= V_ARRAY;
 		var_array_set(bs, 0, argv[i]);
+		var *bl = var_set(sh.scope, "BASH_LINENO");
+		bl->attrs |= V_ARRAY;
+		var_array_set(bl, 0, "0");
 	} else {
 		sh.argv0 = xstrdup("evil");
 		sh.argv = &argv[i];
@@ -464,6 +467,8 @@ int main(int argc, char **argv)
 	if (cmd_string) {
 		status = run_top(&sh, command, 0);
 	} else if (!force_stdin && i < argc) {
+		sh.script_mode = 1;
+		sh.script_path = argv[i];
 		char *script_file = find_script_path(argv[i]);
 		if (!script_file) {
 			warnx_("%s: No such file or directory", argv[i]);

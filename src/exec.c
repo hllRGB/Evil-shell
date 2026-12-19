@@ -1401,7 +1401,6 @@ typedef struct arr_save {
 	size_t len;
 	var *v;
 	const char *name;
-	char **installed; /* array this frame installed in v */
 	unsigned long id; /* v's id at push time */
 } arr_save;
 
@@ -1427,7 +1426,6 @@ static arr_save arr_push(shell *sh, const char *varname, const char *value)
 	bsv->array_len = sv.len + 1;
 	sv.v = bsv;
 	sv.name = varname;
-	sv.installed = na;
 	sv.id = bsv->id;
 	return sv;
 }
@@ -1439,8 +1437,7 @@ static void arr_pop(shell *sh, arr_save *sv)
 	/* the variable may have been unset or rebound since: never touch a
 	 * stale pointer, and never free an array someone else owns */
 	var *cur = var_find_raw(sh->scope, sv->name);
-	if (!cur || cur != sv->v || cur->id != sv->id ||
-	    cur->array != sv->installed)
+	if (!cur || cur != sv->v || cur->id != sv->id)
 		return;
 	for (size_t i = 0; i < cur->array_len; i++)
 		free(cur->array[i]);
@@ -1510,6 +1507,16 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	char lbuf[32];
 	snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
 	arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
+	/* script files have an implicit "main" frame at the bottom; it is
+	 * appended after the first function's frame, whose pop restores
+	 * the array without it */
+	int save_main = sh->main_frames;
+	if (sh->script_mode && sh->main_frames == 0 && !sh->funcname_disabled) {
+		var *mfv = var_set(sh->scope, "FUNCNAME");
+		size_t ml = (mfv->attrs & V_ARRAY) ? mfv->array_len : 0;
+		var_array_set(mfv, ml, "main");
+		sh->main_frames = 1;
+	}
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
 		st = exec_command(sh, fn->body);
@@ -1533,6 +1540,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			arr_pop(sh, &ssv);
 			arr_pop(sh, &fnsv);
 			arr_pop(sh, &lsv);
+			sh->main_frames = save_main;
 			rethrow(sh);
 		}
 	}
@@ -1540,6 +1548,7 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	arr_pop(sh, &ssv);
 	arr_pop(sh, &fnsv);
 	arr_pop(sh, &lsv);
+	sh->main_frames = save_main;
 	if (fsaved)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);
