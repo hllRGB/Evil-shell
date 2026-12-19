@@ -188,6 +188,19 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== umask: options and symbolic modes =="
+umask 022
+umask
+umask -p
+umask -S
+umask -S 077; umask
+umask 999; echo "st=$?"
+umask u=rwx,g=rx,o=rx; umask
+umask -S u=rw; umask
+umask a-w; umask
+umask g=u; umask
+umask 022
+
 echo "== kill: -l decoding =="
 kill -l 130; kill -l 0; kill -l TERM; kill -l 2 15
 kill -l 999; echo "st=$?"

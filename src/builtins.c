@@ -1381,17 +1381,130 @@ int bi_unalias(shell *sh, int argc, char **argv)
 
 /* ================= umask / ulimit / times ================= */
 
+static void umask_print_symbolic(mode_t m)
+{
+	const char who[] = "ugo";
+	for (int c = 0; c < 3; c++) {
+		mode_t p = (~m >> (3 * (2 - c))) & 7;
+		if (c)
+			putchar(',');
+		printf("%c=", who[c]);
+		if (p & 4)
+			putchar('r');
+		if (p & 2)
+			putchar('w');
+		if (p & 1)
+			putchar('x');
+	}
+	putchar('\n');
+}
+
+/* apply a chmod-style symbolic mode to the permission bits; -1 on error */
+static mode_t umask_symbolic(mode_t m, const char *s)
+{
+	mode_t perms = ~m & 0777;
+	while (*s) {
+		mode_t who = 0;
+		while (*s && strchr("ugoa", *s)) {
+			if (*s == 'u' || *s == 'a')
+				who |= 0700;
+			if (*s == 'g' || *s == 'a')
+				who |= 0070;
+			if (*s == 'o' || *s == 'a')
+				who |= 0007;
+			s++;
+		}
+		if (!who)
+			who = 0777;
+		char op = *s++;
+		if (op != '+' && op != '-' && op != '=')
+			return (mode_t)-1;
+		mode_t bits = 0;
+		while (*s && *s != ',') {
+			switch (*s) {
+			case 'r': bits |= 4; break;
+			case 'w': bits |= 2; break;
+			case 'x':
+			case 'X': bits |= 1; break;
+			case 'u': bits |= (perms >> 6) & 7; break;
+			case 'g': bits |= (perms >> 3) & 7; break;
+			case 'o': bits |= perms & 7; break;
+			default:
+				return (mode_t)-1;
+			}
+			s++;
+		}
+		for (int c = 0; c < 3; c++) {
+			int shift = 3 * (2 - c);
+			if (!(who & ((mode_t)0700 >> (3 * c))))
+				continue;
+			mode_t field = bits << shift;
+			if (op == '=')
+				perms = (perms & ~((mode_t)7 << shift)) | field;
+			else if (op == '+')
+				perms |= field;
+			else
+				perms &= ~field;
+		}
+		if (*s == ',')
+			s++;
+	}
+	return ~perms & 0777;
+}
+
 int bi_umask(shell *sh, int argc, char **argv)
 {
 	(void)sh;
-	if (argc > 1) {
-		long m = strtol(argv[1], NULL, 8);
-		umask((mode_t)m);
+	int symbolic = 0, printp = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (!strcmp(argv[i], "-S"))
+			symbolic = 1;
+		else if (!strcmp(argv[i], "-p"))
+			printp = 1;
+		else if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
+		} else if (argv[i][0] == '-' && argv[i][1]) {
+			warnx_("umask: %s: invalid option", argv[i]);
+			return 2;
+		} else {
+			break;
+		}
+	}
+	mode_t cur = umask(0);
+	umask(cur);
+	if (i >= argc) {
+		if (symbolic)
+			umask_print_symbolic(cur);
+		else if (printp)
+			printf("umask %04o\n", (unsigned)cur);
+		else
+			printf("%04o\n", (unsigned)cur);
 		return 0;
 	}
-	mode_t m = umask(0);
-	umask(m);
-	printf("%04o\n", (unsigned)m);
+	const char *m = argv[i];
+	mode_t nm;
+	if (isdigit((unsigned char)m[0])) {
+		char *end = NULL;
+		unsigned long v = strtoul(m, &end, 8);
+		if (!*m || (end && *end) || v > 0777) {
+			warnx_("umask: %s: octal number out of range", m);
+			return 1;
+		}
+		nm = (mode_t)v;
+	} else {
+		nm = umask_symbolic(cur, m);
+		if (nm == (mode_t)-1) {
+			warnx_("umask: %s: invalid symbolic mode", m);
+			return 1;
+		}
+	}
+	umask(nm);
+	if (symbolic)
+		umask_print_symbolic(nm);
+	else if (printp)
+		printf("umask %04o\n", (unsigned)nm);
 	return 0;
 }
 
