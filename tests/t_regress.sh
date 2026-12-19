@@ -254,6 +254,11 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== time: TIMEFORMAT =="
+( TIMEFORMAT='R=%0R'; time : ) 2>&1 | head -1
+( TIMEFORMAT='%2lR'; time : ) 2>&1 | head -1
+( TIMEFORMAT=''; time : ) 2>&1 | wc -l
+
 echo "== hash: table, -p, -t, -d, -l =="
 ( hash; ls >/dev/null; hash -l; hash -t ls )
 ( hash -p /bin/echo foo; foo hi; command -v foo; type -t foo; hash -t foo )

@@ -2604,12 +2604,84 @@ static void get_shell_times(struct timeval *user, struct timeval *sys)
 	}
 }
 
-static void print_times(int posix, const struct timeval *real, const struct timeval *user,
-			const struct timeval *sys)
+static void mkfmt(char *buf, int prec, int lng, const struct timeval *tv)
+{
+	double val = (double)tv->tv_sec + (double)tv->tv_usec / 1e6;
+	if (lng) {
+		long min = (long)(val / 60);
+		snprintf(buf, 64, "%ldm%.*fs", min, prec, val - min * 60);
+	} else {
+		snprintf(buf, 64, "%.*f", prec, val);
+	}
+}
+
+static void print_formatted_time(shell *sh, const char *format,
+				 const struct timeval *real,
+				 const struct timeval *user,
+				 const struct timeval *sys)
+{
+	long long r = (long long)real->tv_sec * 1000000 + real->tv_usec;
+	long long u = (long long)user->tv_sec * 1000000 + user->tv_usec;
+	long long s = (long long)sys->tv_sec * 1000000 + sys->tv_usec;
+	long cpu = r ? (long)(((u + s) * 10000) / r) : 0;
+	char ts[64];
+	for (const char *p = format; *p; p++) {
+		if (*p != '%' || !p[1]) {
+			fputc(*p, stderr);
+			continue;
+		}
+		if (p[1] == '%') {
+			fputc('%', stderr);
+			p++;
+			continue;
+		}
+		if (p[1] == 'P') {
+			struct timeval tv = { cpu / 100, (cpu % 100) * 10 };
+			mkfmt(ts, 2, 0, &tv);
+			fputs(ts, stderr);
+			p++;
+			continue;
+		}
+		int prec = 3, lng = 0;
+		p++;
+		if (isdigit((unsigned char)*p)) {
+			prec = *p++ - '0';
+			if (prec > 6)
+				prec = 6;
+		}
+		if (*p == 'l') {
+			lng = 1;
+			p++;
+		}
+		if (*p == 'R' || *p == 'E')
+			mkfmt(ts, prec, lng, real);
+		else if (*p == 'U')
+			mkfmt(ts, prec, lng, user);
+		else if (*p == 'S')
+			mkfmt(ts, prec, lng, sys);
+		else {
+			fputc('%', stderr);
+			if (*p)
+				fputc(*p, stderr);
+			continue;
+		}
+		fputs(ts, stderr);
+	}
+	fputc('\n', stderr); /* bash appends a newline */
+}
+
+static void print_times(shell *sh, int posix, const struct timeval *real,
+			const struct timeval *user, const struct timeval *sys)
 {
 	if (posix) {
 		fprintf(stderr, "real %.2f\nuser %.2f\nsys %.2f\n", tv_seconds(real),
 			tv_seconds(user), tv_seconds(sys));
+		return;
+	}
+	const char *tf = var_get_str(sh->scope, "TIMEFORMAT");
+	if (tf) {
+		if (*tf)
+			print_formatted_time(sh, tf, real, user, sys);
 		return;
 	}
 	fprintf(stderr, "\nreal\t%ldm%.3fs\nuser\t%ldm%.3fs\nsys\t%ldm%.3fs\n",
@@ -2629,7 +2701,7 @@ static int exec_time(shell *sh, command *c)
 	timeval_sub(&t1, &t0);
 	timeval_sub(&u1, &u0);
 	timeval_sub(&s1, &s0);
-	print_times(c->u.time_cmd.posix, &t1, &u1, &s1);
+	print_times(sh, c->u.time_cmd.posix, &t1, &u1, &s1);
 	return st;
 }
 
