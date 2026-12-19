@@ -3145,6 +3145,19 @@ void shell_init(shell *sh, char **envp)
 		v->value = xstrdup("/usr/local/bin:/usr/bin:/bin");
 		v->attrs |= V_EXPORT;
 	}
+	/* $BASH: path of this shell, exported (used by ebuilds) */
+	{
+		char exe[PATH_MAX];
+		ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+		var *v = var_create(sh->globals, "BASH");
+		if (n > 0) {
+			exe[n] = 0;
+			v->value = xstrdup(exe);
+		} else {
+			v->value = xstrdup("evil");
+		}
+		v->attrs |= V_EXPORT;
+	}
 	/* bash compatibility identity: many scripts gate on these */
 	{
 		var *v = var_create(sh->globals, "BASH_VERSION");
