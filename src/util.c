@@ -539,3 +539,12 @@ char *ansi_c_decode(const char *p, const char *end, const char **out_end)
 	*out_end = p;
 	return sb_finish(&b);
 }
+
+char *str_tolower_dup(const char *s)
+{
+	char *r = xstrdup(s);
+	for (char *p = r; *p; p++)
+		if (*p >= 'A' && *p <= 'Z')
+			*p = (char)(*p - 'A' + 'a');
+	return r;
+}

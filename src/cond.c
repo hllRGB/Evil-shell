@@ -33,25 +33,29 @@ static void c_next(cctx *c)
 	}
 	char ch = *c->p;
 	c->ts = c->p;
-	if (ch == '(') {
+	/* inside =~ or == RHS the whole token is a regex/pattern word */
+	int regex = c->regex_next || c->pattern_next;
+	c->regex_next = 0;
+	c->pattern_next = 0;
+	if (!regex && ch == '(') {
 		c->p++;
 		c->te = c->p;
 		c->type = CT_LPAREN;
 		return;
 	}
-	if (ch == ')') {
+	if (!regex && ch == ')') {
 		c->p++;
 		c->te = c->p;
 		c->type = CT_RPAREN;
 		return;
 	}
-	if (ch == '<' && !(c->p + 1 < c->end && c->p[1] == '(')) {
+	if (!regex && ch == '<' && !(c->p + 1 < c->end && c->p[1] == '(')) {
 		c->p++;
 		c->te = c->p;
 		c->type = CT_LT;
 		return;
 	}
-	if (ch == '>' && !(c->p + 1 < c->end && c->p[1] == '(')) {
+	if (!regex && ch == '>' && !(c->p + 1 < c->end && c->p[1] == '(')) {
 		c->p++;
 		c->te = c->p;
 		c->type = CT_GT;
@@ -77,9 +81,6 @@ static void c_next(cctx *c)
 		return;
 	}
 
-	int regex = c->regex_next || c->pattern_next;
-	c->regex_next = 0;
-	c->pattern_next = 0;
 	/* word */
 	while (c->p < c->end) {
 		char x = *c->p;
@@ -426,7 +427,19 @@ static int c_primary(cctx *c)
 				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
 				char *pat = expand_pattern(sh, raw, &q);
 				free(raw);
-				int m = sh->shopt_extglob ? sh_match_extglob(pat, q, a) : sh_match(pat, q, a);
+				char *pat_l = NULL;
+				char *a_l = NULL;
+				const char *pu = pat;
+				const char *su = a;
+				if (sh->shopt_nocasematch) {
+					pat_l = str_tolower_dup(pat);
+					a_l = str_tolower_dup(a);
+					pu = pat_l;
+					su = a_l;
+				}
+				int m = sh->shopt_extglob ? sh_match_extglob(pu, q, su) : sh_match(pu, q, su);
+				free(pat_l);
+				free(a_l);
 				free(pat);
 				free(q);
 				r = !strcmp(op, "!=") ? !m : m;

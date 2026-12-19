@@ -87,7 +87,7 @@ typedef struct shell {
 	int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
 	int shopt_nocaseglob, shopt_globstar, shopt_lastpipe;
 	int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
-	int shopt_huponexit;
+	int shopt_huponexit, shopt_nocasematch;
 
 	unsigned int rand_state;
 	time_t start_time;

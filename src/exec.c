@@ -1432,10 +1432,25 @@ static int exec_case(shell *sh, command *c)
 			for (word_list *pw = cl->patterns; pw; pw = pw->next) {
 				unsigned char *q = NULL;
 				char *pat = expand_pattern_word(sh, pw->w, &q);
-				int m = sh->shopt_extglob ? sh_match_extglob(pat, q, subject)
-							 : sh_match(pat, q, subject);
+				char *pat_l = NULL;
+				char *subj_l = NULL;
+				const char *pat_use = pat;
+				const char *subj_use = subject;
+				if (sh->shopt_nocasematch) {
+					pat_l = str_tolower_dup(pat);
+					subj_l = str_tolower_dup(subject);
+					pat_use = pat_l;
+					subj_use = subj_l;
+				}
+				int m = sh->shopt_extglob ? sh_match_extglob(pat_use, q, subj_use)
+							 : sh_match(pat_use, q, subj_use);
+				if (getenv("EVSH_DEBUG_CASE") && !strcmp(subject, "arch"))
+					fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
+						pat, subject, m, executing);
 				free(pat);
 				free(q);
+				free(pat_l);
+				free(subj_l);
 				if (m) {
 					matched = 1;
 					break;

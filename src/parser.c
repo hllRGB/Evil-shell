@@ -186,6 +186,7 @@ static word *new_word(parser *p, const char *text)
 #define WCF_PROCSUB 0x01 /* allow <( ) >( ) */
 #define WCF_TILDE 0x02	 /* tilde expansion at word start */
 #define WCF_ASSIGN 0x04	 /* tilde also after ':' and '=' */
+#define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
 
 static word *compile_word(parser *p, const char *text, size_t len, int flags);
 
@@ -661,7 +662,12 @@ static word_list *parse_case_patterns(parser *p)
 	size_t pos = start;
 	while (pos <= end) {
 		size_t sep = scan_pattern_sep(p->input, pos, end);
-		word_list *wl = new_word_list(p, new_word_ir(p, arena_strndup(p->a, p->input + pos, sep - pos), WCF_TILDE));
+		size_t a = pos, b = sep;
+		while (a < b && (p->input[a] == ' ' || p->input[a] == '\t' || p->input[a] == '\n'))
+			a++;
+		while (b > a && (p->input[b - 1] == ' ' || p->input[b - 1] == '\t' || p->input[b - 1] == '\n'))
+			b--;
+		word_list *wl = new_word_list(p, new_word_ir(p, arena_strndup(p->a, p->input + a, b - a), WCF_TILDE));
 		*tail = wl;
 		tail = &wl->next;
 		if (sep >= end)
@@ -1330,14 +1336,14 @@ static const char *compile_dollar(cwctx *c, const char *s, const char *end)
 					}
 					size_t plen = split == SIZE_MAX ? arglen : split;
 					part->u.param.argword =
-						compile_word(p, arg, plen, WCF_TILDE | WCF_PROCSUB);
+						compile_word(p, arg, plen, WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
 					if (split != SIZE_MAX)
 						part->u.param.replword = compile_word(
 							p, arg + split + 1, arglen - split - 1,
-							WCF_TILDE | WCF_PROCSUB);
+							WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
 				} else if (param_op_takes_word(op)) {
 					part->u.param.argword =
-						compile_word(p, arg, arglen, WCF_TILDE | WCF_PROCSUB);
+						compile_word(p, arg, arglen, WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
 				}
 			}
 		}
@@ -1448,6 +1454,16 @@ static void compile_range(cwctx *c, const char *s, const char *end)
 			char n = s[1];
 			if (n == '\n') {
 				s += 2;
+				continue;
+			}
+			if (!c->in_dq && (c->flags & WCF_PARAM_ARG) && !strchr("$`\\}", n)) {
+				/* inside ${...} a backslash is literal unless it
+				 * quotes one of $ ` \ } (to be consumed later,
+				 * e.g. by printf %b or pattern matching) */
+				cw_lit(c, "\\", 1, 0);
+				cw_lit(c, &n, 1, 0);
+				s += 2;
+				c->tilde_next = 0;
 				continue;
 			}
 			if (c->in_dq) {

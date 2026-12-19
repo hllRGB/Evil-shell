@@ -603,6 +603,7 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "sourcepath", &sh->shopt_sourcepath };
 		tab[k++] = (struct shopt_entry){ "inherit_errexit", &sh->shopt_inherit_errexit };
 		tab[k++] = (struct shopt_entry){ "huponexit", &sh->shopt_huponexit };
+		tab[k++] = (struct shopt_entry){ "nocasematch", &sh->shopt_nocasematch };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];
@@ -1366,6 +1367,14 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 		arrname = "MAPFILE";
 	var *v = var_set(sh->scope, arrname);
 	v->attrs |= V_ARRAY;
+	if (origin == 0) {
+		/* bash replaces the array contents */
+		for (size_t i = 0; i < v->array_len; i++)
+			free(v->array[i]);
+		free(v->array);
+		v->array = NULL;
+		v->array_len = 0;
+	}
 
 	int count = 0, skipped = 0;
 	strbuf line;

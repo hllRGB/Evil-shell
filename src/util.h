@@ -65,4 +65,7 @@ char *decode_escapes(const char *s);
 /* decode a $'...' body; p points after the opening quote, out_end after close */
 char *ansi_c_decode(const char *p, const char *end, const char **out_end);
 
+/* heap copy converted to lowercase (byte-wise; non-ASCII bytes unchanged) */
+char *nonnull str_tolower_dup(const char *nonnull s);
+
 #endif

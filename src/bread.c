@@ -50,6 +50,15 @@ static void set_var_str(shell *sh, const char *name, const char *val)
 	assign_name_value(sh, name, val);
 }
 
+static void clear_var_array(var *v)
+{
+	for (size_t i = 0; i < v->array_len; i++)
+		free(v->array[i]);
+	free(v->array);
+	v->array = NULL;
+	v->array_len = 0;
+}
+
 static void assign_fields(shell *sh, char *line, int nnames, char **names, var *arr)
 {
 	const char *ifs = var_get_str(sh->scope, "IFS");
@@ -58,6 +67,8 @@ static void assign_fields(shell *sh, char *line, int nnames, char **names, var *
 	char *p = line;
 
 	if (arr) {
+		/* bash replaces the array contents */
+		clear_var_array(arr);
 		size_t idx = 0;
 		while (*p) {
 			while (*p && is_ifs(ifs, *p))
@@ -295,9 +306,6 @@ int bi_read(shell *sh, int argc, char **argv)
 	if (arrayname) {
 		arr = var_set(sh->scope, arrayname);
 		arr->attrs |= V_ARRAY;
-		if (!strcmp(arrayname, "MAPFILE") || 1) {
-			/* start from index 0 by default */
-		}
 	}
 	int nnames = argc - argi;
 	if (exact && nnames > 0 && !arr) {
