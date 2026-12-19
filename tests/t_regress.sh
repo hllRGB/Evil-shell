@@ -254,6 +254,10 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== declare: write through an unresolved nameref =="
+( declare -n r=x; unset x; declare r=7; declare -p r x )
+( declare -n r2=y; unset y; declare -i r2=1+1; declare -p r2 y )
+
 echo "== readonly -f protects functions =="
 ( f_rf(){ :; }; g_rf(){ :; }; readonly -f f_rf; declare -F; unset -f f_rf; echo "st=$?"; f_rf(){ echo redef; }; f_rf; echo "done" )
 ( readonly -f nosuch_rf ); echo "st=$?"

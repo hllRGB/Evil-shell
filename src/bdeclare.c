@@ -223,6 +223,9 @@ static var *declare_target(shell *sh, const char *name, var_scope **scope_out, i
 		v = var_find_raw(sh->scope, name);
 	else
 		v = scope ? var_find_local(scope, name) : var_find(sh->scope, name);
+	if (!raw && create && v && (v->attrs & V_NAMEREF))
+		/* unresolved nameref: create its target and address that */
+		v = var_set(sh->scope, name);
 	if (!v && create) {
 		if (scope)
 			v = var_create(scope, name);
