@@ -781,8 +781,10 @@ int bi_trap(shell *sh, int argc, char **argv)
 
 int bi_jobs(shell *sh, int argc, char **argv)
 {
-	(void)argc;
-	(void)argv;
+	int pids_only = 0;
+	for (int i = 1; i < argc; i++)
+		if (!strcmp(argv[i], "-p"))
+			pids_only = 1;
 	int n = 1;
 	for (job *j = sh->jobs; j; j = j->next) {
 		if (!j->done) {
@@ -792,7 +794,11 @@ int bi_jobs(shell *sh, int argc, char **argv)
 				j->done = 1;
 			}
 		}
-		printf("[%d]+  %-10s %d\n", n++, j->done ? "Done" : "Running", (int)j->pid);
+		if (pids_only)
+			printf("%d\n", (int)j->pid);
+		else
+			printf("[%d]+  %-10s %d\n", n, j->done ? "Done" : "Running", (int)j->pid);
+		n++;
 	}
 	return 0;
 }
