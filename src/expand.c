@@ -2,6 +2,7 @@
 
 #include "arith.h"
 #include "brace.h"
+#include "builtins.h"
 #include "param.h"
 #include "pattern.h"
 
@@ -662,6 +663,55 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 		char lbuf[32];
 		snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line > 0 ? sh->current_line : 0);
 		pval_push(&r, lbuf);
+		return r;
+	}
+	if (!sub && !strcmp(name, "BASHOPTS")) {
+		strvec opts;
+		sv_init(&opts);
+		shopt_all(sh, &opts);
+		strbuf b;
+		sb_init(&b);
+		for (size_t i = 0; i < opts.len; i++) {
+			if (i)
+				sb_putc(&b, ':');
+			sb_puts(&b, opts.v[i]);
+		}
+		sv_free(&opts);
+		pval_push_owned(&r, sb_finish(&b));
+		return r;
+	}
+	if (!sub && !strcmp(name, "SHELLOPTS")) {
+		strbuf b;
+		sb_init(&b);
+		sb_puts(&b, "braceexpand:hashall");
+		if (sh->opt_errexit)
+			sb_puts(&b, ":errexit");
+		if (sh->opt_nounset)
+			sb_puts(&b, ":nounset");
+		if (sh->opt_xtrace)
+			sb_puts(&b, ":xtrace");
+		if (sh->opt_verbose)
+			sb_puts(&b, ":verbose");
+		if (sh->opt_noglob)
+			sb_puts(&b, ":noglob");
+		if (sh->opt_noexec)
+			sb_puts(&b, ":noexec");
+		if (sh->opt_allexport)
+			sb_puts(&b, ":allexport");
+		if (sh->opt_monitor)
+			sb_puts(&b, ":monitor");
+		if (sh->opt_notify)
+			sb_puts(&b, ":notify");
+		if (sh->opt_noclobber)
+			sb_puts(&b, ":noclobber");
+		if (sh->opt_physical)
+			sb_puts(&b, ":physical");
+		if (sh->pipefail)
+			sb_puts(&b, ":pipefail");
+		if (sh->opt_posix)
+			sb_puts(&b, ":posix");
+		sb_puts(&b, ":interactive-comments");
+		pval_push_owned(&r, sb_finish(&b));
 		return r;
 	}
 	if (!sub) {

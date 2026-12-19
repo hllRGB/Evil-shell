@@ -3006,6 +3006,7 @@ void shell_init(shell *sh, char **envp)
 	sh->spawn_ast = spawn_ast_subshell;
 	sh->run_ast_capture = run_ast_capture;
 	stinit(&sh->main_arena);
+	shopt_init_defaults();
 	sh->subst_status = -1;
 	for (char **e = envp; e && *e; e++) {
 		const char *eq = strchr(*e, '=');

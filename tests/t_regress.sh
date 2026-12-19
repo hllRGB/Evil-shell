@@ -125,4 +125,8 @@ x=${ echo hi; }; echo "[$x]"
 echo "[${ echo a; echo b; }]"
 v=1; ${| v=2; }; echo "nofork=$v"
 
+echo "== special option strings =="
+echo "bashopts-set=${BASHOPTS:+yes}"
+echo "shellopts-set=${SHELLOPTS:+yes}"
+
 echo done

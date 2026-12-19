@@ -1965,3 +1965,32 @@ const builtin *find_builtin(const char *name)
 			return &builtins[i];
 	return NULL;
 }
+
+void shopt_all(shell *sh, strvec *out)
+{
+	for (int k = 0;; k++) {
+		struct shopt_entry e = shopt_table(sh, k);
+		if (!e.name)
+			break;
+		if (*e.ptr)
+			sv_push(out, xstrdup(e.name));
+	}
+	for (extra_opt *e = g_extra_opts; e; e = e->next)
+		if (e->on)
+			sv_push(out, xstrdup(e->name));
+}
+
+void shopt_init_defaults(void)
+{
+	/* options bash enables by default (we only track their state) */
+	static const char *const defaults[] = { "checkwinsize", "cmdhist",
+					       "complete_fullquote", "extquote",
+					       "force_fignore", "globasciiranges",
+					       "globskipdots", "hostcomplete",
+					       "interactive_comments", "patsub_replacement",
+					       "progcomp", "promptvars", "sourcepath", NULL };
+	for (int i = 0; defaults[i]; i++) {
+		int *p = extra_opt_ptr(defaults[i], 1);
+		*p = 1;
+	}
+}
