@@ -259,6 +259,11 @@ echo "== declare: integer append on elements =="
 ( declare -iA A; A[k]=1; declare A[k]+=3; declare -p A )
 ( declare -i n=5; n+=3; echo $n )
 
+echo "== readonly: -p with names, -a without value =="
+( readonly -p x; echo "st=$?"; declare -p x )
+( readonly -ap y; echo "st=$?"; declare -p y )
+( a=(1); readonly -a a; declare -p a )
+
 echo "== unset: assoc subscript is expanded =="
 ( declare -A A=([k]=v [j]=w); key=k; unset "A[$key]"; declare -p A )
 

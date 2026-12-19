@@ -725,7 +725,10 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		if (!print_mode && br && !(v->attrs & (V_ARRAY | V_ASSOC)) &&
 		    !v->value)
 			v->attrs |= V_ARRAY; /* declare a[5] creates an array */
-		if (apply_attrs(sh, v, set_mask, clear_mask))
+		int sm = set_mask;
+		if (readonly_mode)
+			sm &= ~(V_ARRAY | V_ASSOC); /* bash only marks readonly */
+		if (apply_attrs(sh, v, sm, clear_mask))
 			status = 1;
 		if (print_mode)
 			print_decl(v);
@@ -755,7 +758,49 @@ int bi_export(shell *sh, int argc, char **argv)
 
 int bi_readonly(shell *sh, int argc, char **argv)
 {
-	return declare_core(sh, argc, argv, 0, 0, 1);
+	/* bash ignores -p when names are given */
+	int name_at = argc;
+	for (int i = 1; i < argc; i++) {
+		if (argv[i][0] != '-' || !argv[i][1]) {
+			name_at = i;
+			break;
+		}
+		if (!strcmp(argv[i], "--")) {
+			name_at = i + 1;
+			break;
+		}
+	}
+	if (name_at >= argc)
+		return declare_core(sh, argc, argv, 0, 0, 1);
+	char **av = xmalloc((size_t)argc * sizeof(char *));
+	char **owned = xcalloc((size_t)argc, sizeof(char *));
+	int n = 0;
+	av[n++] = argv[0];
+	for (int i = 1; i < argc; i++) {
+		if (i >= name_at || !strcmp(argv[i], "--")) {
+			av[n++] = argv[i];
+			continue;
+		}
+		strbuf b;
+		sb_init(&b);
+		sb_putc(&b, '-');
+		for (const char *q = argv[i] + 1; *q; q++)
+			if (*q != 'p')
+				sb_putc(&b, *q);
+		if (b.s && b.len > 1) {
+			char *s = sb_finish(&b);
+			owned[n] = s;
+			av[n++] = s;
+		} else {
+			sb_free(&b);
+		}
+	}
+	int st = declare_core(sh, n, av, 0, 0, 1);
+	for (int i = 0; i < n; i++)
+		free(owned[i]);
+	free(owned);
+	free(av);
+	return st;
 }
 
 static void unset_element(shell *sh, var *v, const char *sub)
