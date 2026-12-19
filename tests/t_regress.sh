@@ -254,13 +254,20 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== dirs/pushd/popd =="
+mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
+( cd /tmp; pushd /tmp/evil_regress_d1; pushd /tmp/evil_regress_d2; dirs; dirs -v; dirs -p; echo "p1=$(dirs +1)"; echo "m1=$(dirs -1)"; popd; dirs; pushd; dirs; popd +1; dirs; pushd -n /tmp; dirs; echo "DS0=${DIRSTACK[0]}" )
+( cd /tmp; pushd "$HOME"; dirs )
+( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
+rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
+
 echo "== time: TIMEFORMAT =="
 ( TIMEFORMAT='R=%0R'; time : ) 2>&1 | head -1
 ( TIMEFORMAT='%2lR'; time : ) 2>&1 | head -1
 ( TIMEFORMAT=''; time : ) 2>&1 | wc -l
 
 echo "== hash: table, -p, -t, -d, -l =="
-( hash; ls >/dev/null; hash -l; hash -t ls )
+( hash -r; hash; ls >/dev/null; hash | grep ls; hash -l | grep ls; hash -t ls )
 ( hash -p /bin/echo foo; foo hi; command -v foo; type -t foo; hash -t foo )
 ( hash ls; hash -d ls; echo "st=$?"; hash -t ls; echo "st=$?" )
 ( hash -r; hash )

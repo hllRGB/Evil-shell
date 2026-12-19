@@ -2349,63 +2349,279 @@ int bi_source(shell *sh, int argc, char **argv)
 
 /* ================= directories ================= */
 
-static strvec g_dirstack;
+static strvec g_dirstack; /* saved directories, bottom first */
 
-static void dirs_print(void)
+static char *dirs_entry(shell *sh, const char *path, int long_form)
 {
-	for (size_t i = g_dirstack.len; i-- > 0;) {
-		/* stack: bottom first; print top first */
-		printf("%s", g_dirstack.v[i]);
-		if (i)
-			putchar(' ');
+	if (!long_form) {
+		const char *home = var_get_str(sh->scope, "HOME");
+		size_t hl = home ? strlen(home) : 0;
+		if (hl && !strncmp(path, home, hl) &&
+		    (path[hl] == '/' || path[hl] == 0)) {
+			strbuf b;
+			sb_init(&b);
+			sb_puts(&b, "~");
+			sb_puts(&b, path + hl);
+			return sb_finish(&b);
+		}
 	}
-	putchar('\n');
+	return xstrdup(path);
+}
+
+/* current directory followed by the saved stack, top first */
+static void dirs_list(shell *sh, strvec *out)
+{
+	sv_init(out);
+	char *cw = getcwd(NULL, 0);
+	sv_push(out, cw ? cw : xstrdup("?"));
+	for (size_t i = g_dirstack.len; i-- > 0;)
+		sv_push(out, xstrdup(g_dirstack.v[i]));
+}
+
+/* keep the DIRSTACK array in sync with the directory list */
+static void dirs_sync(shell *sh)
+{
+	strvec l;
+	dirs_list(sh, &l);
+	var *v = var_set(sh->scope, "DIRSTACK");
+	if (v->attrs & V_ARRAY) {
+		for (size_t i = 0; i < v->array_len; i++)
+			free(v->array[i]);
+		free(v->array);
+		v->array = NULL;
+		v->array_len = 0;
+	} else {
+		free(v->value);
+		v->value = NULL;
+	}
+	v->attrs |= V_ARRAY;
+	for (size_t i = 0; i < l.len; i++)
+		var_array_set(v, i, l.v[i]);
+	sv_free(&l);
+}
+
+static void dirs_print(shell *sh, int mode, int long_form)
+{
+	/* mode: 0 list, 1 -p, 2 -v */
+	strvec l;
+	dirs_list(sh, &l);
+	for (size_t i = 0; i < l.len; i++) {
+		char *e = dirs_entry(sh, l.v[i], long_form);
+		if (mode == 2)
+			printf("%2zu  %s\n", i, e);
+		else if (mode == 1)
+			printf("%s\n", e);
+		else
+			printf("%s%s", i ? " " : "", e);
+		free(e);
+	}
+	if (mode == 0)
+		putchar('\n');
+	sv_free(&l);
+	dirs_sync(sh);
 }
 
 int bi_dirs(shell *sh, int argc, char **argv)
 {
-	(void)sh;
-	(void)argc;
-	(void)argv;
-	dirs_print();
+	int mode = 0, long_form = 0, clear = 0, index = 0, have_index = 0;
+	for (int i = 1; i < argc; i++) {
+		const char *a = argv[i];
+		if (!strcmp(a, "-p")) {
+			mode = 1;
+		} else if (!strcmp(a, "-v")) {
+			mode = 2;
+		} else if (!strcmp(a, "-l")) {
+			long_form = 1;
+		} else if (!strcmp(a, "-c")) {
+			clear = 1;
+		} else if ((a[0] == '+' || a[0] == '-') &&
+			   isdigit((unsigned char)a[1])) {
+			index = a[0] == '+' ? atoi(a + 1) : -atoi(a + 1);
+			have_index = 1;
+		} else {
+			warnx_("dirs: %s: invalid option", a);
+			return 2;
+		}
+	}
+	if (clear) {
+		for (size_t i = 0; i < g_dirstack.len; i++)
+			free(g_dirstack.v[i]);
+		g_dirstack.len = 0;
+		dirs_sync(sh);
+		return 0;
+	}
+	if (have_index) {
+		strvec l;
+		dirs_list(sh, &l);
+		long idx = index < 0 ? (long)l.len - 1 + index : index;
+		if (idx < 0 || (size_t)idx >= l.len) {
+			warnx_("dirs: %d: directory stack index out of range", index);
+			sv_free(&l);
+			return 1;
+		}
+		char *e = dirs_entry(sh, l.v[idx], long_form);
+		printf("%s\n", e);
+		free(e);
+		sv_free(&l);
+		return 0;
+	}
+	dirs_print(sh, mode, long_form);
 	return 0;
+}
+
+/* replace the stack with the tail of L (L[0] is the current dir) */
+static void dirs_set_stack(strvec *l)
+{
+	for (size_t i = 0; i < g_dirstack.len; i++)
+		free(g_dirstack.v[i]);
+	g_dirstack.len = 0;
+	for (size_t i = l->len; i-- > 1;)
+		sv_push(&g_dirstack, xstrdup(l->v[i]));
+}
+
+static int dirs_apply(shell *sh, strvec *l, int do_cd)
+{
+	if (do_cd) {
+		char *args[2] = { (char *)"cd", l->v[0] };
+		if (bi_cd(sh, 2, args) != 0)
+			return 1;
+	}
+	dirs_set_stack(l);
+	return 0;
+}
+
+static void rotate_left(strvec *l, size_t n)
+{
+	for (size_t k = 0; k < n % l->len; k++) {
+		char *t = l->v[0];
+		memmove(l->v, l->v + 1, (l->len - 1) * sizeof(char *));
+		l->v[l->len - 1] = t;
+	}
 }
 
 int bi_pushd(shell *sh, int argc, char **argv)
 {
-	const char *dir = argc > 1 ? argv[1] : var_get_str(sh->scope, "HOME");
-	if (!dir)
-		return 1;
-	char *cur = getcwd(NULL, 0);
-	if (!cur)
-		return 1;
-	sv_push(&g_dirstack, cur);
-	char *args[2] = { (char *)"cd", (char *)dir };
-	int st = bi_cd(sh, 2, args);
-	if (st != 0) {
-		free(g_dirstack.v[--g_dirstack.len]);
-		sv_init(&g_dirstack); /* wrong but safe */
-		return st;
+	int no_cd = 0, have_index = 0, index = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		const char *a = argv[i];
+		if (!strcmp(a, "-n")) {
+			no_cd = 1;
+		} else if (!strcmp(a, "--")) {
+			i++;
+			break;
+		} else if ((a[0] == '+' || a[0] == '-') &&
+			   isdigit((unsigned char)a[1])) {
+			have_index = 1;
+			index = a[0] == '+' ? atoi(a + 1) : -atoi(a + 1);
+		} else {
+			break;
+		}
 	}
-	dirs_print();
+	if (argc - i > 1) {
+		warnx_("pushd: too many arguments");
+		return 1;
+	}
+	if (have_index) {
+		strvec l;
+		dirs_list(sh, &l);
+		long idx = index < 0 ? (long)l.len - 1 + index : index;
+		if (idx < 0 || (size_t)idx >= l.len) {
+			warnx_("pushd: %d: directory stack index out of range", index);
+			sv_free(&l);
+			return 1;
+		}
+		rotate_left(&l, (size_t)idx);
+		int st = dirs_apply(sh, &l, 1);
+		sv_free(&l);
+		if (st)
+			return st;
+	} else if (i >= argc) {
+		/* exchange the top two */
+		strvec l;
+		dirs_list(sh, &l);
+		if (l.len < 2) {
+			warnx_("pushd: no other directory");
+			sv_free(&l);
+			return 1;
+		}
+		char *t = l.v[0];
+		l.v[0] = l.v[1];
+		l.v[1] = t;
+		int st = dirs_apply(sh, &l, 1);
+		sv_free(&l);
+		if (st)
+			return st;
+	} else if (no_cd) {
+		sv_push(&g_dirstack, xstrdup(argv[i]));
+	} else {
+		char *cw = getcwd(NULL, 0);
+		char *args[2] = { (char *)"cd", argv[i] };
+		if (bi_cd(sh, 2, args) != 0) {
+			free(cw);
+			return 1;
+		}
+		sv_push(&g_dirstack, cw ? cw : xstrdup("?"));
+	}
+	dirs_print(sh, 0, 0);
 	return 0;
 }
 
 int bi_popd(shell *sh, int argc, char **argv)
 {
-	(void)argc;
-	(void)argv;
-	if (g_dirstack.len == 0) {
-		warnx_("popd: directory stack empty");
-		return 1;
+	int no_cd = 0, have_index = 0, index = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		const char *a = argv[i];
+		if (!strcmp(a, "-n")) {
+			no_cd = 1;
+		} else if (!strcmp(a, "--")) {
+			i++;
+			break;
+		} else if ((a[0] == '+' || a[0] == '-') &&
+			   isdigit((unsigned char)a[1])) {
+			have_index = 1;
+			index = a[0] == '+' ? atoi(a + 1) : -atoi(a + 1);
+		} else {
+			warnx_("popd: %s: invalid argument", a);
+			return 1;
+		}
 	}
-	char *dir = g_dirstack.v[g_dirstack.len - 1];
-	char *args[2] = { (char *)"cd", dir };
-	int st = bi_cd(sh, 2, args);
-	if (st != 0)
-		return st;
-	free(g_dirstack.v[--g_dirstack.len]);
-	dirs_print();
+	strvec l;
+	dirs_list(sh, &l);
+	if (have_index) {
+		long idx = index < 0 ? (long)l.len - 1 + index : index;
+		if (idx <= 0 || (size_t)idx >= l.len) {
+			warnx_("popd: %d: directory stack index out of range", index);
+			sv_free(&l);
+			return 1;
+		}
+		free(l.v[idx]);
+		memmove(l.v + idx, l.v + idx + 1,
+			(l.len - idx - 1) * sizeof(char *));
+		l.len--;
+		dirs_set_stack(&l);
+	} else if (l.len < 2) {
+		warnx_("popd: directory stack empty");
+		sv_free(&l);
+		return 1;
+	} else if (no_cd) {
+		free(l.v[1]);
+		memmove(l.v + 1, l.v + 2, (l.len - 2) * sizeof(char *));
+		l.len--;
+		dirs_set_stack(&l);
+	} else {
+		char *args[2] = { (char *)"cd", l.v[1] };
+		if (bi_cd(sh, 2, args) != 0) {
+			sv_free(&l);
+			return 1;
+		}
+		memmove(l.v, l.v + 1, (l.len - 1) * sizeof(char *));
+		l.len--;
+		dirs_set_stack(&l);
+	}
+	sv_free(&l);
+	dirs_print(sh, 0, 0);
 	return 0;
 }
 
