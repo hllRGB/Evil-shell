@@ -445,7 +445,7 @@ static command *parse_group(parser *p)
 	return c;
 }
 
-static command *parse_if(parser *p)
+static command *parse_if_impl(parser *p, int top)
 {
 	static const char *const stop_then[] = { "then", NULL };
 	static const char *const stop_elif[] = { "elif", "else", "fi", NULL };
@@ -460,7 +460,11 @@ static command *parse_if(parser *p)
 	c->u.if_cmd.then_part = then_part;
 	c->u.if_cmd.else_part = NULL;
 	if (is_word(&p->tok, "elif")) {
-		c->u.if_cmd.else_part = parse_if(p); /* consumes fi + redirects */
+		/* the redirects after the shared fi belong to the whole if,
+		 * so only the outermost call takes them */
+		c->u.if_cmd.else_part = parse_if_impl(p, 0);
+		if (top)
+			parse_trailing_redirects(p, c);
 		return c;
 	}
 	if (is_word(&p->tok, "else")) {
@@ -470,8 +474,14 @@ static command *parse_if(parser *p)
 		c->u.if_cmd.else_part = parse_list(p, &s3);
 	}
 	expect_word(p, "fi");
-	parse_trailing_redirects(p, c);
+	if (top)
+		parse_trailing_redirects(p, c);
 	return c;
+}
+
+static command *parse_if(parser *p)
+{
+	return parse_if_impl(p, 1);
 }
 
 static command *parse_loop(parser *p, int until)
