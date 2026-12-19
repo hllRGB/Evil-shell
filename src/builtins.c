@@ -2289,7 +2289,112 @@ STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
 STUB(bi_history, "history: history not supported")
 STUB(bi_bind, "bind: line editing not supported")
-STUB(bi_enable, "enable: not supported")
+static strvec g_disabled;
+
+static int is_disabled(const char *name)
+{
+	for (size_t i = 0; i < g_disabled.len; i++)
+		if (!strcmp(g_disabled.v[i], name))
+			return 1;
+	return 0;
+}
+
+static void set_disabled(const char *name, int off)
+{
+	for (size_t i = 0; i < g_disabled.len; i++) {
+		if (!strcmp(g_disabled.v[i], name)) {
+			if (!off) {
+				free(g_disabled.v[i]);
+				g_disabled.v[i] = g_disabled.v[--g_disabled.len];
+			}
+			return;
+		}
+	}
+	if (off)
+		sv_push(&g_disabled, xstrdup(name));
+}
+
+static int cmp_str(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static const builtin *find_builtin_raw(const char *name);
+static size_t builtin_table_size(void);
+static const builtin *builtin_table_at(size_t i);
+
+int bi_enable(shell *sh, int argc, char **argv)
+{
+	(void)sh;
+	int n_mode = 0, a_mode = 0, p_mode = 0, s_mode = 0, f_mode = 0, d_mode = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (argv[i][0] != '-' || !argv[i][1])
+			break;
+		if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			switch (*q) {
+			case 'n': n_mode = 1; break;
+			case 'a': a_mode = 1; break;
+			case 'p': p_mode = 1; break;
+			case 's': s_mode = 1; break;
+			case 'f': f_mode = 1; break;
+			case 'd': d_mode = 1; break;
+			default:
+				warnx_("enable: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (f_mode || d_mode) {
+		warnx_("enable: dynamic loading not supported");
+		return 1;
+	}
+	if (i >= argc) {
+		strvec names;
+		sv_init(&names);
+		for (size_t k = 0; k < builtin_table_size(); k++) {
+			const builtin *bp = builtin_table_at(k);
+			const char *nm = bp->name;
+			int dis = is_disabled(nm);
+			if (n_mode) {
+				if (!dis)
+					continue;
+			} else if (a_mode) {
+				/* all */
+			} else if (p_mode) {
+				if (dis)
+					continue;
+			} else if (s_mode) {
+				if (!bp->special)
+					continue;
+			} else if (dis) {
+				continue;
+			}
+			sv_push(&names, xstrdup(nm));
+		}
+		qsort(names.v, names.len, sizeof(char *), cmp_str);
+		for (size_t k = 0; k < names.len; k++)
+			printf("enable %s%s\n",
+			       (n_mode || (a_mode && is_disabled(names.v[k]))) ? "-n " : "",
+			       names.v[k]);
+		sv_free(&names);
+		return 0;
+	}
+	int status = 0;
+	for (; i < argc; i++) {
+		if (!find_builtin_raw(argv[i])) {
+			warnx_("enable: %s: not a shell builtin", argv[i]);
+			status = 1;
+			continue;
+		}
+		set_disabled(argv[i], n_mode);
+	}
+	return status;
+}
 STUB(bi_help, "help: not supported")
 static const char *array_elem(shell *sh, const char *name, size_t idx)
 {
@@ -2568,12 +2673,29 @@ static const builtin builtins[] = {
 	{ "wait", bi_wait, 0 },
 };
 
-const builtin *find_builtin(const char *name)
+static size_t builtin_table_size(void)
 {
-	for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++)
+	return sizeof(builtins) / sizeof(builtins[0]);
+}
+
+static const builtin *builtin_table_at(size_t i)
+{
+	return &builtins[i];
+}
+
+static const builtin *find_builtin_raw(const char *name)
+{
+	for (size_t i = 0; i < builtin_table_size(); i++)
 		if (!strcmp(builtins[i].name, name))
 			return &builtins[i];
 	return NULL;
+}
+
+const builtin *find_builtin(const char *name)
+{
+	if (is_disabled(name))
+		return NULL;
+	return find_builtin_raw(name);
 }
 
 void shopt_all(shell *sh, strvec *out){
