@@ -740,6 +740,26 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 	}
 	const char *usub = rsub ? rsub : sub;
 
+	/* a nameref target may itself carry @ or * */
+	if (usub && !strcmp(usub, "@"))
+		*at = 1;
+	else if (usub && !strcmp(usub, "*"))
+		*star = 1;
+	if ((*at || *star) && v) {
+		if (v->attrs & V_ASSOC) {
+			for (size_t i = 0; i < v->assoc_len; i++)
+				pval_push(&r, v->assoc[i].val);
+		} else if (v->attrs & V_ARRAY) {
+			for (size_t i = 0; i < v->array_len; i++)
+				if (v->array[i])
+					pval_push(&r, v->array[i]);
+		} else if (v->value) {
+			pval_push(&r, v->value);
+		}
+		free(rsub);
+		return r;
+	}
+
 	if (usub) {
 		if (v->attrs & V_ASSOC) {
 			char *key = expand_to_string(sh, usub);
@@ -1714,12 +1734,28 @@ static void expand_param(expctx *e, const char *inner, size_t n, int terminated)
 			pval_free(&names);
 			return;
 		}
-		/* ${!ref} on a nameref yields the name of the referenced variable */
+		/* ${!ref} on a nameref yields the final referenced name */
 		var *rawv = var_find_raw(sh->scope, r.name);
 		if (rawv && (rawv->attrs & V_NAMEREF) && !r.has_sub) {
+			const char *nm = rawv->value ? rawv->value : "";
+			var *cur = rawv;
+			int guard = 0;
+			while (cur && (cur->attrs & V_NAMEREF) && cur->value && guard++ < 16) {
+				nm = cur->value;
+				char *base = xstrdup(nm);
+				char *br = strchr(base, '[');
+				if (br) {
+					char *rb = strrchr(br, ']');
+					if (rb) {
+						*rb = 0;
+						*br = 0;
+					}
+				}
+				cur = var_find_raw(sh->scope, base);
+				free(base);
+			}
 			pval nv = { 0 };
-			if (rawv->value)
-				pval_push(&nv, rawv->value);
+			pval_push(&nv, nm);
 			append_pval(e, &nv, 0, 0);
 			pval_free(&nv);
 			return;

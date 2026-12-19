@@ -836,7 +836,11 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		}
 	} else if (append) {
 		if (v->attrs & V_ARRAY) {
-			var_array_set(v, v->array_len, val);
+			/* bash appends to element 0, it does not add an element */
+			char *old = (v->array_len && v->array[0]) ? v->array[0] : NULL;
+			char *nv = str_concat(old, val);
+			var_array_set(v, 0, nv);
+			free(nv);
 		} else if (v->attrs & V_ASSOC) {
 			char *old = var_assoc_get(v, "0");
 			char *nv = str_concat(old, val);
@@ -861,12 +865,13 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 	free(rsub);
 }
 
-static void apply_array_item(shell *sh, array_item *ai, var_scope *scope)
+static int apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 {
+	int status = 0;
 	var *v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
 	if (v && (v->attrs & V_READONLY)) {
 		warnx_("%s: readonly variable", ai->name);
-		return;
+		return 1;
 	}
 	if (v && (v->attrs & V_NAMEREF)) {
 		/* unresolved nameref target: create it instead of writing to the
@@ -906,33 +911,69 @@ static void apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 		}
 	}
 
-	size_t base = 0;
+	size_t next = 0;
 	if (ai->append) {
 		if (v->attrs & V_ASSOC)
-			base = v->assoc_len;
+			next = v->assoc_len;
 		else if (v->attrs & V_ARRAY)
-			base = v->array_len;
+			next = v->array_len;
 	}
-	for (size_t i = 0; i < vals.len; i++) {
-		if (v->attrs & V_ASSOC) {
+
+	if (v->attrs & V_ASSOC) {
+		int any_explicit = 0;
+		for (size_t i = 0; i < vals.len; i++) {
 			const char *s = vals.v[i];
+			if (s[0] == '[' && strstr(s, "]=")) {
+				any_explicit = 1;
+				break;
+			}
+		}
+		if (!any_explicit) {
+			/* bare key/value pairs: a=(k1 v1 k2 v2) */
+			for (size_t i = 0; i < vals.len; i += 2) {
+				const char *key = vals.v[i];
+				const char *value = (i + 1 < vals.len) ? vals.v[i + 1] : "";
+				var_assoc_set(v, key, value);
+			}
+		} else {
+			for (size_t i = 0; i < vals.len; i++) {
+				const char *s = vals.v[i];
+				const char *rb = s[0] == '[' ? strstr(s, "]=") : NULL;
+				if (!rb) {
+					warnx_("must use subscript when assigning associative array");
+					status = 1;
+					break;
+				}
+				char *key = xstrndup(s + 1, (size_t)(rb - s - 1));
+				var_assoc_set(v, key, rb + 2);
+				free(key);
+			}
+		}
+	} else {
+		for (size_t i = 0; i < vals.len; i++) {
+			const char *s = vals.v[i];
+			size_t idx = next;
 			if (s[0] == '[') {
 				const char *rb = strstr(s, "]=");
 				if (rb) {
-					char *key = xstrndup(s + 1, (size_t)(rb - s - 1));
-					var_assoc_set(v, key, rb + 2);
-					free(key);
-					continue;
+					char *subtext = xstrndup(s + 1, (size_t)(rb - s - 1));
+					int err = 0;
+					char *se = expand_to_string(sh, subtext);
+					intmax_t explicit_idx = arith_eval(sh, se, &err);
+					free(se);
+					free(subtext);
+					if (!err && explicit_idx >= 0) {
+						idx = (size_t)explicit_idx;
+						s = rb + 2;
+					}
 				}
 			}
-			char keybuf[32];
-			snprintf(keybuf, sizeof(keybuf), "%zu", base + i);
-			var_assoc_set(v, keybuf, s);
-		} else {
-			var_array_set(v, base + i, vals.v[i]);
+			var_array_set(v, idx, s);
+			next = idx + 1;
 		}
 	}
 	sv_free(&vals);
+	return status;
 }
 
 static void free_array_items(array_item *a)
@@ -1946,9 +1987,10 @@ static int exec_simple(shell *sh, command *c)
 	if (words.len == 0) {
 		for (assign_item *ai = assigns; ai; ai = ai->next)
 			apply_assign(sh, ai, NULL);
+		int arr_st = 0;
 		for (array_item *ai = arrays; ai; ai = ai->next)
 			if (!ai->after_command)
-				apply_array_item(sh, ai, NULL);
+				arr_st |= apply_array_item(sh, ai, NULL);
 		redir_save sv = { 0 };
 		int saved = 0;
 		if (redirs) {
@@ -1962,6 +2004,8 @@ static int exec_simple(shell *sh, command *c)
 		} else {
 			st = sh->subst_status >= 0 ? sh->subst_status : 0;
 		}
+		if (arr_st)
+			st = arr_st;
 		if (saved)
 			save_stack_restore(&sv);
 	} else {
@@ -1974,13 +2018,16 @@ static int exec_simple(shell *sh, command *c)
 		}
 		for (assign_item *ai = assigns; ai; ai = ai->next)
 			apply_assign(sh, ai, temp);
+		int arr_st = 0;
 		for (array_item *ai = arrays; ai; ai = ai->next)
 			if (!ai->after_command)
-				apply_array_item(sh, ai, temp);
+				arr_st |= apply_array_item(sh, ai, temp);
 		st = exec_argv_redirected(sh, (int)words.len, words.v, redirs);
 		for (array_item *ai = arrays; ai; ai = ai->next)
 			if (ai->after_command)
-				apply_array_item(sh, ai, NULL);
+				arr_st |= apply_array_item(sh, ai, NULL);
+		if (arr_st)
+			st = arr_st;
 		if (temp) {
 			sh->scope = temp->parent;
 			scope_free(temp);

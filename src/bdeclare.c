@@ -62,25 +62,30 @@ static void print_decl(var *v)
 	attr_letters(v->attrs, letters, sizeof(letters));
 	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
 	if (v->attrs & V_ARRAY) {
-		printf("=(");
-		for (size_t i = 0; i < v->array_len; i++) {
-			if (!v->array[i])
-				continue;
-			if (i)
-				putchar(' ');
-			printf("[%zu]=", i);
-			print_quoted(v->array[i]);
+		if (v->array_len) {
+			printf("=(");
+			int first = 1;
+			for (size_t i = 0; i < v->array_len; i++) {
+				if (!v->array[i])
+					continue;
+				if (!first)
+					putchar(' ');
+				first = 0;
+				printf("[%zu]=", i);
+				print_quoted(v->array[i]);
+			}
+			printf(")");
 		}
-		printf(")");
 	} else if (v->attrs & V_ASSOC) {
-		printf("=(");
-		for (size_t i = 0; i < v->assoc_len; i++) {
-			if (i)
+		if (v->assoc_len) {
+			printf("=(");
+			for (size_t i = 0; i < v->assoc_len; i++) {
+				printf("[%s]=", v->assoc[i].key);
+				print_quoted(v->assoc[i].val);
 				putchar(' ');
-			printf("[%s]=", v->assoc[i].key);
-			print_quoted(v->assoc[i].val);
+			}
+			printf(")");
 		}
-		printf(")");
 	} else if (v->value) {
 		putchar('=');
 		print_quoted(v->value);
@@ -126,6 +131,14 @@ static int apply_attrs(shell *sh, var *v, int set_mask, int clear_mask)
 {
 	if ((v->attrs & V_READONLY) && (set_mask || clear_mask)) {
 		warnx_("%s: readonly variable", v->name);
+		return 1;
+	}
+	if ((set_mask & V_ASSOC) && (v->attrs & V_ARRAY) && v->array_len > 0) {
+		warnx_("%s: cannot convert indexed to associative array", v->name);
+		return 1;
+	}
+	if ((set_mask & V_ARRAY) && (v->attrs & V_ASSOC) && v->assoc_len > 0) {
+		warnx_("%s: cannot convert associative to indexed array", v->name);
 		return 1;
 	}
 	if (set_mask & V_ARRAY)
@@ -300,6 +313,32 @@ static int split_assign(const char *arg, char **name_out, char **sub_out, int *a
 	return 1;
 }
 
+static int valid_ref_target(const char *s)
+{
+	if (!s || !*s)
+		return 0;
+	if (!(isalpha((unsigned char)*s) || *s == '_'))
+		return 0;
+	while (isalnum((unsigned char)*s) || *s == '_')
+		s++;
+	if (*s == '[') {
+		int depth = 0;
+		while (*s) {
+			if (*s == '[') {
+				depth++;
+			} else if (*s == ']') {
+				depth--;
+				if (!depth) {
+					s++;
+					break;
+				}
+			}
+			s++;
+		}
+	}
+	return *s == 0;
+}
+
 static int declare_core(shell *sh, int argc, char **argv, int local_mode, int export_mode, int readonly_mode)
 {
 	int set_mask = 0, clear_mask = 0;
@@ -428,6 +467,13 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		var_scope *scope = NULL;
 		var *v;
 		if (split_assign(arg, &name, &sub, &append, &val)) {
+			if ((set_mask & V_NAMEREF) && val && !valid_ref_target(val)) {
+				warnx_("declare: `%s': invalid variable name for name reference", val);
+				status = 1;
+				free(name);
+				free(sub);
+				continue;
+			}
 			v = declare_target(sh, name, &scope, global, 1, (set_mask & V_NAMEREF) != 0);
 			if (apply_attrs(sh, v, set_mask, clear_mask)) {
 				status = 1;
@@ -481,21 +527,13 @@ int bi_readonly(shell *sh, int argc, char **argv)
 
 static void unset_element(shell *sh, var *v, const char *sub)
 {
-	if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
-		/* bash: unset a[@] empties the whole array */
-		if (v->attrs & V_ASSOC) {
-			for (size_t i = 0; i < v->assoc_len; i++) {
-				free(v->assoc[i].key);
-				free(v->assoc[i].val);
-			}
-			v->assoc_len = 0;
-		} else {
-			for (size_t i = 0; i < v->array_len; i++)
-				free(v->array[i]);
-			free(v->array);
-			v->array = NULL;
-			v->array_len = 0;
-		}
+	if (!(v->attrs & V_ASSOC) && (!strcmp(sub, "@") || !strcmp(sub, "*"))) {
+		/* bash: unset a[@] empties the whole indexed array */
+		for (size_t i = 0; i < v->array_len; i++)
+			free(v->array[i]);
+		free(v->array);
+		v->array = NULL;
+		v->array_len = 0;
 	} else if (v->attrs & V_ASSOC) {
 		for (size_t i = 0; i < v->assoc_len; i++) {
 			if (!strcmp(v->assoc[i].key, sub)) {
@@ -517,6 +555,9 @@ static void unset_element(shell *sh, var *v, const char *sub)
 		if (idx >= 0 && (size_t)idx < v->array_len) {
 			free(v->array[idx]);
 			v->array[idx] = NULL;
+			/* bash recomputes the max index after unset */
+			while (v->array_len && !v->array[v->array_len - 1])
+				v->array_len--;
 		}
 	}
 }

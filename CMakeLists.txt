@@ -49,6 +49,16 @@ add_custom_target(check-bash
   COMMENT "Running bash's own test suite against evsh"
   VERBATIM)
 
+# scan-build static analysis (HTML report under design/findings/scan-build)
+find_program(SCAN_BUILD_EXECUTABLE scan-build)
+if(SCAN_BUILD_EXECUTABLE)
+  add_custom_target(scan-build
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_scanbuild.sh
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Running scan-build static analysis"
+    VERBATIM)
+endif()
+
 # GNU readline for the interactive REPL (optional but expected here)
 find_path(READLINE_INCLUDE_DIR readline/readline.h)
 find_library(READLINE_LIBRARY readline)
