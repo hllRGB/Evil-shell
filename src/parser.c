@@ -54,9 +54,27 @@ static void skip_newlines(parser *p)
 		advance(p);
 }
 
+/* compare a raw word with a keyword, ignoring line continuations
+ * (backslash-newline is removed before tokenization in bash) */
+static int word_is(const char *text, const char *s)
+{
+	const char *p = text;
+	while (*s) {
+		while (*p == '\\' && p[1] == '\n')
+			p += 2;
+		if (*p != *s)
+			return 0;
+		p++;
+		s++;
+	}
+	while (*p == '\\' && p[1] == '\n')
+		p += 2;
+	return *p == 0;
+}
+
 static int is_word(const token *t, const char *s)
 {
-	return t->type == TOK_WORD && strcmp(t->text, s) == 0;
+	return t->type == TOK_WORD && word_is(t->text, s);
 }
 
 static const char *tok_name(const token *t)
@@ -883,27 +901,27 @@ static command *parse_command(parser *p)
 	}
 	case TOK_WORD: {
 		const char *w = p->tok.text;
-		if (!strcmp(w, "if"))
+		if (word_is(w, "if"))
 			return parse_if(p);
-		if (!strcmp(w, "while"))
+		if (word_is(w, "while"))
 			return parse_loop(p, 0);
-		if (!strcmp(w, "until"))
+		if (word_is(w, "until"))
 			return parse_loop(p, 1);
-		if (!strcmp(w, "for"))
+		if (word_is(w, "for"))
 			return parse_for(p, 0);
-		if (!strcmp(w, "select"))
+		if (word_is(w, "select"))
 			return parse_for(p, 1);
-		if (!strcmp(w, "case"))
+		if (word_is(w, "case"))
 			return parse_case(p);
-		if (!strcmp(w, "{"))
+		if (word_is(w, "{"))
 			return parse_group(p);
-		if (!strcmp(w, "[["))
+		if (word_is(w, "[["))
 			return parse_cond(p);
-		if (!strcmp(w, "function"))
+		if (word_is(w, "function"))
 			return parse_function_keyword(p);
-		if (!strcmp(w, "coproc"))
+		if (word_is(w, "coproc"))
 			return parse_coproc(p);
-		if (!strcmp(w, "time")) {
+		if (word_is(w, "time")) {
 			advance(p);
 			int posix = 0;
 			while (is_word(&p->tok, "-p") || is_word(&p->tok, "--")) {
@@ -920,9 +938,9 @@ static command *parse_command(parser *p)
 				c->u.time_cmd.cmd = parse_pipeline(p);
 			return c;
 		}
-		if (!strcmp(w, "then") || !strcmp(w, "else") || !strcmp(w, "elif") ||
-		    !strcmp(w, "fi") || !strcmp(w, "do") || !strcmp(w, "done") ||
-		    !strcmp(w, "esac") || !strcmp(w, "}"))
+		if (word_is(w, "then") || word_is(w, "else") || word_is(w, "elif") ||
+		    word_is(w, "fi") || word_is(w, "do") || word_is(w, "done") ||
+		    word_is(w, "esac") || word_is(w, "}"))
 			perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
 		/* function definition: name ( ) */
 		token t2 = peek_token(p);

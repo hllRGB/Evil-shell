@@ -288,6 +288,15 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+echo "== parse: keywords split by line continuation =="
+( i\
+f true; th\
+en echo T; fi )
+( fo\
+r x in a; d\
+o echo $x; do\
+ne )
+
 echo "== exec: options =="
 ( exec -a renamed "$BASH" -c 'echo $0' )
 ( MYVAR=1; exec -c "$BASH" -c 'echo ${MYVAR-unset}' )
