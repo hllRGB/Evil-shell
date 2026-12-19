@@ -447,6 +447,8 @@ int main(int argc, char **argv)
 	if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
 		interactive = 1;
 	sh.interactive = interactive;
+	if (interactive && sh.opt_monitor == 0)
+		sh.opt_monitor = 1; /* bash enables job control interactively */
 
 	if (!sh.opt_noexec)
 		run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);

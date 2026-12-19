@@ -808,9 +808,9 @@ int bi_jobs(shell *sh, int argc, char **argv)
 		if (pids_only)
 			printf("%d\n", (int)j->pid);
 		else
-			printf("[%d]+  %-10s %s & \n", n,
+			printf("[%d]+  %-10s %s%s\n", n,
 			       j->done ? "Done" : (j->stopped ? "Stopped" : "Running"),
-			       j->cmd ? j->cmd : "");
+			       j->cmd ? j->cmd : "", (j->done || j->stopped) ? "" : " &");
 		n++;
 	}
 	return 0;
