@@ -2280,6 +2280,8 @@ int exec_command(shell *sh, command *c)
 {
 	if (!c)
 		return 0;
+	if (sh->opt_noexec)
+		return 0; /* -n: parse only, never execute */
 	sh->current_line = c->line;
 	exn_frame f;
 	f.prev = sh->exn;

@@ -232,6 +232,9 @@ static char *find_script_path(const char *name)
 {
 	if (strchr(name, '/'))
 		return xstrdup(name);
+	/* bash first tries the literal path, then searches PATH */
+	if (access(name, R_OK) == 0)
+		return xstrdup(name);
 	const char *path = getenv("PATH");
 	if (!path)
 		path = "/usr/local/bin:/usr/bin:/bin";

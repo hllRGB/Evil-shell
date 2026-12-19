@@ -283,11 +283,19 @@ const char *scan_skip_dollar(const char *p, const char *end)
 const char *scan_skip_group(const char *p, const char *end, int open, int close)
 {
 	end = to_end(p, end);
+	const char *begin = p;
 	int depth = 1;
 	while (p < end) {
 		char c = *p;
 		if (c == '\\') {
 			p += (p + 1 < end) ? 2 : 1;
+			continue;
+		}
+		if (open == '(' && c == '#' &&
+		    (p == begin || strchr(" \t\n;&|()", p[-1]))) {
+			/* comment inside a command substitution / process substitution */
+			while (p < end && *p != '\n')
+				p++;
 			continue;
 		}
 		if (c == '\'') {
