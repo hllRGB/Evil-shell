@@ -1379,27 +1379,27 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	return f;
 }
 
-/* push/pop BASH_SOURCE[0] for function frames (like bash) */
-typedef struct src_save {
+/* push/pop an array element for function frames (BASH_SOURCE, FUNCNAME) */
+typedef struct arr_save {
 	char **arr;
 	size_t len;
 	var *v;
-} src_save;
+} arr_save;
 
-static src_save bash_source_push(shell *sh, const char *file)
+static arr_save arr_push(shell *sh, const char *varname, const char *value)
 {
-	src_save sv = { 0 };
-	var *bsv = var_find(sh->scope, "BASH_SOURCE");
+	arr_save sv = { 0 };
+	var *bsv = var_find(sh->scope, varname);
 	if (bsv && (bsv->attrs & V_ARRAY)) {
 		sv.arr = bsv->array;
 		sv.len = bsv->array_len;
 	}
 	char **na = xmalloc((sv.len + 1) * sizeof(char *));
-	na[0] = xstrdup(file ? file : "");
+	na[0] = xstrdup(value ? value : "");
 	for (size_t i = 0; i < sv.len; i++)
 		na[i + 1] = sv.arr[i] ? xstrdup(sv.arr[i]) : NULL;
 	if (!bsv)
-		bsv = var_set(sh->scope, "BASH_SOURCE");
+		bsv = var_set(sh->scope, varname);
 	bsv->attrs |= V_ARRAY;
 	bsv->array = na;
 	bsv->array_len = sv.len + 1;
@@ -1407,7 +1407,7 @@ static src_save bash_source_push(shell *sh, const char *file)
 	return sv;
 }
 
-static void bash_source_pop(shell *sh, src_save *sv)
+static void arr_pop(shell *sh, arr_save *sv)
 {
 	(void)sh;
 	if (!sv->v)
@@ -1465,7 +1465,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 		save_stack_push(&fsv);
 		fsaved = 1;
 	}
-	src_save ssv = bash_source_push(sh, fn->source ? fn->source : "");
+	arr_save ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
+	arr_save fnsv = arr_push(sh, "FUNCNAME", fn->name);
 	int st = 0;
 	if (setjmp(f.jb) == 0) {
 		st = exec_command(sh, fn->body);
@@ -1486,12 +1487,14 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			sh->argc = save_argc;
 			scope_free(fnscope);
 			procsub_close(sh, pmark);
-			bash_source_pop(sh, &ssv);
+			arr_pop(sh, &ssv);
+			arr_pop(sh, &fnsv);
 			rethrow(sh);
 		}
 	}
 	sh->exn = f.prev;
-	bash_source_pop(sh, &ssv);
+	arr_pop(sh, &ssv);
+	arr_pop(sh, &fnsv);
 	if (fsaved)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);
@@ -2988,23 +2991,9 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 		sh->argv = argv;
 		sh->argc = argc;
 	}
-	/* push BASH_SOURCE[0] = path */
-	var *bsv = var_find(sh->scope, "BASH_SOURCE");
-	char **save_arr = NULL;
-	size_t save_len = 0;
-	if (bsv && (bsv->attrs & V_ARRAY)) {
-		save_arr = bsv->array;
-		save_len = bsv->array_len;
-	}
-	char **na = xmalloc((save_len + 1) * sizeof(char *));
-	na[0] = xstrdup(path);
-	for (size_t i = 0; i < save_len; i++)
-		na[i + 1] = save_arr[i] ? xstrdup(save_arr[i]) : NULL;
-	if (!bsv)
-		bsv = var_set(sh->scope, "BASH_SOURCE");
-	bsv->attrs |= V_ARRAY;
-	bsv->array = na;
-	bsv->array_len = save_len + 1;
+	/* push BASH_SOURCE[0] = path and FUNCNAME[0] = source */
+	arr_save ssv = arr_push(sh, "BASH_SOURCE", path);
+	arr_save fnsv = arr_push(sh, "FUNCNAME", "source");
 
 	sh->source_depth++;
 	exn_frame f;
@@ -3025,11 +3014,8 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 				sh->argv = save_argv;
 				sh->argc = save_argc;
 			}
-			for (size_t i = 0; i < bsv->array_len; i++)
-				free(bsv->array[i]);
-			free(bsv->array);
-			bsv->array = save_arr;
-			bsv->array_len = save_len;
+			arr_pop(sh, &ssv);
+			arr_pop(sh, &fnsv);
 			free(text);
 			rethrow(sh);
 		}
@@ -3040,11 +3026,8 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 		sh->argv = save_argv;
 		sh->argc = save_argc;
 	}
-	for (size_t i = 0; i < bsv->array_len; i++)
-		free(bsv->array[i]);
-	free(bsv->array);
-	bsv->array = save_arr;
-	bsv->array_len = save_len;
+	arr_pop(sh, &ssv);
+	arr_pop(sh, &fnsv);
 	free(text);
 	return st;
 }
