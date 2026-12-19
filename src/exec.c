@@ -1644,12 +1644,49 @@ static int exec_for(shell *sh, command *c)
 			sv_push(&words, xstrdup(sh->argv[i]));
 	}
 	var *lv = var_set(sh->scope, c->u.for_cmd.var);
+	if (c->type == CMD_SELECT) {
+		const char *ps3 = var_get_str(sh->scope, "PS3");
+		if (!ps3)
+			ps3 = "#? ";
+		var *rv = var_set(sh->scope, "REPLY");
+		for (;;) {
+			for (size_t i = 0; i < words.len; i++)
+				fprintf(stderr, "%zu) %s\n", i + 1, words.v[i]);
+			fputs(ps3, stderr);
+			fflush(stderr);
+			char *line = NULL;
+			size_t cap = 0;
+			ssize_t rd = getline(&line, &cap, stdin);
+			if (rd < 0) {
+				free(line);
+				break;
+			}
+			while (rd > 0 && (line[rd - 1] == '\n' || line[rd - 1] == '\r'))
+				line[--rd] = 0;
+			free(rv->value);
+			rv->value = xstrdup(line);
+			if (rd == 0) {
+				free(line);
+				continue; /* empty reply reprints the menu */
+			}
+			long sel = strtol(line, NULL, 10);
+			free(line);
+			free(lv->value);
+			lv->value = (sel >= 1 && (size_t)sel <= words.len) ? xstrdup(words.v[sel - 1]) : NULL;
+			if (!c->u.for_cmd.body)
+				continue;
+			sh->loop_depth++;
+			int brk = run_loop_body(sh, c->u.for_cmd.body, &st);
+			sh->loop_depth--;
+			if (brk)
+				break;
+		}
+		sv_free(&words);
+		return st;
+	}
 	for (size_t i = 0; i < words.len; i++) {
 		free(lv->value);
 		lv->value = xstrdup(words.v[i]);
-		if (c->type == CMD_SELECT) {
-			/* minimal: treat as for loop */
-		}
 		if (!c->u.for_cmd.body)
 			continue;
 		sh->loop_depth++;
