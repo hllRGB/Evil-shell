@@ -851,7 +851,11 @@ static void apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 		warnx_("%s: readonly variable", ai->name);
 		return;
 	}
-	if (scope) {
+	if (v && (v->attrs & V_NAMEREF)) {
+		/* unresolved nameref target: create it instead of writing to the
+		 * nameref itself (bash: ref+=(x) creates the target array) */
+		v = var_set(sh->scope, ai->name);
+	} else if (scope) {
 		if (!v)
 			v = var_create(scope, ai->name);
 		v->attrs |= V_EXPORT;
