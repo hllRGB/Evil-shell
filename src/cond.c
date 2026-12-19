@@ -84,6 +84,7 @@ static void c_next(cctx *c)
 	}
 
 	/* word */
+	int pdepth = 0;
 	while (c->p < c->end) {
 		char x = *c->p;
 		if (x == '\\' && c->p + 1 < c->end) {
@@ -114,14 +115,24 @@ static void c_next(cctx *c)
 			c->p = scan_skip_group(c->p + 2, c->end, '(', ')');
 			continue;
 		}
-		if (x == ' ' || x == '\t' || x == '\n')
+		if (x == ' ' || x == '\t' || x == '\n') {
+			/* spaces inside a regexp group belong to the regexp */
+			if (regex && pdepth > 0) {
+				c->p++;
+				continue;
+			}
 			break;
+		}
 		if (!regex && (x == '(' || x == ')' || x == '<' || x == '>'))
 			break;
 		if (!regex && x == '&' && c->p + 1 < c->end && c->p[1] == '&')
 			break;
 		if (!regex && x == '|' && c->p + 1 < c->end && c->p[1] == '|')
 			break;
+		if (regex && x == '(')
+			pdepth++;
+		else if (regex && x == ')' && pdepth > 0)
+			pdepth--;
 		c->p++;
 	}
 	c->te = c->p;

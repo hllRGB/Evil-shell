@@ -111,6 +111,10 @@ trap 'echo got-winch' WINCH
 kill -WINCH $$
 echo after-kill
 
+echo "== cond: regex with space inside group =="
+var="a b"; value=b
+[[ $var =~ (^| )"$value"($| ) ]] && echo rx-match || echo rx-no
+
 echo "== empty arithmetic and empty substring offset =="
 echo "empty-arith=$(( ))"
 x=abcdef
