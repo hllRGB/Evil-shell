@@ -763,6 +763,13 @@ static command *parse_cond(parser *p)
 		advance(p);
 	}
 	size_t end = p->tok.start;
+	size_t k = start;
+	while (k < end && (p->input[k] == ' ' || p->input[k] == '\t' ||
+			   p->input[k] == '\n'))
+		k++;
+	if (k == end) /* empty [[ ]] is a syntax error (bash) */
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	command *c = new_cmd(p, CMD_COND);
 	c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
 	advance(p);
