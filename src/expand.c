@@ -738,7 +738,11 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 			return r;
 		}
 		if (!strcmp(name, "_")) {
-			if (sh->last_arg)
+			/* a real variable (e.g. for-loop variable) wins */
+			var *uv = var_find(sh->scope, "_");
+			if (uv && uv->value)
+				pval_push(&r, uv->value);
+			else if (sh->last_arg)
 				pval_push(&r, sh->last_arg);
 			return r;
 		}

@@ -1896,13 +1896,15 @@ static int run_loop_body(shell *sh, command *body, int *st)
 	} else {
 		unwind_redirects(f.redir_depth);
 		if (sh->exn_kind == EXN_BREAK) {
-			if (--sh->exn_count > 0) {
+			/* break N with fewer than N loops breaks out of all of
+			 * them and continues after the outermost one */
+			if (--sh->exn_count > 0 && sh->loop_depth > 1) {
 				sh->exn = f.prev;
 				rethrow(sh);
 			}
 			brk = 1;
 		} else if (sh->exn_kind == EXN_CONTINUE) {
-			if (--sh->exn_count > 0) {
+			if (--sh->exn_count > 0 && sh->loop_depth > 1) {
 				sh->exn = f.prev;
 				rethrow(sh);
 			}

@@ -30,10 +30,10 @@ static void set_positional(shell *sh, int argc, char **argv)
 	sh->argc = argc;
 }
 
-static char *search_path(shell *sh, const char *name)
+static char *search_path_mode(shell *sh, const char *name, int mode)
 {
 	if (strchr(name, '/')) {
-		if (access(name, X_OK) == 0)
+		if (access(name, mode) == 0)
 			return xstrdup(name);
 		return NULL;
 	}
@@ -49,7 +49,7 @@ static char *search_path(shell *sh, const char *name)
 		strbuf b;
 		sb_init(&b);
 		sb_printf(&b, "%s/%s", d, name);
-		if (access(b.s, X_OK) == 0) {
+		if (access(b.s, mode) == 0) {
 			res = sb_finish(&b);
 			break;
 		}
@@ -57,6 +57,11 @@ static char *search_path(shell *sh, const char *name)
 	}
 	free(pc);
 	return res;
+}
+
+static char *search_path(shell *sh, const char *name)
+{
+	return search_path_mode(sh, name, X_OK);
 }
 
 static const struct {
@@ -1152,6 +1157,17 @@ int bi_type(shell *sh, int argc, char **argv)
 	(void)all;
 	int status = 0;
 	for (; i < argc; i++) {
+		if (p_mode) {
+			/* -p/-P: search PATH only, ignoring functions/builtins;
+			 * bash accepts non-executable (e.g. sourced hook) files */
+			char *sp = search_path_mode(sh, argv[i], R_OK);
+			if (sp)
+				printf("%s\n", sp);
+			else
+				status = 1;
+			free(sp);
+			continue;
+		}
 		char *path = NULL;
 		const char *kind = command_desc(sh, argv[i], &path);
 		if (!kind) {
@@ -1162,9 +1178,6 @@ int bi_type(shell *sh, int argc, char **argv)
 		}
 		if (t_mode) {
 			printf("%s\n", kind);
-		} else if (p_mode) {
-			if (!strcmp(kind, "file"))
-				printf("%s\n", path);
 		} else {
 			if (!strcmp(kind, "function"))
 				printf("%s is a function\n", argv[i]);
