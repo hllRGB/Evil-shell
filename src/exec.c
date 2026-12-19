@@ -2181,7 +2181,16 @@ static int exec_case(shell *sh, command *c)
 	strvec wv;
 	sv_init(&wv);
 	expand_word_ir(sh, c->u.case_cmd.word, XF_TILDE, &wv);
-	const char *subject = wv.len ? wv.v[0] : "";
+	/* multiple words (e.g. $@) are joined with spaces (bash) */
+	strbuf subj;
+	sb_init(&subj);
+	for (size_t i = 0; i < wv.len; i++) {
+		if (i)
+			sb_putc(&subj, ' ');
+		sb_puts(&subj, wv.v[i]);
+	}
+	char *subject_s = sb_finish(&subj);
+	const char *subject = subject_s;
 	int st = 0;
 	int executing = 0;
 	for (case_clause *cl = c->u.case_cmd.clauses; cl; cl = cl->next) {
@@ -2228,6 +2237,7 @@ static int exec_case(shell *sh, command *c)
 		}
 	}
 	sv_free(&wv);
+	free(subject_s);
 	return st;
 }
 

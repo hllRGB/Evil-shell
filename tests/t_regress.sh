@@ -188,6 +188,11 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== case: multi-word subject =="
+( set -- a b; case $@ in "a b") echo joined;; a) echo first;; esac )
+( x="a b"; case $x in "a b") echo one;; esac )
+( set --; case $@ in "") echo empty;; esac )
+
 echo "== parse: ! after | =="
 eval 'true | ! false'; echo "st=$?"
 eval 'true | !'; echo "st=$?"
