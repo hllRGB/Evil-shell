@@ -188,6 +188,9 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== unset: -fv is rejected =="
+( f_ufv(){ :; }; v=1; unset -fv f_ufv v; echo "st=$?"; declare -F f_ufv; echo "v=[${v-unset}]" )
+
 echo "== test: -v -o -R =="
 a=(x y); test -v a[1]; echo "a1=$?"; test -v a[5]; echo "a5=$?"
 test -o pipefail; echo "pf-off=$?"

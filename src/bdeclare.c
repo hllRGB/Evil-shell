@@ -687,6 +687,11 @@ int bi_unset(shell *sh, int argc, char **argv)
 		}
 	}
 
+	if (mode_f && mode_v) {
+		warnx_("unset: cannot simultaneously unset a function and a variable");
+		return 1;
+	}
+
 	int status = 0;
 	for (; argi < argc; argi++) {
 		char *name = argv[argi];
