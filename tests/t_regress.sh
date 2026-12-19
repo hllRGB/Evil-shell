@@ -188,6 +188,10 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== printf: %Q =="
+printf '%Q\n' "a b" "a*b" "a'b" "#ab" "~ab" "" "a
+b"
+
 echo "== local: no-arg listing =="
 ( f_ll(){ local a=1; local; }; f_ll )
 ( f_ll2(){ local; echo "st=$?"; }; f_ll2 )

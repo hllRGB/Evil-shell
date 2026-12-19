@@ -147,6 +147,34 @@ static char *q_quote(const char *s)
 	return sb_finish(&b);
 }
 
+/* %Q: quote for reuse as shell input (backslash style, bash) */
+static void q_backslash(strbuf *out, const char *s)
+{
+	if (!*s) {
+		sb_puts(out, "''");
+		return;
+	}
+	for (const char *p = s; *p; p++) {
+		if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+			char *qq = q_quote(s);
+			sb_puts(out, qq);
+			free(qq);
+			return;
+		}
+	}
+	for (const char *p = s; *p; p++) {
+		char c = *p;
+		int q = strchr(" \t\n\\'\"`$&;|<>(){}[]*?!#^,", c) != NULL;
+		if (c == '#' && p != s)
+			q = 0;
+		if (c == '~' && (p == s || p[-1] == ':' || p[-1] == '='))
+			q = 1;
+		if (q)
+			sb_putc(out, '\\');
+		sb_putc(out, c);
+	}
+}
+
 /* bash printf: an argument beginning with ' or " evaluates to the
  * numeric value of the following character */
 static intmax_t printf_num_arg(const char *arg)
@@ -277,6 +305,9 @@ int bi_printf(shell *sh, int argc, char **argv)
 				free(qq);
 				break;
 			}
+			case 'Q':
+				q_backslash(&out, arg);
+				break;
 			case 'd':
 			case 'i':
 				spec[n++] = 'j';
