@@ -787,6 +787,11 @@ echo "== read: identifier and readonly checks =="
 ( readonly y; echo new | { read z y; echo "st=$? y=$y z=$z"; } )
 ( readonly REPLY; echo new | { read; echo "st=$?"; } )
 
+echo "== cd: options =="
+( cd -Z ); echo "st=$?"
+( cd -Pe /tmp; pwd )
+( cd -e /tmp; pwd )
+
 echo "== cd: arguments and CDPATH =="
 ( cd /tmp / ); echo "st=$?"
 ( cd "" ); echo "st=$?"

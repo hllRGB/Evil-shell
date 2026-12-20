@@ -401,19 +401,23 @@ int bi_cd(shell *sh, int argc, char **argv)
 	int print = 0;
 	int i = 1;
 	for (; i < argc; i++) {
-		if (argv[i][0] != '-')
+		if (argv[i][0] != '-' || !argv[i][1])
 			break;
-		if (!strcmp(argv[i], "-P"))
-			physical = 1;
-		else if (!strcmp(argv[i], "-L"))
-			physical = 0;
-		else if (!strcmp(argv[i], "-e") || !strcmp(argv[i], "-@"))
-			;
-		else if (!strcmp(argv[i], "--")) {
+		if (!strcmp(argv[i], "--")) {
 			i++;
 			break;
-		} else
-			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			if (*q == 'P')
+				physical = 1;
+			else if (*q == 'L')
+				physical = 0;
+			else if (*q != 'e' && *q != '@') {
+				warnx_("%s: -%c: invalid option", me, *q);
+				warnx_("%s: usage: cd [-L|[-P [-e]]] [-@] [dir]", me);
+				return 2;
+			}
+		}
 	}
 	if (i < argc && !argv[i][0]) {
 		warnx_("%s: null directory", me);
