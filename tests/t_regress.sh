@@ -261,6 +261,10 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== coproc: lifecycle =="
+( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
+( coproc 1x { :; } ); echo "st=$?"
+
 echo "== kill: options =="
 ( kill ); echo "st=$?"
 ( kill -s 0 ); echo "st=$?"

@@ -2573,6 +2573,15 @@ static int exec_compound(shell *sh, command *c)
 
 static int exec_coproc(shell *sh, command *c)
 {
+	const char *nm = c->u.coproc.name;
+	int ok = nm[0] == '_' || isalpha((unsigned char)nm[0]);
+	for (const char *q = nm + 1; ok && *q; q++)
+		if (!(*q == '_' || isalnum((unsigned char)*q)))
+			ok = 0;
+	if (!ok) {
+		warnx_("`%s': not a valid identifier", nm);
+		return 1;
+	}
 	int to_child[2] = { -1, -1 };
 	int from_child[2] = { -1, -1 };
 	if (pipe(to_child) < 0 || pipe(from_child) < 0) {
@@ -2632,8 +2641,31 @@ static int exec_coproc(shell *sh, command *c)
 	snprintf(pv->value, 32, "%d", (int)pid);
 
 	add_job(sh, pid, c->u.coproc.body);
+	sh->jobs->coproc_name = xstrdup(c->u.coproc.name);
 	sh->last_bg_pid = pid;
 	return 0;
+}
+
+/* a coprocess was reaped: close its fds and unset NAME/NAME_PID (bash) */
+void sh_coproc_reap(shell *sh, job *j)
+{
+	if (!j || !j->coproc_name)
+		return;
+	var *v = var_find_raw(sh->scope, j->coproc_name);
+	if (v && (v->attrs & V_ARRAY)) {
+		for (size_t i = 0; i < v->array_len; i++)
+			if (v->array[i])
+				close(atoi(v->array[i]));
+		var_clear(v);
+		v->attrs = 0;
+	}
+	char pname[512];
+	snprintf(pname, sizeof(pname), "%s_PID", j->coproc_name);
+	var *pv = var_find_raw(sh->scope, pname);
+	if (pv) {
+		var_clear(pv);
+		pv->attrs = 0;
+	}
 }
 
 /* ================= time ================= */

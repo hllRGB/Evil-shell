@@ -29,6 +29,7 @@ typedef struct job {
 	int done;
 	int stopped;
 	char *cmd; /* rendered command text */
+	char *coproc_name; /* coprocess variable name, if any */
 	struct job *next;
 } job;
 
@@ -45,6 +46,7 @@ static inline void job_free(job *j)
 	if (!j)
 		return;
 	free(j->cmd);
+	free(j->coproc_name);
 	free(j);
 }
 

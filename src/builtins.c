@@ -1182,6 +1182,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 			if ((*pp)->pid == pid) {
 				job *d = *pp;
 				*pp = d->next;
+				sh_coproc_reap(sh, d);
 				job_free(d);
 				break;
 			}
@@ -1195,6 +1196,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 			waitpid(j->pid, &st, 0);
 			j->status = st;
 			j->done = 1;
+			sh_coproc_reap(sh, j);
 		}
 		sh->jobs = NULL;
 		return 0; /* bash: wait without arguments returns 0 */
@@ -1228,7 +1230,8 @@ int bi_wait(shell *sh, int argc, char **argv)
 			if ((*pp)->pid == pid) {
 				job *dead = *pp;
 				*pp = dead->next;
-				free(dead);
+				sh_coproc_reap(sh, dead);
+				job_free(dead);
 				break;
 			}
 			pp = &(*pp)->next;
