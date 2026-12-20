@@ -978,6 +978,8 @@ int bi_unset(shell *sh, int argc, char **argv)
 
 		var *v = mode_n ? var_find_raw(sh->scope, name) : var_find(sh->scope, name);
 		if (!mode_f && v) {
+			if (mode_n && !(v->attrs & V_NAMEREF))
+				continue; /* -n only acts on namerefs (bash) */
 			if (v->attrs & V_READONLY) {
 				warnx_("%s: cannot unset: readonly variable", name);
 				status = 1;

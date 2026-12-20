@@ -321,6 +321,10 @@ echo "== readonly: -p with names, -a without value =="
 ( readonly -ap y; echo "st=$?"; declare -p y )
 ( a=(1); readonly -a a; declare -p a )
 
+echo "== unset: -n acts only on namerefs =="
+( x=1; unset -n x; echo "x=[${x-unset}]" )
+( x=1; declare -n r=x; unset -n r; echo "r=[${r-unset}] x=[${x-unset}]" )
+
 echo "== unset: assoc subscript is expanded =="
 ( declare -A A=([k]=v [j]=w); key=k; unset "A[$key]"; declare -p A )
 
