@@ -3,8 +3,10 @@
 #include "arith.h"
 #include "exec.h"
 #include "expand.h"
+#include "help_docs.h" /* generated from bash's builtins .def files */
 
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <glob.h>
 #include <pwd.h>
 #include <sys/resource.h>
@@ -3152,7 +3154,134 @@ int bi_enable(shell *sh, int argc, char **argv)
 	}
 	return status;
 }
-STUB(bi_help, "help: not supported")
+static const char *help_find(const char *name)
+{
+	for (int i = 0; help_docs[i].name; i++)
+		if (!strcmp(help_docs[i].name, name))
+			return help_docs[i].doc;
+	return NULL;
+}
+
+static void help_print_topic(const char *name, int sflag, int dflag, int mflag)
+{
+	const char *doc = help_find(name);
+	if (!doc)
+		return;
+	const char *nl = strchr(doc, '\n');
+	size_t sl = nl ? (size_t)(nl - doc) : strlen(doc);
+	const char *longdoc = nl ? nl + 1 : "";
+	const char *le = strchr(longdoc, '\n');
+	size_t ll = le ? (size_t)(le - longdoc) : strlen(longdoc);
+	if (dflag) {
+		printf("%s - %.*s\n", name, (int)ll, longdoc);
+		return;
+	}
+	if (mflag) {
+		printf("NAME\n    %s - %.*s\n\n", name, (int)ll, longdoc);
+		printf("SYNOPSIS\n    %.*s\n\n", (int)sl, doc);
+		printf("DESCRIPTION\n");
+		for (const char *p = longdoc; *p;) {
+			const char *e = strchr(p, '\n');
+			size_t len = e ? (size_t)(e - p) : strlen(p);
+			printf("    %.*s\n", (int)len, p);
+			if (!e)
+				break;
+			p = e + 1;
+		}
+		printf("\nSEE ALSO\n    bash(1)\n\n");
+		printf("IMPLEMENTATION\n    evil shell\n");
+		return;
+	}
+	printf("%s: %.*s\n", name, (int)sl, doc);
+	if (sflag)
+		return;
+	for (const char *p = longdoc; *p;) {
+		const char *e = strchr(p, '\n');
+		size_t len = e ? (size_t)(e - p) : strlen(p);
+		printf("    %.*s\n", (int)len, p);
+		if (!e)
+			break;
+		p = e + 1;
+	}
+}
+
+int bi_help(shell *sh, int argc, char **argv)
+{
+	(void)sh;
+	int sflag = 0, dflag = 0, mflag = 0;
+	int i = 1;
+	for (; i < argc; i++) {
+		if (argv[i][0] != '-' || !argv[i][1])
+			break;
+		if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
+		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			switch (*q) {
+			case 'd': dflag = 1; break;
+			case 'm': mflag = 1; break;
+			case 's': sflag = 1; break;
+			default:
+				warnx_("help: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (i >= argc) {
+		printf("These shell commands are defined internally.  Type `help' to see this list.\n"
+		       "Type `help name' to find out more about the function `name'.\n"
+		       "Use `info bash' to find out more about the shell in general.\n"
+		       "Use `man -k' or `info' to find out more about commands not in this list.\n\n"
+		       "A star (*) next to a name means that the command is disabled.\n\n");
+		for (size_t k = 0; k < builtin_table_size(); k++) {
+			const builtin *bp = builtin_table_at(k);
+			const char *doc = help_find(bp->name);
+			const char *nl = doc ? strchr(doc, '\n') : NULL;
+			size_t sl = doc ? (nl ? (size_t)(nl - doc) : strlen(doc)) : strlen(bp->name);
+			printf("%c %.*s\n", is_disabled(bp->name) ? '*' : ' ',
+			       (int)sl, doc ? doc : bp->name);
+		}
+		return 0;
+	}
+	if (strpbrk(argv[i], "*?[")) {
+		printf("Shell commands matching keyword%s `", i + 1 < argc ? "s" : "");
+		for (int k = i; k < argc; k++)
+			printf("%s%s", k > i ? ", " : "", argv[k]);
+		printf("'\n\n");
+	}
+	int match_found = 0;
+	const char *last = "";
+	for (; i < argc; i++) {
+		const char *pattern = argv[i];
+		last = pattern;
+		int this_found = 0;
+		for (int pass = 1; pass <= 2; pass++) {
+			for (int k = 0; help_docs[k].name; k++) {
+				const char *name = help_docs[k].name;
+				int m;
+				if (pass == 1)
+					m = !strcmp(pattern, name) ||
+					    fnmatch(pattern, name, 0) == 0;
+				else
+					m = !strncmp(pattern, name, strlen(pattern));
+				if (!m)
+					continue;
+				this_found = 1;
+				match_found++;
+				help_print_topic(name, sflag, dflag, mflag);
+			}
+			if (pass == 1 && this_found)
+				break;
+		}
+	}
+	if (match_found == 0) {
+		warnx_("no help topics match `%s'.  Try `help help' or `man -k %s' or `info %s'.",
+		       last, last, last);
+		return 1;
+	}
+	return 0;
+}
 static const char *array_elem(shell *sh, const char *name, size_t idx)
 {
 	var *v = var_find(sh->scope, name);

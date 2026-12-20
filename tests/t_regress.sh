@@ -319,6 +319,15 @@ echo "== kill: options =="
 ( kill -s 0 999999 ); echo "st=$?"
 ( kill --help > /dev/null ); echo "st=$?"
 
+echo "== help topics =="
+help cd
+help -s pwd
+help -d cd
+help cd pwd
+help 'e?ho'
+help -d 'c*'
+( help nosuchtopic ); echo "st=$?"
+
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
 ( wait -n; echo "st=$?" )
