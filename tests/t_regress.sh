@@ -410,6 +410,13 @@ echo "== kill: options =="
 ( kill -s 0 999999 ); echo "st=$?"
 ( kill --help > /dev/null ); echo "st=$?"
 
+echo "== source searches PATH for readable files =="
+mkdir -p /tmp/evil_regress_sp
+echo 'echo SOURCED' > /tmp/evil_regress_sp/sf
+chmod 644 /tmp/evil_regress_sp/sf
+( PATH=/tmp/evil_regress_sp:$PATH; source sf; echo "st=$?" )
+rm -rf /tmp/evil_regress_sp
+
 echo "== source: directory and positional args =="
 printf 'echo "in: $# [$1]"\n' > /tmp/evil_regress_sa.sh
 ( set -- a b; source /tmp/evil_regress_sa.sh x y; echo "out: $# [$1]" )

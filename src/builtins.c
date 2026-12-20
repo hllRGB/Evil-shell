@@ -2966,7 +2966,8 @@ int bi_source(shell *sh, int argc, char **argv)
 		if (searched)
 			path = searched;
 	} else if (!strchr(path, '/') && sh->shopt_sourcepath) {
-		searched = search_path(sh, path);
+		/* source only needs the file to be readable */
+		searched = search_path_mode(sh, path, R_OK);
 		if (searched)
 			path = searched;
 	}
