@@ -2007,6 +2007,14 @@ static void run_debug_trap(shell *sh, int line)
 	const char *action = sh_get_trap(sh, TRAP_DEBUG);
 	if (!action || !*action || action[0] == '-' || sh->in_trap)
 		return;
+	/* like ERR: visible at the depth where it was set, or deeper
+	 * with functrace (set -T) */
+	int dbg_depth = 0;
+	for (int i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].sig == TRAP_DEBUG)
+			dbg_depth = sh->traps[i].set_depth;
+	if (sh->func_depth != dbg_depth && !sh->opt_functrace)
+		return;
 	char **save_argv = sh->argv;
 	int save_argc = sh->argc;
 	char buf[32];

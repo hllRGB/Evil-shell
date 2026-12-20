@@ -710,6 +710,7 @@ static int *set_option_ptr(shell *sh, const char *name)
 	if (!strcmp(name, "pipefail")) return &sh->pipefail;
 	if (!strcmp(name, "braceexpand")) return &sh->opt_braceexpand;
 	if (!strcmp(name, "hashall")) return &sh->opt_hashall;
+	if (!strcmp(name, "functrace")) return &sh->opt_functrace;
 	return NULL;
 }
 
@@ -847,6 +848,7 @@ int bi_set(shell *sh, int argc, char **argv)
 			case 'C': sh->opt_noclobber = sign; break;
 			case 'P': sh->opt_physical = sign; break;
 			case 'E': sh->opt_errtrace = sign; break;
+			case 'T': sh->opt_functrace = sign; break;
 			case 'h': sh->opt_hashall = sign; break;
 			case 'B': sh->opt_braceexpand = sign; break;
 			case 'H': break;
@@ -1396,8 +1398,14 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	int base = 1;
 	if (base < argc && !strcmp(argv[base], "--"))
 		base++; /* end of the builtin's own options */
+	if (base < argc && argv[base][0] == '-' && argv[base][1]) {
+		warnx_("getopts: %s: invalid option", argv[base]);
+		fputs("getopts: usage: getopts optstring name [arg ...]\n", stderr);
+		return 2;
+	}
 	if (argc - base < 2) {
-		warnx_("getopts: usage: getopts optstring name [arg ...]");
+		/* usage only: no file/line prefix (bash) */
+		fputs("getopts: usage: getopts optstring name [arg ...]\n", stderr);
 		return 2;
 	}
 	const char *optstring = argv[base];
@@ -1453,7 +1461,7 @@ int bi_getopts(shell *sh, int argc, char **argv)
 			const char *found = strchr(optstring, c);
 			if (!found || c == ':') {
 				if (optstring[0] != ':')
-					fprintf(stderr, "%s: illegal option -- %c\n", argv[0], c);
+					fprintf(stderr, "%s: illegal option -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
 				optchar = '?';
 				if (optstring[0] == ':') {
 					optarg = xmalloc(2);
@@ -1479,7 +1487,7 @@ int bi_getopts(shell *sh, int argc, char **argv)
 						optind++;
 					} else {
 						if (optstring[0] != ':') {
-							fprintf(stderr, "%s: option requires an argument -- %c\n", argv[0], c);
+							fprintf(stderr, "%s: option requires an argument -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
 						} else {
 							char tmp[2] = { c, 0 };
 							optarg = xstrdup(tmp);
@@ -1508,7 +1516,12 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	g_optind_last = optind;
 	g_optind_var = var_find(sh->scope, "OPTIND");
 	if (optarg) {
-		set_var_value(sh, "OPTARG", optarg);
+		var *ov = var_find(sh->scope, "OPTARG");
+		if (ov && (ov->attrs & V_READONLY)) {
+			warnx_("OPTARG: readonly variable");
+		} else {
+			set_var_value(sh, "OPTARG", optarg);
+		}
 		free(optarg);
 	} else {
 		/* bash unsets OPTARG rather than setting it empty */

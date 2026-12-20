@@ -114,7 +114,7 @@ typedef struct shell {
 	int opt_braceexpand;
 	int opt_hashall;
 	int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
-	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace;
+	int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace, opt_functrace;
 	int in_trap;
 	volatile sig_atomic_t last_signal;
 	int exit_trap_armed; /* caught fatal signals to run EXIT trap */

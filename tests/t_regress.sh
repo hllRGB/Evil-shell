@@ -579,6 +579,10 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== DEBUG trap scope =="
+( trap 'echo D' DEBUG; f_dt(){ echo in; }; f_dt; echo out )
+( set -T; echo "T=$?"; set -o | grep functrace )
+
 echo "== trap: subshell inheritance =="
 ( trap "echo EXIT" EXIT; trap "echo INT" INT; ( trap -p ); ( trap -p INT ); ( trap ); echo end )
 ( trap "echo EXIT" EXIT; ( echo sub ); echo done )
