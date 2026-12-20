@@ -283,6 +283,9 @@ echo "== readonly: options =="
 echo "== declare: -g ignores shadowing locals =="
 ( x=0; f_dg(){ local x=1; declare -g x=2; echo "in=$x"; }; f_dg; echo "out=$x" )
 
+echo "== declare: listings are sorted =="
+( z_l=1; a_l=2; m_l=3; declare -p | grep -E 'declare -- [zam]_l=' )
+
 echo "== declare: -p/-F formats =="
 ( declare -A A=(["a b"]=v); declare -p A )
 ( declare -xl x=ABC; declare -p x )

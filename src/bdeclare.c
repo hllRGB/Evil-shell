@@ -51,6 +51,11 @@ static int cmp_name(const void *a, const void *b)
 	return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+static int cmp_var(const void *a, const void *b)
+{
+	return strcmp((*(var *const *)a)->name, (*(var *const *)b)->name);
+}
+
 static void print_quoted(const char *s)
 {
 	int ctrl = 0;
@@ -608,9 +613,11 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 						print_decl(v);
 			return 0;
 		}
-		/* list all variables */
+		/* list all variables, sorted by name (bash) */
 		strvec seen;
 		sv_init(&seen);
+		var **list = NULL;
+		size_t n = 0, cap = 0;
 		for (var_scope *s = sh->scope; s; s = s->parent) {
 			for (size_t i = 0; i < s->nbuckets; i++) {
 				for (var *v = s->buckets[i]; v; v = v->next) {
@@ -623,20 +630,30 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 					if (dup)
 						continue;
 					sv_push(&seen, xstrdup(v->name));
-					if (set_mask && (v->attrs & set_mask) != set_mask)
-						continue;
-					if (print_mode || export_mode || readonly_mode || set_mask) {
-						if (export_mode && !(v->attrs & V_EXPORT))
-							continue;
-						if (readonly_mode && !(v->attrs & V_READONLY))
-							continue;
-						print_decl(v);
-					} else {
-						printf("%s=%s\n", v->name, v->value ? v->value : "");
+					if (n == cap) {
+						cap = cap ? cap * 2 : 64;
+						list = xrealloc(list, cap * sizeof(*list));
 					}
+					list[n++] = v;
 				}
 			}
 		}
+		qsort(list, n, sizeof(*list), cmp_var);
+		for (size_t k = 0; k < n; k++) {
+			var *v = list[k];
+			if (set_mask && (v->attrs & set_mask) != set_mask)
+				continue;
+			if (print_mode || export_mode || readonly_mode || set_mask) {
+				if (export_mode && !(v->attrs & V_EXPORT))
+					continue;
+				if (readonly_mode && !(v->attrs & V_READONLY))
+					continue;
+				print_decl(v);
+			} else {
+				printf("%s=%s\n", v->name, v->value ? v->value : "");
+			}
+		}
+		free(list);
 		sv_free(&seen);
 		return 0;
 	}
