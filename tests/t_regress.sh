@@ -494,6 +494,11 @@ echo "== hash: table, -p, -t, -d, -l =="
 ( hash ls nosuch; echo "st=$?" )
 ( set +h; hash ls; echo "st=$?" )
 
+echo "== {fd}> redirects =="
+( f(){ echo hi; } {fd}> /tmp/evil_regress_fd; f; echo "fd=${fd:+set}" )
+( exec {fd}> /tmp/evil_regress_fd; echo "fd=${fd:+set}"; exec {fd}>&-; echo "after=${fd:+set}" )
+rm -f /tmp/evil_regress_fd
+
 echo "== pipeline: fd aliasing =="
 ( exec 0<&-; echo x | cat ); echo "st=$?"
 ( echo x | cat )

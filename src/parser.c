@@ -382,11 +382,27 @@ static redirect *parse_redirect(parser *p)
 static void parse_trailing_redirects(parser *p, command *c)
 {
 	redirect **tail = &c->redirs;
-	while (c->redirs || 1) {
+	for (;;) {
 		if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
 			redirect *r = parse_redirect(p);
 			*tail = r;
 			tail = &r->next;
+		} else if (p->tok.type == TOK_WORD) {
+			token cur = p->tok;
+			token pk = peek_token(p);
+			size_t curlen = strlen(cur.text);
+			if (curlen > 2 && cur.text[0] == '{' &&
+			    cur.text[curlen - 1] == '}' && pk.start == cur.end &&
+			    is_redirect_tok(pk.type)) {
+				/* {varname}> redirect on a compound */
+				advance(p);
+				redirect *r = parse_redirect(p);
+				r->fd_var = arena_strndup(p->a, cur.text + 1, curlen - 2);
+				*tail = r;
+				tail = &r->next;
+			} else {
+				break;
+			}
 		} else {
 			break;
 		}

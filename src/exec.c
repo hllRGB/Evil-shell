@@ -1009,10 +1009,10 @@ static int apply_redirects(shell *sh, redirect *r, redir_save *sv)
 			target = target < 0 ? (r->type == REDIR_DUP_IN ? 0 : 1) : target;
 			if (!strcmp(name, "-")) {
 				if (r->fd_var) {
+					/* bash closes the fd but keeps the variable */
 					char *old = var_get_str(sh->scope, r->fd_var);
 					if (old && *old)
 						close(atoi(old));
-					assign_name_value(sh, r->fd_var, "");
 				} else {
 					save_fd(sv, target);
 					close(target);
