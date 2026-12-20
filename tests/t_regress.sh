@@ -504,6 +504,11 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== trap: subshell inheritance =="
+( trap "echo EXIT" EXIT; trap "echo INT" INT; ( trap -p ); ( trap -p INT ); ( trap ); echo end )
+( trap "echo EXIT" EXIT; ( echo sub ); echo done )
+( trap "" INT; ( trap -p INT ); echo end )
+
 echo "== time: nested =="
 ( TIMEFORMAT='T=%0R'; time time true ) 2>&1 | head -1
 ( TIMEFORMAT='T=%0R'; time -p time true ) 2>&1 | head -3

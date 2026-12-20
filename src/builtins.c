@@ -1079,7 +1079,13 @@ int bi_trap(shell *sh, int argc, char **argv)
 		}
 		for (int i = 2; i < argc; i++) {
 			int sig = parse_trap_signal(argv[i]);
-			const char *act = sh_get_trap(sh, sig);
+			/* -p shows inherited traps even if reset in a subshell */
+			const char *act = NULL;
+			for (int k = 0; k < sh->ntrap_entries; k++)
+				if (sh->traps[k].sig == sig) {
+					act = sh->traps[k].action;
+					break;
+				}
 			if (act)
 				printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
 		}
@@ -1092,6 +1098,8 @@ int bi_trap(shell *sh, int argc, char **argv)
 		action = "-";
 		start = 1;
 	}
+	if (!strcmp(action, "-"))
+		action = NULL; /* remove the trap */
 	for (int i = start; i < argc; i++) {
 		int sig = parse_trap_signal(argv[i]);
 		if (sig == -999) {

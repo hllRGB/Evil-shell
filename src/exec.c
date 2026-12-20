@@ -298,12 +298,11 @@ static void reset_child_signals(shell *sh)
 
 static void reset_subshell(shell *sh)
 {
-	/* traps are reset in subshells */
-	for (int i = 0; i < sh->ntrap_entries; i++) {
-		free(sh->traps[i].action);
-		sh->traps[i].action = NULL;
-	}
-	sh->ntrap_entries = 0;
+	/* trapped signals are reset in subshells, but stay visible to
+	 * `trap -p'; ignored signals stay ignored */
+	for (int i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].action && sh->traps[i].action[0])
+			sh->traps[i].reset = 1;
 	sh->jobs = NULL;
 	sh->loop_depth = 0;
 	/* BASH_SUBSHELL counts the subshell nesting level */
@@ -1824,8 +1823,19 @@ void sh_set_trap(shell *sh, int sig, const char *action)
 		sh->ntrap_entries++;
 	}
 	sh->traps[i].set_depth = sh->func_depth;
+	sh->traps[i].reset = 0;
 	free(sh->traps[i].action);
 	sh->traps[i].action = action ? xstrdup(action) : NULL;
+	/* setting a trap in a subshell discards inherited ones (bash) */
+	for (int k = 0; k < sh->ntrap_entries; k++) {
+		if (!sh->traps[k].reset)
+			continue;
+		free(sh->traps[k].action);
+		memmove(&sh->traps[k], &sh->traps[k + 1],
+			(size_t)(sh->ntrap_entries - k - 1) * sizeof(sh->traps[0]));
+		sh->ntrap_entries--;
+		k--;
+	}
 	if (sig > 0)
 		install_signal_trap(sh, sig, action);
 	if (sig == TRAP_EXIT)
@@ -1835,7 +1845,7 @@ void sh_set_trap(shell *sh, int sig, const char *action)
 const char *sh_get_trap(shell *sh, int sig)
 {
 	for (int i = 0; i < sh->ntrap_entries; i++)
-		if (sh->traps[i].sig == sig)
+		if (sh->traps[i].sig == sig && !sh->traps[i].reset)
 			return sh->traps[i].action;
 	return NULL;
 }

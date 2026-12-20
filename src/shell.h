@@ -70,6 +70,7 @@ enum {
 typedef struct trap_entry {
 	int sig;
 	int set_depth; /* function depth when the trap was set */
+	int reset; /* inherited into a subshell but reset there */
 	char *action;
 } trap_entry;
 
