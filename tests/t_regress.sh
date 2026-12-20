@@ -813,6 +813,9 @@ echo "== getopts: local OPTIND in recursive functions =="
 ( f_go(){ local OPTIND=1; local opt; while getopts ":ab" opt; do echo "opt=$opt"; [ "$opt" = a ] && f_go -b; done; }; f_go -ab )
 ( set -- -a; f_go2(){ getopts a o; echo "in=$o"; }; f_go2; getopts a o; echo "out=$o st=$?" )
 
+echo "== mapfile: callback for a partial last line =="
+printf 'a\nb' | { mapfile -C 'echo' -c 1 arr; declare -p arr; }
+
 echo "== mapfile: option forms =="
 ( mapfile -tn2 arr <<< $'a\nb\nc'; declare -p arr )
 ( mapfile -td: arr <<< "x:y:z"; declare -p arr )

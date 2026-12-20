@@ -2841,8 +2841,13 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 			continue;
 		if (r <= 0) {
 			if (line.len) {
+				/* a partial line at EOF is stored like a
+				 * complete one, callback included */
 				char *s = sb_finish(&line);
 				if (skipped >= skip) {
+					if (callback && (++line_count % quantum) == 0)
+						mapfile_callback(sh, callback,
+								 (size_t)(origin + count), s);
 					var_array_set(v, (size_t)(origin + count), s);
 					count++;
 				}
