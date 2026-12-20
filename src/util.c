@@ -37,8 +37,12 @@ void die(const char *fmt, ...)
 void warnx_(const char *fmt, ...)
 {
 	va_list ap;
+	char buf[4096];
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
 	fflush(stdout);
-	/* bash prefixes diagnostics with "file: line N: " */
+	/* bash prefixes diagnostics with "file: line N: command: " */
 	shell *sh = sh_current();
 	const char *file = NULL;
 	if (sh) {
@@ -50,9 +54,7 @@ void warnx_(const char *fmt, ...)
 		fprintf(stderr, "%s: line %d: ", file, sh->current_line);
 	else
 		fputs("evil: ", stderr);
-	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
-	va_end(ap);
+	fputs(buf, stderr);
 	fputc('\n', stderr);
 }
 

@@ -329,6 +329,7 @@ static char *canon_logical(const char *path)
 
 int bi_cd(shell *sh, int argc, char **argv)
 {
+	const char *me = (argc > 0 && argv[0]) ? argv[0] : "cd";
 	int physical = -1; /* default: set -P */
 	int print = 0;
 	int i = 1;
@@ -348,22 +349,22 @@ int bi_cd(shell *sh, int argc, char **argv)
 			break;
 	}
 	if (i < argc && !argv[i][0]) {
-		warnx_("cd: null directory");
+		warnx_("%s: null directory", me);
 		return 1;
 	}
 	if (argc - i > 1) {
-		warnx_("cd: too many arguments");
+		warnx_("%s: too many arguments", me);
 		return 2;
 	}
 	const char *dir = i < argc ? argv[i] : var_get_str(sh->scope, "HOME");
 	if (!dir) {
-		warnx_("cd: HOME not set");
+		warnx_("%s: HOME not set", me);
 		return 1;
 	}
 	if (!strcmp(dir, "-")) {
 		dir = var_get_str(sh->scope, "OLDPWD");
 		if (!dir) {
-			warnx_("cd: OLDPWD not set");
+			warnx_("%s: OLDPWD not set", me);
 			return 1;
 		}
 		print = 1;
@@ -441,7 +442,7 @@ int bi_cd(shell *sh, int argc, char **argv)
 		free(abs);
 	}
 	if (chdir(physical ? target : logical) < 0) {
-		warnx_("cd: %s: %s", target, strerror(errno));
+		warnx_("%s: %s: %s", me, target, strerror(errno));
 		free(logical);
 		free(target);
 		free(oldpwd);
@@ -2713,7 +2714,7 @@ static void dirs_set_stack(strvec *l)
 static int dirs_apply(shell *sh, strvec *l, int do_cd)
 {
 	if (do_cd) {
-		char *args[2] = { (char *)"cd", l->v[0] };
+		char *args[2] = { (char *)"pushd", l->v[0] };
 		if (bi_cd(sh, 2, args) != 0)
 			return 1;
 	}
@@ -2787,7 +2788,7 @@ int bi_pushd(shell *sh, int argc, char **argv)
 		sv_push(&g_dirstack, xstrdup(argv[i]));
 	} else {
 		char *cw = getcwd(NULL, 0);
-		char *args[2] = { (char *)"cd", argv[i] };
+		char *args[2] = { (char *)"pushd", argv[i] };
 		if (bi_cd(sh, 2, args) != 0) {
 			free(cw);
 			return 1;
@@ -2842,7 +2843,7 @@ int bi_popd(shell *sh, int argc, char **argv)
 		l.len--;
 		dirs_set_stack(&l);
 	} else {
-		char *args[2] = { (char *)"cd", l.v[1] };
+		char *args[2] = { (char *)"popd", l.v[1] };
 		if (bi_cd(sh, 2, args) != 0) {
 			sv_free(&l);
 			return 1;
