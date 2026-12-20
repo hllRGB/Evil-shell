@@ -515,6 +515,10 @@ echo "== caller =="
 ( f_cl(){ g_cl; }; g_cl(){ caller; caller 0; caller 1; caller 9; echo "st=$?"; }; f_cl )
 ( caller x ); echo "st=$?"
 
+echo "== select: column layout =="
+( COLUMNS=20; printf '1\n' | { select x in a b c d e; do break; done; } ) 2>&1; echo
+( COLUMNS=20; printf '1\n' | { select x in aa bb cc dd ee ff gg hh ii jj; do break; done; } ) 2>&1; echo
+
 echo "== select: menu, PS3, EOF =="
 ( printf '1\n2\n' | { select x in a b; do echo "x=$x"; [ "$x" = b ] && break; done; } )
 ( printf '' | { select x in a b; do :; done; }; echo "st=$?" )

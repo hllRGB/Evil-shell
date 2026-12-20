@@ -2322,6 +2322,66 @@ static int exec_loop(shell *sh, command *c, int until)
 	return st;
 }
 
+static int number_len(size_t s)
+{
+	return s < 10 ? 1 : s < 100 ? 2 : s < 1000 ? 3 : s < 10000 ? 4 : s < 100000 ? 5 : 6;
+}
+
+/* bash's multi-column select menu (print_select_list) */
+static void select_print_menu(shell *sh, strvec *words)
+{
+	int COLS = 80;
+	const char *cs = var_get_str(sh->scope, "COLUMNS");
+	if (cs && *cs) {
+		int v = atoi(cs);
+		if (v > 0)
+			COLS = v;
+	}
+	size_t list_len = words->len;
+	int indices_len = number_len(list_len);
+	int max_elem_len = 0;
+	for (size_t i = 0; i < list_len; i++) {
+		int l = (int)strlen(words->v[i]);
+		if (l > max_elem_len)
+			max_elem_len = l;
+	}
+	max_elem_len += indices_len + 2 + 2;
+	int cols = max_elem_len ? COLS / max_elem_len : 1;
+	if (cols == 0)
+		cols = 1;
+	int rows = list_len ? (int)list_len / cols + ((int)list_len % cols != 0) : 1;
+	cols = list_len ? (int)list_len / rows + ((int)list_len % rows != 0) : 1;
+	if (rows == 1) {
+		rows = cols;
+		cols = 1;
+	}
+	int first_indices_len = number_len((size_t)rows);
+	for (int row = 0; row < rows; row++) {
+		int ind = row;
+		int pos = 0;
+		for (;;) {
+			int ilen = pos == 0 ? first_indices_len : indices_len;
+			fprintf(stderr, "%*d) %s", ilen, ind + 1, words->v[ind]);
+			int elem_len = (int)strlen(words->v[ind]) + ilen + 2;
+			ind += rows;
+			if (ind >= (int)list_len)
+				break;
+			int from = pos + elem_len, to = pos + max_elem_len;
+			while (from < to) {
+				if (to / 8 > from / 8) {
+					fputc('\t', stderr);
+					from += 8 - from % 8;
+				} else {
+					fputc(' ', stderr);
+					from++;
+				}
+			}
+			pos += max_elem_len;
+		}
+		fputc('\n', stderr);
+	}
+}
+
 static int exec_for(shell *sh, command *c)
 {
 	int st = 0;
@@ -2376,10 +2436,8 @@ static int exec_for(shell *sh, command *c)
 		int menu = 1;
 		st = 0;
 		for (;;) {
-			if (menu) {
-				for (size_t i = 0; i < words.len; i++)
-					fprintf(stderr, "%zu) %s\n", i + 1, words.v[i]);
-			}
+			if (menu)
+				select_print_menu(sh, &words);
 			/* PS3 is read for each prompt */
 			const char *ps3 = var_get_str(sh->scope, "PS3");
 			if (!ps3)
