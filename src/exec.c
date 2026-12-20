@@ -577,7 +577,10 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 		}
 		free(pcopy);
 	}
-	warnx_("%s: %s", cmd, strerror(e));
+	if (e == ENOENT && !strchr(cmd, '/'))
+		warnx_("%s: command not found", cmd);
+	else
+		warnx_("%s: %s", cmd, strerror(e));
 	_exit(e == ENOENT ? 127 : 126);
 }
 
@@ -766,7 +769,10 @@ int sh_exec_replace(shell *sh, int argc, char **argv, int clear_env,
 		}
 		free(pcopy);
 	}
-	warnx_("%s: %s", cmd, strerror(e));
+	if (e == ENOENT && !strchr(cmd, '/'))
+		warnx_("%s: command not found", cmd);
+	else
+		warnx_("%s: %s", cmd, strerror(e));
 	return e == ENOENT ? 127 : 126;
 }
 
