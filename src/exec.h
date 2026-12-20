@@ -42,6 +42,8 @@ shell *nullable sh_current(void);
 void sh_args_init(shell *nonnull sh);
 /* a coprocess was reaped: close fds and unset NAME/NAME_PID */
 void sh_coproc_reap(shell *nonnull sh, job *nonnull j);
+/* %N job lookup: N counts from the oldest job */
+job *nullable sh_job_by_number(shell *nonnull sh, int n);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);

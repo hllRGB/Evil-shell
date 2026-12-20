@@ -267,6 +267,20 @@ static char *command_to_text(command *c)
 	return sb_finish(&b);
 }
 
+/* %N: N counts from the oldest job, like bash */
+job *sh_job_by_number(shell *sh, int n)
+{
+	int total = 0;
+	for (job *j = sh->jobs; j; j = j->next)
+		total++;
+	if (n < 1 || n > total)
+		return NULL;
+	job *j = sh->jobs;
+	for (int k = 0; k < total - n; k++)
+		j = j->next;
+	return j;
+}
+
 static void add_job(shell *sh, pid_t pid, command *c)
 {
 	job *j = xcalloc(1, sizeof(*j));

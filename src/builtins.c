@@ -1220,9 +1220,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 		pid_t pid;
 		if (argv[i][0] == '%') {
 			int idx = atoi(argv[i] + 1);
-			job *j = sh->jobs;
-			for (int k = 1; j && k < idx; k++)
-				j = j->next;
+			job *j = sh_job_by_number(sh, idx);
 			if (!j) {
 				warnx_("wait: %s: no such job", argv[i]);
 				status = 127;
@@ -1342,9 +1340,7 @@ int bi_kill(shell *sh, int argc, char **argv)
 		pid_t pid;
 		if (argv[i][0] == '%') {
 			int idx = atoi(argv[i] + 1);
-			job *j = sh->jobs;
-			for (int k = 1; j && k < idx; k++)
-				j = j->next;
+			job *j = sh_job_by_number(sh, idx);
 			if (!j) {
 				warnx_("kill: %s: no such job", argv[i]);
 				status = 1;

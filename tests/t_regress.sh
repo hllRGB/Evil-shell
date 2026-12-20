@@ -350,6 +350,10 @@ help 'e?ho'
 help -d 'c*'
 ( help nosuchtopic ); echo "st=$?"
 
+echo "== %N counts from the oldest job =="
+( false & true & wait %1; echo "st=$?"; wait; echo done )
+( true & false & wait %1; echo "st=$?"; wait; echo done )
+
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
 ( wait -n; echo "st=$?" )
