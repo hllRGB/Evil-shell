@@ -2988,7 +2988,13 @@ static int exec_simple(shell *sh, command *c)
 			ai->name = xstrdup(e->u.arr.name);
 			ai->append = e->u.arr.append;
 			ai->values = e->u.arr.values;
-			ai->after_command = cmd_seen;
+			/* readonly/export assign the value before applying the
+			 * attribute (bash), so the declaration can't block its
+			 * own assignment */
+			int pre = cmd_seen && words.len > 0 &&
+				  (!strcmp(words.v[0], "readonly") ||
+				   !strcmp(words.v[0], "export"));
+			ai->after_command = cmd_seen && !pre;
 			*artail = ai;
 			artail = &ai->next;
 			if (cmd_seen && words.len > 0 && is_decl_builtin(words.v[0])) {

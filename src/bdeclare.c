@@ -215,10 +215,11 @@ static int apply_attrs(shell *sh, var *v, int set_mask, int clear_mask)
 	return 0;
 }
 
-static var *declare_target(shell *sh, const char *name, var_scope **scope_out, int global, int create, int raw)
+static var *declare_target(shell *sh, const char *name, var_scope **scope_out,
+			   int global, int create, int raw, int create_global)
 {
 	var_scope *scope = NULL;
-	if (!global && sh->func_depth > 0)
+	if (!global && !create_global && sh->func_depth > 0)
 		scope = sh->function_scope;
 	*scope_out = scope;
 	var *v;
@@ -673,7 +674,9 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 					rv->value = NULL;
 				}
 			}
-			v = declare_target(sh, name, &scope, global, 1, (set_mask & V_NAMEREF) != 0);
+			v = declare_target(sh, name, &scope, global, 1,
+					   (set_mask & V_NAMEREF) != 0,
+					   export_mode || readonly_mode);
 			/* the value is assigned before the variable becomes
 			 * readonly, so `readonly -a a=(1)' works (bash) */
 			int ro_set = set_mask & V_READONLY;
@@ -702,7 +705,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		}
 		char *base = br ? xstrndup(arg, (size_t)(br - arg)) : xstrdup(arg);
 		v = declare_target(sh, base, &scope, global, !print_mode,
-				   print_mode || ((set_mask | clear_mask) & V_NAMEREF));
+				   print_mode || ((set_mask | clear_mask) & V_NAMEREF),
+				   export_mode || readonly_mode);
 		free(base);
 		if (!v) {
 			if (print_mode)
