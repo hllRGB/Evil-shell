@@ -443,6 +443,18 @@ help 'e?ho'
 help -d 'c*'
 ( help nosuchtopic ); echo "st=$?"
 
+echo "== job specs =="
+( false & wait %+; echo "st=$?" )
+( true & false & wait %-; echo "st=$?"; wait; echo done )
+( sleep 5 & p=$!; kill %-; wait $p; echo "st=$?" )
+( sleep 5 & a=$!; sleep 5 & b=$!; kill %-; wait $a; echo "a=$?"; wait $b; echo "b=$?" )
+( sleep 5 & p=$!; kill %slee; wait; echo done )
+
+echo "== coproc fds are close-on-exec =="
+( coproc { sleep 0.1; }; ( ls /proc/self/fd | tr "\n" " "; echo ) )
+( coproc { echo hi; }; read -u ${COPROC[0]} x; echo "x=$x"; wait )
+( coproc { echo hi; }; cat <&${COPROC[0]}; wait )
+
 echo "== %N counts from the oldest job =="
 ( false & true & wait %1; echo "st=$?"; wait; echo done )
 ( true & false & wait %1; echo "st=$?"; wait; echo done )

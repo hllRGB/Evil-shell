@@ -45,6 +45,8 @@ void sh_args_init(shell *nonnull sh);
 void sh_coproc_reap(shell *nonnull sh, job *nonnull j);
 /* %N job lookup: N counts from the oldest job */
 job *nullable sh_job_by_number(shell *nonnull sh, int n);
+/* full job spec: %N, %+, %-, %%, %?str, %str */
+job *nullable sh_job_by_spec(shell *nonnull sh, const char *nonnull spec);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);

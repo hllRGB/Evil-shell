@@ -1351,7 +1351,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 		int nids = 0;
 		for (int k = i; k < argc && nids < 128; k++) {
 			if (argv[k][0] == '%') {
-				job *j = sh_job_by_number(sh, atoi(argv[k] + 1));
+				job *j = sh_job_by_spec(sh, argv[k]);
 				if (!j) {
 					warnx_("wait: %s: no such job", argv[k]);
 					return 127;
@@ -1431,8 +1431,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 	for (; i < argc; i++) {
 		pid_t pid;
 		if (argv[i][0] == '%') {
-			int idx = atoi(argv[i] + 1);
-			job *j = sh_job_by_number(sh, idx);
+			job *j = sh_job_by_spec(sh, argv[i]);
 			if (!j) {
 				warnx_("wait: %s: no such job", argv[i]);
 				status = 127;
@@ -1585,8 +1584,7 @@ int bi_kill(shell *sh, int argc, char **argv)
 	for (; i < argc; i++) {
 		pid_t pid;
 		if (argv[i][0] == '%') {
-			int idx = atoi(argv[i] + 1);
-			job *j = sh_job_by_number(sh, idx);
+			job *j = sh_job_by_spec(sh, argv[i]);
 			if (!j) {
 				warnx_("kill: %s: no such job", argv[i]);
 				status = 1;
@@ -3314,18 +3312,18 @@ int bi_disown(shell *sh, int argc, char **argv)
 		return 0;
 	}
 	for (; i < argc; i++) {
-		int idx = argv[i][0] == '%' ? atoi(argv[i] + 1) : -1;
+		job *target = argv[i][0] == '%' ? sh_job_by_spec(sh, argv[i]) : NULL;
+		if (!target)
+			continue;
 		job **pp = &sh->jobs;
-		int n = 1;
 		while (*pp) {
-			if (n == idx) {
+			if (*pp == target) {
 				job *d = *pp;
 				*pp = d->next;
 				job_free(d);
 				break;
 			}
 			pp = &(*pp)->next;
-			n++;
 		}
 	}
 	return 0;

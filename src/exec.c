@@ -268,6 +268,39 @@ static char *command_to_text(command *c)
 	return sb_finish(&b);
 }
 
+/* resolve a job spec: %N, %+, %-, %%, %?string, %string (the % is
+ * optional). Returns NULL if nothing matches. */
+job *sh_job_by_spec(shell *sh, const char *spec)
+{
+	if (!spec)
+		return NULL;
+	if (*spec == '%')
+		spec++;
+	if (!*spec)
+		return sh->jobs; /* %% */
+	if (!strcmp(spec, "+") || !strcmp(spec, "%"))
+		return sh->jobs;
+	if (!strcmp(spec, "-")) {
+		if (!sh->jobs)
+			return NULL;
+		/* with a single job, %- is that job (bash) */
+		return sh->jobs->next ? sh->jobs->next : sh->jobs;
+	}
+	if (*spec == '?') {
+		const char *s = spec + 1;
+		for (job *j = sh->jobs; j; j = j->next)
+			if (j->cmd && strstr(j->cmd, s))
+				return j;
+		return NULL;
+	}
+	if (isdigit((unsigned char)*spec))
+		return sh_job_by_number(sh, atoi(spec));
+	for (job *j = sh->jobs; j; j = j->next)
+		if (j->cmd && !strncmp(j->cmd, spec, strlen(spec)))
+			return j;
+	return NULL;
+}
+
 /* %N: N counts from the oldest job, like bash */
 job *sh_job_by_number(shell *sh, int n)
 {
@@ -2864,8 +2897,10 @@ static int exec_coproc(shell *sh, command *c)
 	}
 	close(to_child[0]);
 	close(from_child[1]);
-	int wfd = fcntl(to_child[1], F_DUPFD, 10);
-	int rfd = fcntl(from_child[0], F_DUPFD, 10);
+	/* close-on-exec: unrelated children must not inherit the coproc
+	 * pipe (an explicit redirection still works, dup2 clears it) */
+	int wfd = fcntl(to_child[1], F_DUPFD_CLOEXEC, 10);
+	int rfd = fcntl(from_child[0], F_DUPFD_CLOEXEC, 10);
 	close(to_child[1]);
 	close(from_child[0]);
 	if (wfd < 0 || rfd < 0) {
