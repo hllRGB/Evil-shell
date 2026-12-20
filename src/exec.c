@@ -387,14 +387,11 @@ static char **build_env(shell *sh)
 				if (strvec_contains(&seen, v->name))
 					continue;
 				sv_push(&seen, xstrdup(v->name));
-				const char *val;
-				if (v->attrs & V_ARRAY)
-					val = (v->array_len && v->array[0]) ? v->array[0] : "";
-				else if (v->attrs & V_ASSOC) {
-					char *a = var_assoc_get(v, "0");
-					val = a ? a : "";
-				} else
-					val = v->value ? v->value : "";
+				if (v->attrs & (V_ARRAY | V_ASSOC))
+					continue; /* bash never exports arrays */
+				if (!v->value)
+					continue; /* unset variables are not in the environment */
+				const char *val = v->value;
 				strbuf b;
 				sb_init(&b);
 				sb_printf(&b, "%s=%s", v->name, val);

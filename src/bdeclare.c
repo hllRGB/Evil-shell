@@ -413,6 +413,16 @@ static int split_assign(const char *arg, char **name_out, char **sub_out, int *a
 	return 1;
 }
 
+static int valid_name(const char *s)
+{
+	if (!s || !(*s == '_' || isalpha((unsigned char)*s)))
+		return 0;
+	for (s++; *s; s++)
+		if (!(*s == '_' || isalnum((unsigned char)*s)))
+			return 0;
+	return 1;
+}
+
 static int valid_ref_target(const char *s)
 {
 	if (!s || !*s)
@@ -639,6 +649,13 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 		var_scope *scope = NULL;
 		var *v;
 		if (split_assign(arg, &name, &sub, &append, &val)) {
+			if (!valid_name(name)) {
+				warnx_("`%s': not a valid identifier", arg);
+				status = 1;
+				free(name);
+				free(sub);
+				continue;
+			}
 			if ((set_mask & V_NAMEREF) && val && !valid_ref_target(val)) {
 				warnx_("declare: `%s': invalid variable name for name reference", val);
 				status = 1;
@@ -704,6 +721,12 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			continue;
 		}
 		char *base = br ? xstrndup(arg, (size_t)(br - arg)) : xstrdup(arg);
+		if (!valid_name(base)) {
+			warnx_("`%s': not a valid identifier", arg);
+			status = 1;
+			free(base);
+			continue;
+		}
 		v = declare_target(sh, base, &scope, global, !print_mode,
 				   print_mode || ((set_mask | clear_mask) & V_NAMEREF),
 				   export_mode || readonly_mode);
@@ -755,14 +778,18 @@ int bi_local(shell *sh, int argc, char **argv)
 	return declare_core(sh, argc, argv, 1, 0, 0);
 }
 
+static int decl_p_names(shell *sh, int argc, char **argv, int export_mode,
+			int readonly_mode);
+
 int bi_export(shell *sh, int argc, char **argv)
 {
-	return declare_core(sh, argc, argv, 0, 1, 0);
+	return decl_p_names(sh, argc, argv, 1, 0);
 }
 
-int bi_readonly(shell *sh, int argc, char **argv)
+/* readonly/export: bash ignores -p when names are given */
+static int decl_p_names(shell *sh, int argc, char **argv, int export_mode,
+			int readonly_mode)
 {
-	/* bash ignores -p when names are given */
 	int name_at = argc;
 	for (int i = 1; i < argc; i++) {
 		if (argv[i][0] != '-' || !argv[i][1]) {
@@ -775,7 +802,7 @@ int bi_readonly(shell *sh, int argc, char **argv)
 		}
 	}
 	if (name_at >= argc)
-		return declare_core(sh, argc, argv, 0, 0, 1);
+		return declare_core(sh, argc, argv, 0, export_mode, readonly_mode);
 	char **av = xmalloc((size_t)argc * sizeof(char *));
 	char **owned = xcalloc((size_t)argc, sizeof(char *));
 	int n = 0;
@@ -799,12 +826,17 @@ int bi_readonly(shell *sh, int argc, char **argv)
 			sb_free(&b);
 		}
 	}
-	int st = declare_core(sh, n, av, 0, 0, 1);
+	int st = declare_core(sh, n, av, 0, export_mode, readonly_mode);
 	for (int i = 0; i < n; i++)
 		free(owned[i]);
 	free(owned);
 	free(av);
 	return st;
+}
+
+int bi_readonly(shell *sh, int argc, char **argv)
+{
+	return decl_p_names(sh, argc, argv, 0, 1);
 }
 
 static void unset_element(shell *sh, var *v, const char *sub)

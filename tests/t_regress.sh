@@ -246,6 +246,13 @@ echo "== if: redirect after elif/fi =="
 ( rm -f /tmp/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > /tmp/evil_regress_ifr; cat /tmp/evil_regress_ifr; rm -f /tmp/evil_regress_ifr )
 ( if true; then echo hi; elif false; then :; fi > /nonexistent/x; echo "st=$?" )
 
+echo "== export: arrays, unset and identifiers =="
+( declare -x a=(1 2); env | grep -c '^a=' )
+( declare -x x; env | grep -c '^x=' )
+( export "a b"=1 ); echo "st=$?"
+( export -p x=1; echo "st=$?"; declare -p x )
+( declare "c d"=1 ); echo "st=$?"
+
 echo "== readonly: options =="
 ( readonly -g y=1 ); echo "st=$?"
 ( readonly -x x=1 ); echo "st=$?"
