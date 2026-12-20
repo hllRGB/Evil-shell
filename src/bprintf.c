@@ -344,8 +344,21 @@ int bi_printf(shell *sh, int argc, char **argv)
 				sb_printf(&out, spec, (uintmax_t)printf_num_arg(arg));
 				break;
 			case 'c':
+			case 'C':
+				/* bash prints the first byte for %C too */
 				sb_putc(&out, arg[0]);
 				break;
+			case 'S':
+				spec[n++] = 's';
+				spec[n] = 0;
+				sb_printf(&out, spec, arg);
+				break;
+			case 'n': {
+				char nb[32];
+				snprintf(nb, sizeof(nb), "%zu", out.len);
+				assign_name_value(sh, arg, nb);
+				break;
+			}
 			case 'f':
 			case 'F':
 			case 'e':

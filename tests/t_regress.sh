@@ -243,6 +243,11 @@ echo "== printf: * width and precision =="
 printf '%*d|%*s|%.*f\n' 5 42 -6 hi 2 3.14159
 printf '%5.2s|%-*d|x\n' abc 4 7
 
+echo "== printf: %C %S %n =="
+printf '%C|%S|%lc|%ls\n' 233 hello 65 world
+printf 'abc%n\n' x_pn; echo "x=$x_pn"
+printf '%-6.2S|\n' abcdef
+
 echo "== printf: %Q =="
 printf '%Q\n' "a b" "a*b" "a'b" "#ab" "~ab" "" "a
 b"
