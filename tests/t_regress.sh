@@ -306,6 +306,11 @@ echo "== errexit: compound redirect failure =="
 ( set -e; while :; do break; done > /nonexistent/x; echo after ); echo "st=$?"
 ( set -e; { :; } > /nonexistent/x || true; echo after ); echo "st=$?"
 
+echo "== dirs: logical PWD and DIRSTACK assignment =="
+( cd /tmp; pushd /usr; DIRSTACK[1]=/bin; dirs; popd; pwd )
+( DIRSTACK[0]=/tmp; pwd )
+( cd /; pushd /usr; pushd -n +0; dirs )
+
 echo "== coproc: lifecycle =="
 ( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
 ( coproc 1x { :; } ); echo "st=$?"

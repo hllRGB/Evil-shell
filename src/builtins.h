@@ -25,6 +25,9 @@ int shell_option_on(shell *nonnull sh, const char *nonnull name);
 int shell_unary_special(shell *nonnull sh, const char *nonnull op,
 			const char *nonnull arg, int *nullable error);
 
+/* an assignment to DIRSTACK updates the directory stack */
+void sh_dirstack_from_array(shell *nonnull sh);
+
 /* getopts internal state, saved around function calls with local OPTIND */
 typedef struct getopts_state {
 	int pos;

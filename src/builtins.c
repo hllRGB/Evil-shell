@@ -2683,8 +2683,14 @@ static char *dirs_entry(shell *sh, const char *path, int long_form)
 static void dirs_list(shell *sh, strvec *out)
 {
 	sv_init(out);
-	char *cw = getcwd(NULL, 0);
-	sv_push(out, cw ? cw : xstrdup("?"));
+	/* the logical path, like bash ($PWD), not the physical getcwd() */
+	const char *pwd = var_get_str(sh->scope, "PWD");
+	if (pwd && *pwd) {
+		sv_push(out, xstrdup(pwd));
+	} else {
+		char *cw = getcwd(NULL, 0);
+		sv_push(out, cw ? cw : xstrdup("?"));
+	}
 	for (size_t i = g_dirstack.len; i-- > 0;)
 		sv_push(out, xstrdup(g_dirstack.v[i]));
 }
@@ -2709,6 +2715,21 @@ static void dirs_sync(shell *sh)
 	for (size_t i = 0; i < l.len; i++)
 		var_array_set(v, i, l.v[i]);
 	sv_free(&l);
+}
+
+/* DIRSTACK is special: assigning to its elements rewrites the stack
+ * (element 0, the current directory, cannot be changed this way) */
+void sh_dirstack_from_array(shell *sh)
+{
+	var *v = var_find(sh->scope, "DIRSTACK");
+	if (!v || !(v->attrs & V_ARRAY))
+		return;
+	for (size_t i = 0; i < g_dirstack.len; i++)
+		free(g_dirstack.v[i]);
+	g_dirstack.len = 0;
+	for (size_t i = v->array_len; i-- > 1;)
+		if (v->array[i])
+			sv_push(&g_dirstack, xstrdup(v->array[i]));
 }
 
 static void dirs_print(shell *sh, int mode, int long_form)
@@ -2843,6 +2864,12 @@ int bi_pushd(shell *sh, int argc, char **argv)
 			return 1;
 		}
 		rotate_left(&l, (size_t)idx);
+		if (no_cd) {
+			/* bash: rotate the stack only, print nothing */
+			dirs_set_stack(&l);
+			sv_free(&l);
+			return 0;
+		}
 		int st = dirs_apply(sh, &l, 1);
 		sv_free(&l);
 		if (st)
@@ -2859,6 +2886,11 @@ int bi_pushd(shell *sh, int argc, char **argv)
 		char *t = l.v[0];
 		l.v[0] = l.v[1];
 		l.v[1] = t;
+		if (no_cd) {
+			/* bash: nothing happens and nothing is printed */
+			sv_free(&l);
+			return 0;
+		}
 		int st = dirs_apply(sh, &l, 1);
 		sv_free(&l);
 		if (st)
@@ -2866,7 +2898,8 @@ int bi_pushd(shell *sh, int argc, char **argv)
 	} else if (no_cd) {
 		sv_push(&g_dirstack, xstrdup(argv[i]));
 	} else {
-		char *cw = getcwd(NULL, 0);
+		const char *pwd = var_get_str(sh->scope, "PWD");
+		char *cw = pwd && *pwd ? xstrdup(pwd) : getcwd(NULL, 0);
 		char *args[2] = { (char *)"pushd", argv[i] };
 		if (bi_cd(sh, 2, args) != 0) {
 			free(cw);
