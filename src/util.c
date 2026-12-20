@@ -50,10 +50,14 @@ void warnx_(const char *fmt, ...)
 		if (!file || !*file)
 			file = sh->argv0;
 	}
-	if (file && *file)
-		fprintf(stderr, "%s: line %d: ", file, sh->current_line);
-	else
+	if (file && *file) {
+		if (sh->current_line > 0)
+			fprintf(stderr, "%s: line %d: ", file, sh->current_line);
+		else
+			fprintf(stderr, "%s: ", file); /* parse-time error */
+	} else {
 		fputs("evil: ", stderr);
+	}
 	fputs(buf, stderr);
 	fputc('\n', stderr);
 }

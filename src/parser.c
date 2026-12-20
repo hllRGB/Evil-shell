@@ -999,19 +999,24 @@ static command *parse_command(parser *p)
 
 static command *parse_pipeline(parser *p)
 {
-	int negate = 0;
+	int negate = 0, bangs = 0;
 	while (is_word(&p->tok, "!")) {
 		negate = !negate;
+		bangs++;
 		advance(p);
 	}
 	if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
 	    p->tok.type == TOK_AMP || p->tok.type == TOK_EOF) {
 		/* `!' (or `! !') by itself: null command */
-		if (negate)
-			return new_negate(p, NULL);
-		command *g = new_cmd(p, CMD_GROUP);
-		g->u.group.sub = NULL;
-		return g;
+		if (bangs) {
+			if (negate)
+				return new_negate(p, NULL);
+			command *g = new_cmd(p, CMD_GROUP);
+			g->u.group.sub = NULL;
+			return g;
+		}
+		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
+			   tok_name(&p->tok));
 	}
 	command *first = parse_command(p);
 	if (p->tok.type != TOK_PIPE && p->tok.type != TOK_PIPE_AMP) {
