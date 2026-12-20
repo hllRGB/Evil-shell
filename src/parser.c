@@ -151,6 +151,12 @@ static void perror_tok(parser *p, const token *t, const char *fmt, ...)
 	if (t->type == TOK_EOF)
 		p->incomplete = 1;
 	snprintf(p->error, sizeof(p->error), "line %d: %s", t->line, buf);
+	/* dump the input string that failed to parse */
+	if (p->input && p->len) {
+		fwrite(p->input, 1, p->len, stderr);
+		if (p->input[p->len - 1] != '\n')
+			fputc('\n', stderr);
+	}
 	longjmp(p->jb, 1);
 }
 
