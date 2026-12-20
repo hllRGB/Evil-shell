@@ -478,6 +478,10 @@ echo "== execfail and shift_verbose =="
 ( set -- a; shopt -s shift_verbose; shift 2; echo "st=$?" )
 ( set -- a; shift 2; echo "st=$?" )
 
+echo "== jobs =="
+( sleep 0.2 & jobs | grep -c '^\[1\]+  Running'; jobs -l | grep -cE '^\[1\]\+ +[0-9]+ Running'; jobs -p | grep -cE '^[0-9]+$'; wait )
+( sleep 0.2 & sleep 0.2 & jobs | sed 's/sleep.*//' ; wait )
+
 echo "== wait: repeated pid and -n ids =="
 ( (exit 3) & p=$!; wait $p; echo "1:$?"; wait $p; echo "2:$?"; (exit 4) & q=$!; wait $q; echo "3:$?"; wait $p; echo "4:$?" )
 ( sleep 0.05 & a=$!; sleep 0.01 & b=$!; wait -n $a; echo "n=$?"; wait $b; echo "b=$?"; wait $a; echo "a=$?" )

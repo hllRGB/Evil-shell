@@ -1263,12 +1263,30 @@ int bi_trap(shell *sh, int argc, char **argv)
 
 int bi_jobs(shell *sh, int argc, char **argv)
 {
-	int pids_only = 0;
-	for (int i = 1; i < argc; i++)
+	int pids_only = 0, long_fmt = 0;
+	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-p"))
 			pids_only = 1;
-	int n = 1;
-	for (job *j = sh->jobs; j; j = j->next) {
+		else if (!strcmp(argv[i], "-l"))
+			long_fmt = 1;
+		else if (!strcmp(argv[i], "-n") || !strcmp(argv[i], "-r") ||
+			 !strcmp(argv[i], "-s"))
+			; /* accepted */
+		else {
+			warnx_("jobs: %s: invalid option", argv[i]);
+			return 2;
+		}
+	}
+	int total = 0;
+	for (job *j = sh->jobs; j; j = j->next)
+		total++;
+	job **list = xmalloc(((size_t)total + 1) * sizeof(*list));
+	int k = 0;
+	for (job *j = sh->jobs; j; j = j->next)
+		list[k++] = j;
+	/* bash lists them oldest first, numbered %1.. */
+	for (int idx = total - 1; idx >= 0; idx--) {
+		job *j = list[idx];
 		if (!j->done && !j->stopped) {
 			int st = 0;
 			pid_t r = waitpid(j->pid, &st, WNOHANG | WUNTRACED);
@@ -1280,14 +1298,26 @@ int bi_jobs(shell *sh, int argc, char **argv)
 					j->done = 1;
 			}
 		}
-		if (pids_only)
+		if (pids_only) {
 			printf("%d\n", (int)j->pid);
+			continue;
+		}
+		const char *status = j->done ? "Done" : j->stopped ? "Stopped" : "Running";
+		char mark = idx == 0 ? '+' : idx == 1 ? '-' : ' ';
+		int pad = 27 - (int)strlen(status); /* bash's column */
+		if (pad < 0)
+			pad = 0;
+		const char *amp = (j->done || j->stopped) ? "" : " &";
+		int n = total - idx;
+		if (long_fmt)
+			printf("[%d]%c %5ld %s%*s%s%s\n", n, mark,
+			       (long)j->pid, status, pad, "",
+			       j->cmd ? j->cmd : "", amp);
 		else
-			printf("[%d]+  %-10s %s%s\n", n,
-			       j->done ? "Done" : (j->stopped ? "Stopped" : "Running"),
-			       j->cmd ? j->cmd : "", (j->done || j->stopped) ? "" : " &");
-		n++;
+			printf("[%d]%c  %s%*s%s%s\n", n, mark, status, pad, "",
+			       j->cmd ? j->cmd : "", amp);
 	}
+	free(list);
 	return 0;
 }
 

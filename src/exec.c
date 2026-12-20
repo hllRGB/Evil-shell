@@ -351,7 +351,8 @@ static void reset_subshell(shell *sh)
 	for (int i = 0; i < sh->ntrap_entries; i++)
 		if (sh->traps[i].action && sh->traps[i].action[0])
 			sh->traps[i].reset = 1;
-	sh->jobs = NULL;
+	/* the job list stays visible (`jobs' in a subshell lists it, like
+	 * bash), but those processes are not children: waitpid fails */
 	sh->loop_depth = 0;
 	/* BASH_SUBSHELL counts the subshell nesting level */
 	var *sv = var_set(sh->globals, "BASH_SUBSHELL");
