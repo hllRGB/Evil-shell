@@ -387,6 +387,35 @@ static int strvec_contains(strvec *v, const char *s)
 	return 0;
 }
 
+/* body part of a saved function definition: skip [function] name [()] */
+static const char *func_body_text(const char *src, const char *name)
+{
+	const char *p = src;
+	while (*p == ' ' || *p == '\t' || *p == '\n')
+		p++;
+	if (!strncmp(p, "function", 8) &&
+	    (p[8] == ' ' || p[8] == '\t' || p[8] == '\n')) {
+		p += 8;
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+	}
+	size_t nl = strlen(name);
+	if (!strncmp(p, name, nl))
+		p += nl;
+	while (*p == ' ' || *p == '\t' || *p == '\n')
+		p++;
+	if (*p == '(') {
+		p++;
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		if (*p == ')')
+			p++;
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+	}
+	return p;
+}
+
 static char **build_env(shell *sh)
 {
 	strvec env, seen;
@@ -415,10 +444,16 @@ static char **build_env(shell *sh)
 	for (func_entry *f = sh->functions; f; f = f->next) {
 		if (!(f->attrs & V_EXPORT))
 			continue;
-		char *body = sh_command_to_text(f->body);
+		/* prefer the original body text: sh_command_to_text()
+		 * abbreviates compounds ("if ...; fi") and is not valid
+		 * shell input */
+		const char *bt = f->source_text
+				     ? func_body_text(f->source_text, f->name)
+				     : NULL;
+		char *body = bt ? xstrdup(bt) : sh_command_to_text(f->body);
 		strbuf b;
 		sb_init(&b);
-		sb_printf(&b, "BASH_FUNC_%s%%%%=() { %s }", f->name,
+		sb_printf(&b, "BASH_FUNC_%s%%%%=() %s", f->name,
 			  body ? body : "");
 		sv_push_owned(&env, sb_finish(&b));
 		free(body);

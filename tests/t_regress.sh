@@ -628,6 +628,11 @@ echo "== set: -P, -a, - keeps positionals =="
 ( set -- a b; set -; echo "n=$# 1=$1" )
 ( set -- a b; set - c d; echo "n=$# 1=$1" )
 
+echo "== export -f keeps the original body text =="
+( f_xif(){ if true; then echo hi; fi; }; export -f f_xif; "$BASH" -c 'f_xif' )
+( f_xif2(){ if true; then echo hi; fi; }; export -f f_xif2; /usr/bin/bash -c 'f_xif2' )
+( env 'BASH_FUNC_g_imp%%=() { if true; then echo gg; fi; }' "$BASH" -c 'g_imp; "$BASH" -c g_imp' )
+
 echo "== export -f =="
 ( f_ef(){ :; }; export -f f_ef; export -pf f_ef | grep -c 'declare -fx f_ef'; "$BASH" -c 'f_ef; echo ran'; export -nf f_ef; "$BASH" -c 'f_ef; echo st=$?' )
 
