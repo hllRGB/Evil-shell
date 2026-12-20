@@ -796,6 +796,13 @@ mkdir -p /tmp/evil_regress_cdp/sub /tmp/evil_regress_cdp2/sub
 ( CDPATH="/tmp/evil_regress_cdp2"; cd sub; echo "st=$?"; pwd )
 rm -rf /tmp/evil_regress_cdp /tmp/evil_regress_cdp2
 
+echo "== pwd -L uses the internal logical path =="
+( cd /bin; PWD=/bin/. pwd )
+( cd /bin; PWD=/usr/bin pwd )
+( cd /bin; unset PWD; pwd )
+( cd /tmp; PWD=/tmp/. pwd )
+( cd /bin; PWD=/usr/bin; cd ..; pwd )
+
 echo "== pwd: options and write errors =="
 ( pwd -Z ); echo "st=$?"
 ( pwd -LP )

@@ -3883,6 +3883,7 @@ void shell_init(shell *sh, char **envp)
 		free(v->value);
 		v->value = pwd;
 		v->attrs |= V_EXPORT;
+		sh->logical_pwd = xstrdup(v->value);
 	}
 	var *shlvl = var_find(sh->globals, "SHLVL");
 	int lvl = shlvl && shlvl->value ? atoi(shlvl->value) + 1 : 1;

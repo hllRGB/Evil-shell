@@ -146,6 +146,7 @@ typedef struct shell {
 	int expand_failed; /* failglob: abandon the current command */
 	int mode_c; /* -c: command string */
 	int mode_s; /* -s / stdin input */
+	char *logical_pwd; /* $PWD as tracked internally (pwd -L) */
 	int shopt_extdebug;
 	int shopt_xpg_echo;
 	int shopt_execfail;

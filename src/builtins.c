@@ -438,8 +438,8 @@ int bi_cd(shell *sh, int argc, char **argv)
 	}
 	if (physical < 0)
 		physical = sh->opt_physical; /* set -P */
-	/* logical current dir (bash -L default) */
-	const char *pwdv = var_get_str(sh->scope, "PWD");
+	/* logical current dir (bash -L default), from the tracked path */
+	const char *pwdv = sh->logical_pwd;
 	struct stat pst, cst;
 	char *oldpwd;
 	if (pwdv && pwdv[0] == '/' && stat(pwdv, &pst) == 0 &&
@@ -569,6 +569,8 @@ int bi_cd(shell *sh, int argc, char **argv)
 	}
 	if (print)
 		printf("%s\n", newpwd);
+	free(sh->logical_pwd);
+	sh->logical_pwd = xstrdup(newpwd);
 	free(newpwd);
 	free(oldpwd);
 	free(target);
@@ -607,7 +609,9 @@ int bi_pwd(shell *sh, int argc, char **argv)
 		}
 	}
 	if (!physical) {
-		const char *pwd = var_get_str(sh->scope, "PWD");
+		/* the internally tracked logical path, not $PWD: tampering
+		 * with the variable does not affect pwd -L (bash) */
+		const char *pwd = sh->logical_pwd;
 		if (pwd && pwd[0] == '/') {
 			struct stat sa, sb;
 			if (stat(pwd, &sa) == 0 && stat(".", &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino)
