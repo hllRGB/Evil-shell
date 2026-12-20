@@ -274,6 +274,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 					spec[n++] = *p++;
 				}
 			}
+			int prec = -1;
 			if (*p == '.') {
 				spec[n++] = *p++;
 				while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
@@ -281,10 +282,13 @@ int bi_printf(shell *sh, int argc, char **argv)
 						int pv = argi < argc
 							 ? (int)strtol(argv[argi++], NULL, 10)
 							 : 0;
-						if (pv >= 0)
+						if (pv >= 0) {
+							prec = pv;
 							n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", pv);
+						}
 						p++;
 					} else {
+						prec = (prec < 0 ? 0 : prec) * 10 + (*p - '0');
 						spec[n++] = *p++;
 					}
 				}
@@ -318,6 +322,8 @@ int bi_printf(shell *sh, int argc, char **argv)
 					localtime_r(&tval, &tmv);
 					char tbuf[512];
 					size_t tl = strftime(tbuf, sizeof(tbuf), tfmt, &tmv);
+					if (prec >= 0 && (size_t)prec < tl)
+						tl = (size_t)prec;
 					if (tl) {
 						if (width > 0)
 							sb_printf(&out, "%*s",
@@ -338,20 +344,34 @@ int bi_printf(shell *sh, int argc, char **argv)
 				sb_printf(&out, spec, arg);
 				break;
 			case 'b': {
+				strbuf tb;
+				sb_init(&tb);
+				int stop = 0;
 				const char *q = arg;
 				while (*q) {
 					if (*q == '\\') {
-						if (put_escape(&q, &out))
-							goto done; /* \c stops all output */
+						if (put_escape(&q, &tb)) {
+							stop = 1; /* \c stops all output */
+							break;
+						}
 					} else {
-						sb_putc(&out, *q++);
+						sb_putc(&tb, *q++);
 					}
 				}
+				char *ts = sb_finish(&tb);
+				spec[n++] = 's';
+				spec[n] = 0;
+				sb_printf(&out, spec, ts);
+				free(ts);
+				if (stop)
+					goto done;
 				break;
 			}
 			case 'q': {
 				char *qq = q_quote(arg);
-				sb_puts(&out, qq);
+				spec[n++] = 's';
+				spec[n] = 0;
+				sb_printf(&out, spec, qq);
 				free(qq);
 				break;
 			}
@@ -377,7 +397,9 @@ int bi_printf(shell *sh, int argc, char **argv)
 			case 'c':
 			case 'C':
 				/* bash prints the first byte for %C too */
-				sb_putc(&out, arg[0]);
+				spec[n++] = 'c';
+				spec[n] = 0;
+				sb_printf(&out, spec, arg[0]);
 				break;
 			case 'S':
 				spec[n++] = 's';

@@ -250,6 +250,11 @@ echo "== echo: xpg_echo =="
 ( shopt -s xpg_echo; echo 'a\tb'; echo -n x; echo; echo -E 'a\tb' )
 ( set -o posix; shopt -s xpg_echo; echo -n 'a\tb' ); echo
 
+echo "== printf: width on %b %q %c %T =="
+printf '%10b|%10q|%10c|%.2(%Y)T|%-8q|\n' x 'a b' xy 0 'c d'
+printf '%b\n' 'a\tb'
+printf 'x%by\n' 'a\cb'
+
 echo "== printf: %a/%A =="
 printf '%a %A %a %a %a\n' 1.5 1 0.1 -2.25 3
 
