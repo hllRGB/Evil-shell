@@ -444,7 +444,33 @@ int bi_cd(shell *sh, int argc, char **argv)
 		logical = canon_logical(abs);
 		free(abs);
 	}
-	if (chdir(physical ? target : logical) < 0) {
+	int crc = chdir(physical ? target : logical);
+	if (crc < 0 && sh->shopt_cdable_vars && !strchr(dir, '/')) {
+		/* cdable_vars: the operand names a variable holding DIR */
+		const char *dv = var_get_str(sh->scope, dir);
+		if (dv && *dv) {
+			strbuf b;
+			sb_init(&b);
+			if (dv[0] == '/')
+				sb_puts(&b, dv);
+			else
+				sb_printf(&b, "%s/%s", oldpwd ? oldpwd : "/", dv);
+			char *abs = sb_finish(&b);
+			char *nl = physical ? xstrdup(abs) : canon_logical(abs);
+			free(abs);
+			if (chdir(nl) == 0) {
+				printf("%s\n", dv); /* bash echoes the value */
+				free(target);
+				target = xstrdup(dv);
+				free(logical);
+				logical = nl;
+				crc = 0;
+			} else {
+				free(nl);
+			}
+		}
+	}
+	if (crc < 0) {
 		warnx_("%s: %s: %s", me, target, strerror(errno));
 		free(logical);
 		free(target);
@@ -936,6 +962,7 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "shift_verbose", &sh->shopt_shift_verbose };
 		tab[k++] = (struct shopt_entry){ "localvar_inherit", &sh->shopt_localvar_inherit };
 		tab[k++] = (struct shopt_entry){ "localvar_unset", &sh->shopt_localvar_unset };
+		tab[k++] = (struct shopt_entry){ "cdable_vars", &sh->shopt_cdable_vars };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];

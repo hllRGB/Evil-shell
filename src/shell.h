@@ -149,6 +149,7 @@ typedef struct shell {
 	int shopt_shift_verbose;
 	int shopt_localvar_inherit;
 	int shopt_localvar_unset;
+	int shopt_cdable_vars;
 	int script_mode; /* running a script file (not -c/stdin) */
 	const char *script_path;
 	int main_frames; /* FUNCNAME 'main' frames currently pushed */

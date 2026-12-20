@@ -405,6 +405,12 @@ echo "== %N counts from the oldest job =="
 ( false & true & wait %1; echo "st=$?"; wait; echo done )
 ( true & false & wait %1; echo "st=$?"; wait; echo done )
 
+echo "== cdable_vars =="
+( myvar=/tmp; shopt -s cdable_vars; cd myvar; pwd )
+( myrel=opencode; cd /tmp; shopt -s cdable_vars; cd myrel; pwd )
+( myvar=/tmp; cd myvar; echo "st=$?" )
+( myvar=/nonexistent_zz; shopt -s cdable_vars; cd myvar; echo "st=$?" )
+
 echo "== localvar_inherit / localvar_unset =="
 ( x=global; f_lv(){ local x=outer; g_lv; echo "f: ${x-unset}"; }; g_lv(){ unset x; echo "g: ${x-unset}"; }; f_lv; echo "top: ${x-unset}" )
 ( shopt -s localvar_unset; x=global; f_lv(){ local x=outer; g_lv; echo "f: ${x-unset}"; }; g_lv(){ unset x; echo "g: ${x-unset}"; }; f_lv; echo "top: ${x-unset}" )
