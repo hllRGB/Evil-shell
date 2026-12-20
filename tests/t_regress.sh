@@ -202,6 +202,11 @@ set -o braceexpand
 eval 'echo {a,b}'
 set -B
 
+echo "== for: C-style arithmetic errors =="
+( for (( i=0; 1/0; i++ )); do echo body; done; echo end )
+( for (( i=0; i<2; x/0 )); do echo body; done; echo end )
+( for (( i=0; i<2; i++ )); do echo b$i; done; echo end )
+
 echo "== failglob: command is not executed =="
 shopt -s failglob
 echo A /nonexistent-xyz*

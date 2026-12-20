@@ -2396,8 +2396,10 @@ static int exec_for(shell *sh, command *c)
 				int err2 = 0;
 				tmp = expand_to_string(sh, c->u.for_cmd.arith_cond);
 				intmax_t cv = arith_eval(sh, tmp, &err2);
+				if (err2)
+					warnx_("%s: arithmetic syntax error", tmp);
 				free(tmp);
-				if (!cv)
+				if (err2 || !cv)
 					break;
 			}
 			if (c->u.for_cmd.body) {
@@ -2408,8 +2410,14 @@ static int exec_for(shell *sh, command *c)
 					break;
 			}
 			if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
+				err = 0;
 				tmp = expand_to_string(sh, c->u.for_cmd.arith_step);
 				arith_eval(sh, tmp, &err);
+				if (err) {
+					warnx_("%s: arithmetic syntax error", tmp);
+					free(tmp);
+					break;
+				}
 				free(tmp);
 			}
 		}
