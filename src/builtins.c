@@ -2476,6 +2476,7 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 	}
 	v = var_set(sh->scope, arrname);
 	v->attrs |= V_ARRAY;
+	v->assigned = 1;
 	if (origin == 0) {
 		/* bash replaces the array contents */
 		for (size_t i = 0; i < v->array_len; i++)

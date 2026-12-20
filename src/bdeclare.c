@@ -102,7 +102,7 @@ static void print_decl(var *v)
 	char letters[16];
 	attr_letters(v->attrs, letters, sizeof(letters));
 	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
-	if ((v->attrs & V_ARRAY) && v->array_len) {
+	if ((v->attrs & V_ARRAY) && (v->array_len || v->assigned)) {
 		printf("=(");
 		int first = 1;
 		for (size_t i = 0; i < v->array_len; i++) {
@@ -115,7 +115,7 @@ static void print_decl(var *v)
 			print_quoted(v->array[i]);
 		}
 		printf(")");
-	} else if ((v->attrs & V_ASSOC) && v->assoc_len) {
+	} else if ((v->attrs & V_ASSOC) && (v->assoc_len || v->assigned)) {
 		printf("=(");
 		for (size_t i = 0; i < v->assoc_len; i++) {
 			const char *key = v->assoc[i].key;

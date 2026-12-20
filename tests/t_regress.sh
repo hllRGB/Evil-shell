@@ -283,6 +283,11 @@ echo "== readonly: options =="
 echo "== declare: -g ignores shadowing locals =="
 ( x=0; f_dg(){ local x=1; declare -g x=2; echo "in=$x"; }; f_dg; echo "out=$x" )
 
+echo "== declare: empty arrays =="
+( a=(); declare -p a; declare -a b; declare -p b; c=(x); unset 'c[0]'; declare -p c; d=(x y); unset 'd[@]'; declare -p d )
+( mapfile e </dev/null; declare -p e )
+( declare -A f=(); declare -p f; declare -A g; declare -p g; declare -A h=([k]=v); unset 'h[k]'; declare -p h )
+
 echo "== declare: listings are sorted =="
 ( z_l=1; a_l=2; m_l=3; declare -p | grep -E 'declare -- [zam]_l=' )
 

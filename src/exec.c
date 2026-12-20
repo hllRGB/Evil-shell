@@ -1425,6 +1425,8 @@ static int apply_array_item(shell *sh, array_item *ai, var_scope *scope)
 	}
 	if (!(v->attrs & (V_ARRAY | V_ASSOC)))
 		v->attrs |= V_ARRAY; /* even an empty compound assignment is an array */
+	if (!ai->append)
+		v->assigned = 1;
 
 	size_t next = 0;
 	if (ai->append) {

@@ -236,6 +236,7 @@ int var_is_set(var_scope *s, const char *name)
 
 void var_array_set(var *v, size_t idx, const char *val)
 {
+	v->assigned = 1;
 	if (!(v->attrs & V_ARRAY)) {
 		/* convert scalar to array */
 		char *old = v->value;
@@ -271,6 +272,7 @@ char *var_assoc_get(var *v, const char *key)
 
 void var_assoc_set(var *v, const char *key, const char *val)
 {
+	v->assigned = 1;
 	if (!(v->attrs & V_ASSOC)) {
 		/* convert to assoc: drop scalar/array contents */
 		free(v->value);
