@@ -277,6 +277,10 @@ printf '%10b|%10q|%10c|%.2(%Y)T|%-8q|\n' x 'a b' xy 0 'c d'
 printf '%b\n' 'a\tb'
 printf 'x%by\n' 'a\cb'
 
+echo "== printf: long double =="
+printf '%.20f|%.20e|%.20g|%.3f\n' 0.1 0.1 0.1 2.5
+( set -o posix; printf '%.20f\n' 0.1 )
+
 echo "== printf: %a/%A =="
 printf '%a %A %a %a %a\n' 1.5 1 0.1 -2.25 3
 

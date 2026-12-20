@@ -475,9 +475,17 @@ int bi_printf(shell *sh, int argc, char **argv)
 			case 'E':
 			case 'g':
 			case 'G':
-				spec[n++] = conv == 'F' ? 'f' : conv;
-				spec[n] = 0;
-				sb_printf(&out, spec, strtod(arg, &endp));
+				if (sh->opt_posix) {
+					spec[n++] = conv == 'F' ? 'f' : conv;
+					spec[n] = 0;
+					sb_printf(&out, spec, strtod(arg, &endp));
+				} else {
+					/* bash uses long double */
+					spec[n++] = 'L';
+					spec[n++] = conv == 'F' ? 'f' : conv;
+					spec[n] = 0;
+					sb_printf(&out, spec, strtold(arg, &endp));
+				}
 				break;
 			case 'a':
 			case 'A':
