@@ -800,8 +800,6 @@ static command *parse_cond(parser *p)
 {
 	/* current tok is WORD "[[" */
 	size_t start = p->tok.end;
-	int save_nc = p->lx.no_comment;
-	p->lx.no_comment = 1; /* '#' is not a comment inside [[ ]] */
 	advance(p);
 	while (!(p->tok.type == TOK_WORD && strcmp(p->tok.text, "]]") == 0)) {
 		if (p->tok.type == TOK_EOF)
@@ -816,10 +814,41 @@ static command *parse_cond(parser *p)
 	if (k == end) /* empty [[ ]] is a syntax error (bash) */
 		perror_tok(p, &p->tok, "syntax error near unexpected token %s",
 			   tok_name(&p->tok));
+	/* the lexer skipped comments, but the raw span still has them */
+	strbuf clean;
+	sb_init(&clean);
+	{
+		const char *s = p->input + start;
+		size_t len = end - start;
+		int in_sq = 0, in_dq = 0;
+		for (size_t i = 0; i < len; i++) {
+			char ch = s[i];
+			if (!in_sq && !in_dq && ch == '\\' && i + 1 < len) {
+				sb_putc(&clean, ch);
+				sb_putc(&clean, s[++i]);
+				continue;
+			}
+			if (!in_dq && ch == '\'')
+				in_sq = !in_sq;
+			else if (!in_sq && ch == '"')
+				in_dq = !in_dq;
+			if (!in_sq && !in_dq && ch == '#' &&
+			    (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t' ||
+			     s[i - 1] == '\n')) {
+				while (i < len && s[i] != '\n')
+					i++;
+				if (i < len)
+					sb_putc(&clean, '\n');
+				continue;
+			}
+			sb_putc(&clean, ch);
+		}
+	}
+	char *cond_text = sb_finish(&clean);
 	command *c = new_cmd(p, CMD_COND);
-	c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
+	c->u.cond.text = arena_strdup(p->a, cond_text);
+	free(cond_text);
 	advance(p);
-	p->lx.no_comment = save_nc;
 	parse_trailing_redirects(p, c);
 	return c;
 }

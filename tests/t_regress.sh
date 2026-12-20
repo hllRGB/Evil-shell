@@ -475,6 +475,12 @@ touch -d '2020-01-01 00:00:00.2' /tmp/evil_regress_nb
 ( test /tmp/evil_regress_nb -nt /tmp/evil_regress_na && echo y3 || echo n3; test /tmp/evil_regress_na -ot /tmp/evil_regress_nb && echo y4 || echo n4 )
 rm -f /tmp/evil_regress_na /tmp/evil_regress_nb
 
+echo "== [[ ]] comments =="
+[[ -n x # c
+ ]]; echo "st=$?"
+[[ a#b == a#b ]] && echo m
+[[ -n x ]]; echo "st=$? # trailing"
+
 echo "== [[ ]]: RHS tilde, multi-word operands =="
 ( HOME=/abc; [[ /abc == ~ ]] && echo m1 || echo n1 )
 ( HOME=/abc; [[ "~" == "~" ]] && echo m3 || echo n3 )
