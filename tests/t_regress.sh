@@ -370,6 +370,10 @@ echo "== wait: options =="
 echo "== BASH_SOURCE for -c functions =="
 "$BASH" -c 'f(){ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then echo same; else echo diff; fi; }; f'
 
+echo "== SECONDS is dynamic =="
+( SECONDS=100; [ $SECONDS -ge 100 ] && echo ok )
+( SECONDS=0; sleep 1.1; [ $SECONDS -ge 1 ] && echo tick )
+
 echo "== BASH_ARGV0 =="
 ( BASH_ARGV0=xyz; echo "0=[$0] A=[$BASH_ARGV0]" )
 ( BASH_ARGV0=; echo "0=[$0] A=[$BASH_ARGV0]" )

@@ -1377,6 +1377,8 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		v->attrs |= V_EXPORT; /* set -a */
 	if (!strcmp(ai->name, "RANDOM"))
 		sh->rand_state = (unsigned)strtoul(val, NULL, 10) * 2654435761u + 1;
+	if (!strcmp(ai->name, "SECONDS"))
+		sh->start_time = time(NULL) - (time_t)strtoll(val, NULL, 10);
 	if (!strcmp(ai->name, "DIRSTACK"))
 		sh_dirstack_from_array(sh);
 	if (!strcmp(ai->name, "BASH_ARGV0")) {

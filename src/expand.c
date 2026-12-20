@@ -743,17 +743,18 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 				pval_push(&r, sh->argv[idx - 1]);
 			return r;
 		}
+		/* RANDOM and SECONDS stay dynamic even when assigned */
+		if (!strcmp(name, "RANDOM")) {
+			sh->rand_state = sh->rand_state * 1103515245u + 12345u;
+			pval_push(&r, itoa_s((sh->rand_state >> 16) & 0x7fff));
+			return r;
+		}
+		if (!strcmp(name, "SECONDS")) {
+			pval_push(&r, itoa_s((intmax_t)(time(NULL) - sh->start_time)));
+			return r;
+		}
 		var *v = var_find(sh->scope, name);
 		if (!v) {
-			if (!strcmp(name, "RANDOM")) {
-				sh->rand_state = sh->rand_state * 1103515245u + 12345u;
-				pval_push(&r, itoa_s((sh->rand_state >> 16) & 0x7fff));
-				return r;
-			}
-			if (!strcmp(name, "SECONDS")) {
-				pval_push(&r, itoa_s((intmax_t)(time(NULL) - sh->start_time)));
-				return r;
-			}
 			if (!strcmp(name, "LINENO")) {
 				pval_push(&r, "0");
 				return r;
