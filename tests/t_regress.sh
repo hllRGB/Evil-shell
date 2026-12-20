@@ -444,6 +444,10 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== time: nested =="
+( TIMEFORMAT='T=%0R'; time time true ) 2>&1 | head -1
+( TIMEFORMAT='T=%0R'; time -p time true ) 2>&1 | head -3
+
 echo "== time: TIMEFORMAT =="
 ( TIMEFORMAT='R=%0R'; time : ) 2>&1 | head -1
 ( TIMEFORMAT='%2lR'; time : ) 2>&1 | head -1

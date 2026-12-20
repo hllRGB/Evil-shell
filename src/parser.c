@@ -929,6 +929,9 @@ static command *parse_command(parser *p)
 					posix = 1;
 				advance(p);
 			}
+			/* repeated time prefixes time the pipeline once */
+			while (is_word(&p->tok, "time"))
+				advance(p);
 			command *c = new_cmd(p, CMD_TIME);
 			c->u.time_cmd.posix = posix;
 			if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
