@@ -267,6 +267,10 @@ echo "== printf: * width and precision =="
 printf '%*d|%*s|%.*f\n' 5 42 -6 hi 2 3.14159
 printf '%5.2s|%-*d|x\n' abc 4 7
 
+echo "== printf: -v name validation =="
+( printf -v 'invalid-var' %s x ); echo "st=$?"
+( printf -v 'a[1]' %s x; declare -p a )
+
 echo "== printf: -v option parsing =="
 ( printf -vx '%s' hi; echo "[$x]" )
 ( printf -v x; echo "st=$?" )

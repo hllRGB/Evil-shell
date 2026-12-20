@@ -236,6 +236,16 @@ int bi_printf(shell *sh, int argc, char **argv)
 		warnx_("printf: usage: printf [-v var] format [arguments]");
 		return 2;
 	}
+	if (varname) {
+		int ok = varname[0] == '_' || isalpha((unsigned char)varname[0]);
+		for (const char *q = varname + 1; ok && *q && *q != '['; q++)
+			if (!(*q == '_' || isalnum((unsigned char)*q)))
+				ok = 0;
+		if (!ok) {
+			warnx_("printf: `%s': not a valid identifier", varname);
+			return 2;
+		}
+	}
 	const char *fmt = argv[argi++];
 	strbuf out;
 	sb_init(&out);
