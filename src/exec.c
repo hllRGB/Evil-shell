@@ -1799,8 +1799,11 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);
 
+	/* RETURN only runs in the scope where it was set (or with -T) */
 	const char *rt = sh_get_trap(sh, TRAP_RETURN);
-	if (rt && *rt && *rt != '-')
+	if (rt && *rt && *rt != '-' &&
+	    (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
+	     sh->opt_functrace))
 		sh_exec_text(sh, rt);
 
 	sh->loop_depth = save_loop;
@@ -1869,6 +1872,15 @@ void sh_set_trap(shell *sh, int sig, const char *action)
 		install_signal_trap(sh, sig, action);
 	if (sig == TRAP_EXIT)
 		arm_exit_trap_signals(sh, action && *action && action[0] != '-');
+}
+
+/* function depth at which SIG's trap was set (-1 if none) */
+int sh_trap_set_depth(shell *sh, int sig)
+{
+	for (int i = 0; i < sh->ntrap_entries; i++)
+		if (sh->traps[i].sig == sig)
+			return sh->traps[i].set_depth;
+	return -1;
 }
 
 const char *sh_get_trap(shell *sh, int sig)
@@ -3701,6 +3713,12 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	arr_pop(sh, &ssv);
 	arr_pop(sh, &fnsv);
 	arr_pop(sh, &lsv);
+	/* RETURN trap after a sourced file, when in scope (bash) */
+	const char *rt = sh_get_trap(sh, TRAP_RETURN);
+	if (rt && *rt && *rt != '-' &&
+	    (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
+	     sh->opt_functrace))
+		sh_exec_text(sh, rt);
 	free(text);
 	return st;
 }

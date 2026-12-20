@@ -648,6 +648,12 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== RETURN trap scope =="
+( trap 'echo R' RETURN; f_rt(){ :; }; f_rt; echo end )
+( f_rt(){ trap 'echo R' RETURN; :; }; f_rt; echo end )
+( set -T; trap 'echo R' RETURN; f_rt(){ :; }; f_rt; echo end )
+( trap 'echo R' RETURN; source /dev/null; echo end )
+
 echo "== DEBUG trap scope =="
 ( trap 'echo D' DEBUG; f_dt(){ echo in; }; f_dt; echo out )
 ( set -T; echo "T=$?"; set -o | grep functrace )
