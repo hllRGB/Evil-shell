@@ -227,6 +227,9 @@ printf 'a\\ b' | { read -N 4 x; echo "3:[$x] st=$?"; }
 printf 'a\\ b c\n' | { read -n 5 x y; echo "4:x=[$x] y=[$y]"; }
 printf 'a\\ b c\n' | { read -N 5 -a arr; echo "5:n=${#arr[@]} [${arr[*]}]"; }
 
+echo "== printf: %a/%A =="
+printf '%a %A %a %a %a\n' 1.5 1 0.1 -2.25 3
+
 echo "== printf: * width and precision =="
 printf '%*d|%*s|%.*f\n' 5 42 -6 hi 2 3.14159
 printf '%5.2s|%-*d|x\n' abc 4 7

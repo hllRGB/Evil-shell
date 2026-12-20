@@ -356,6 +356,15 @@ int bi_printf(shell *sh, int argc, char **argv)
 				spec[n] = 0;
 				sb_printf(&out, spec, strtod(arg, &endp));
 				break;
+			case 'a':
+			case 'A':
+				/* bash formats a long double: %La keeps the raw
+				 * significand (e.g. 0xcp-3 for 1.5) */
+				spec[n++] = 'L';
+				spec[n++] = conv;
+				spec[n] = 0;
+				sb_printf(&out, spec, strtold(arg, &endp));
+				break;
 			default:
 				sb_putc(&out, '%');
 				if (conv)
