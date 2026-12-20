@@ -108,6 +108,49 @@ static int parse_trap_signal(const char *s)
 	return -999;
 }
 
+static const char *signal_name(int sig);
+
+/* name of signal I without the SIG prefix (NULL if it has none) */
+static const char *signal_display_name(int i, char *buf, size_t n)
+{
+	if (i == 32 || i == 33)
+		return NULL; /* reserved by glibc */
+	if (i >= SIGRTMIN && i <= SIGRTMAX) {
+		if (i == SIGRTMIN)
+			snprintf(buf, n, "RTMIN");
+		else if (i == SIGRTMAX)
+			snprintf(buf, n, "RTMAX");
+		else if (i - SIGRTMIN <= SIGRTMAX - i)
+			snprintf(buf, n, "RTMIN+%d", i - SIGRTMIN);
+		else
+			snprintf(buf, n, "RTMAX-%d", SIGRTMAX - i);
+		return buf;
+	}
+	const char *nm = signal_name(i);
+	return strcmp(nm, "?") ? nm : NULL;
+}
+
+/* bash's numbered signal table (trap -l, kill -l), five per row */
+static void print_signal_table(void)
+{
+	int column = 0;
+	for (int i = 1; i < 65; i++) {
+		char nbuf[32];
+		const char *nm = signal_display_name(i, nbuf, sizeof(nbuf));
+		if (!nm)
+			continue;
+		printf("%2d) SIG%s", i, nm);
+		if (++column < 5) {
+			putchar('\t');
+		} else {
+			putchar('\n');
+			column = 0;
+		}
+	}
+	if (column != 0)
+		putchar('\n');
+}
+
 static const char *signal_name(int sig)
 {
 	if (sig == TRAP_EXIT)
@@ -1112,8 +1155,7 @@ int bi_trap(shell *sh, int argc, char **argv)
 	if (!strcmp(argv[argi], "--"))
 		argi++; /* end of options */
 	if (argi < argc && !strcmp(argv[argi], "-l")) {
-		for (size_t i = 0; i < sizeof(signames) / sizeof(signames[0]); i++)
-			printf("%d) SIG%s\n", signames[i].sig, signames[i].name);
+		print_signal_table();
 		return 0;
 	}
 	if (argi < argc && (!strcmp(argv[argi], "-p") || !strcmp(argv[argi], "-P"))) {
@@ -1413,9 +1455,20 @@ int bi_kill(shell *sh, int argc, char **argv)
 	if (i < argc && (!strcmp(argv[i], "-l") || !strcmp(argv[i], "-L"))) {
 		i++;
 		if (i >= argc) {
-			for (size_t k = 0; k < sizeof(signames) / sizeof(signames[0]); k++)
-				printf("%s ", signames[k].name);
-			printf("\n");
+			if (!sh->opt_posix) {
+				print_signal_table();
+			} else {
+				int first = 1;
+				for (int k = 1; k < 65; k++) {
+					char nbuf[32];
+					const char *nm = signal_display_name(k, nbuf, sizeof(nbuf));
+					if (!nm)
+						continue;
+					printf("%s%s", first ? "" : " ", nm);
+					first = 0;
+				}
+				printf("\n");
+			}
 			return 0;
 		}
 		int status = 0;

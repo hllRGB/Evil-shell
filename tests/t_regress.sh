@@ -665,6 +665,10 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== signal tables =="
+trap -l
+( set -o posix; kill -l )
+
 echo "== trap: options and signal names =="
 ( trap -- 'echo x' INT; trap -p INT; trap -P INT; echo "st=$?" )
 ( trap 'echo x' sigint; trap -p INT )
