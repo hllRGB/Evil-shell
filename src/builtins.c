@@ -2145,12 +2145,15 @@ int bi_umask(shell *sh, int argc, char **argv)
 	mode_t cur = umask(0);
 	umask(cur);
 	if (i >= argc) {
-		if (symbolic)
+		if (symbolic) {
+			if (printp)
+				fputs("umask -S ", stdout);
 			umask_print_symbolic(cur);
-		else if (printp)
+		} else if (printp) {
 			printf("umask %04o\n", (unsigned)cur);
-		else
+		} else {
 			printf("%04o\n", (unsigned)cur);
+		}
 		return 0;
 	}
 	const char *m = argv[i];
@@ -2171,10 +2174,13 @@ int bi_umask(shell *sh, int argc, char **argv)
 		}
 	}
 	umask(nm);
-	if (symbolic)
+	if (symbolic) {
+		if (printp)
+			fputs("umask -S ", stdout);
 		umask_print_symbolic(nm);
-	else if (printp)
+	} else if (printp) {
 		printf("umask %04o\n", (unsigned)nm);
+	}
 	return 0;
 }
 
@@ -3105,6 +3111,7 @@ int bi_enable(shell *sh, int argc, char **argv)
 			}
 		}
 	}
+	(void)p_mode; /* -p only selects the (always reusable) output form */
 	if (f_mode || d_mode) {
 		warnx_("enable: dynamic loading not supported");
 		return 1;
@@ -3119,17 +3126,11 @@ int bi_enable(shell *sh, int argc, char **argv)
 			if (n_mode) {
 				if (!dis)
 					continue;
-			} else if (a_mode) {
-				/* all */
-			} else if (p_mode) {
-				if (dis)
-					continue;
-			} else if (s_mode) {
-				if (!bp->special)
-					continue;
-			} else if (dis) {
+			} else if (!a_mode && dis) {
 				continue;
 			}
+			if (s_mode && !bp->special)
+				continue;
 			sv_push(&names, xstrdup(nm));
 		}
 		qsort(names.v, names.len, sizeof(char *), cmp_str);

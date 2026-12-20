@@ -2318,9 +2318,10 @@ static int exec_loop(shell *sh, command *c, int until)
 		/* the condition is part of the loop: break/continue work
 		 * there too (bash increments loop_level for the test) */
 		int cs = 0;
+		int save_ld1 = sh->loop_depth;
 		sh->loop_depth++;
 		int lr = run_loop_body(sh, c->u.loop.cond, &cs, 1);
-		sh->loop_depth--;
+		sh->loop_depth = save_ld1; /* a rethrow skips the decrement */
 		if (lr == 1)
 			break;
 		if (until ? (cs == 0) : (cs != 0))
@@ -2329,9 +2330,10 @@ static int exec_loop(shell *sh, command *c, int until)
 			continue; /* continue in the test skips the body (bash) */
 		if (!c->u.loop.body)
 			continue;
+		int save_ld2 = sh->loop_depth;
 		sh->loop_depth++;
 		lr = run_loop_body(sh, c->u.loop.body, &st, 0);
-		sh->loop_depth--;
+		sh->loop_depth = save_ld2;
 		if (lr == 1)
 			break;
 	}
@@ -2422,9 +2424,10 @@ static int exec_for(shell *sh, command *c)
 					break;
 			}
 			if (c->u.for_cmd.body) {
+				int save_ld3 = sh->loop_depth;
 				sh->loop_depth++;
 				int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-				sh->loop_depth--;
+				sh->loop_depth = save_ld3;
 				if (brk == 1)
 					break;
 			}
@@ -2507,9 +2510,10 @@ static int exec_for(shell *sh, command *c)
 					    : xstrdup("");
 			if (!c->u.for_cmd.body)
 				continue;
+			int save_ld4 = sh->loop_depth;
 			sh->loop_depth++;
 			int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-			sh->loop_depth--;
+			sh->loop_depth = save_ld4;
 			if (brk == 1)
 				break;
 		}
@@ -2523,9 +2527,10 @@ static int exec_for(shell *sh, command *c)
 		lv->value = xstrdup(words.v[i]);
 		if (!c->u.for_cmd.body)
 			continue;
+		int save_ld5 = sh->loop_depth;
 		sh->loop_depth++;
 		int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-		sh->loop_depth--;
+		sh->loop_depth = save_ld5;
 		if (brk == 1)
 			break;
 	}
@@ -3257,7 +3262,9 @@ static int exec_simple(shell *sh, command *c)
 		const builtin *bi = find_builtin(words.v[0]);
 		int special = bi && bi->special;
 		var_scope *temp = NULL;
-		if ((assigns || arrays) && !special) {
+		/* assignments before a special builtin persist only in
+		 * posix mode (bash) */
+		if ((assigns || arrays) && (!special || !sh->opt_posix)) {
 			temp = scope_new(sh->scope);
 			sh->scope = temp;
 		}
@@ -3274,6 +3281,32 @@ static int exec_simple(shell *sh, command *c)
 		if (arr_st)
 			st = arr_st;
 		if (temp) {
+			if (special && !strcmp(words.v[0], "export")) {
+				/* export makes a temporary assignment
+				 * permanent when the name is exported (bash) */
+				var_scope *par = temp->parent;
+				for (size_t k = 0; k < temp->nbuckets; k++) {
+					for (var *tv = temp->buckets[k]; tv; tv = tv->next) {
+						if (!(tv->attrs & V_EXPORT))
+							continue;
+						int named = 0;
+						for (size_t w = 1; w < words.len; w++) {
+							size_t nl = strcspn(words.v[w], "=[");
+							if (strlen(tv->name) == nl &&
+							    !strncmp(tv->name, words.v[w], nl)) {
+								named = 1;
+								break;
+							}
+						}
+						if (!named)
+							continue;
+						var *gv = var_set(par, tv->name);
+						free(gv->value);
+						gv->value = tv->value ? xstrdup(tv->value) : NULL;
+						gv->attrs |= tv->attrs & V_EXPORT;
+					}
+				}
+			}
 			sh->scope = temp->parent;
 			scope_free(temp);
 		}
