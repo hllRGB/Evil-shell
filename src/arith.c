@@ -297,14 +297,8 @@ static void assign_lval(ap *a, aval *l, intmax_t val)
 	snprintf(buf, sizeof(buf), "%jd", val);
 	if (l->is_assoc) {
 		var_assoc_set(v, l->key, buf);
-	} else if (l->has_idx && !(v->attrs & (V_ARRAY | V_ASSOC))) {
-		if (l->idx == 0) {
-			free(v->value);
-			v->value = xstrdup(buf);
-		} else {
-			var_array_set(v, (size_t)l->idx, buf);
-		}
 	} else if (l->has_idx || (v->attrs & (V_ARRAY | V_ASSOC))) {
+		/* a subscripted assignment always makes an array (bash) */
 		intmax_t i = l->idx;
 		if (i < 0)
 			i += (intmax_t)v->array_len;

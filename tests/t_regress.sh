@@ -149,6 +149,12 @@ echo "== function: FUNCNEST stops recursion =="
 echo "rc=$?"
 ( FUNCNEST=abc; f_ok(){ echo ok; }; f_ok )
 
+echo "== (( )) subscripted assignment makes an array =="
+( x=1; (( x[2]=5 )); declare -p x )
+( x=1; (( x[0]=2 )); declare -p x )
+( unset y; y=3; (( y[0]=2 )); declare -p y )
+( a=(1 2); (( a[-1]=9 )); declare -p a )
+
 echo "== arith: deep variable chains =="
 ( a0=1; for i in $(seq 1 40); do eval "a$i=a$((i-1))"; done; echo $((a40)); echo "st=$?" )
 ( a=1; b=a; a=b; echo $((a)); echo nope ); echo "st=$?"
