@@ -2673,67 +2673,81 @@ int bi_mapfile(shell *sh, int argc, char **argv)
 		char *a = argv[argi];
 		if (a[0] != '-')
 			break;
-		switch (a[1]) {
-		case 't': strip = 1; break;
-		case 'n':
-		case 's': {
-			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
-			char *end = NULL;
-			long nv = strtol(val, &end, 10);
-			if (!*val || (end && *end) || nv < 0) {
-				warnx_("mapfile: %s: invalid line count", val);
-				return 1;
+		if (!strcmp(a, "--")) {
+			argi++;
+			break;
+		}
+		/* clustered/attached options, e.g. -tn2 or -n 2 */
+		for (char *q = a + 1; *q; q++) {
+			char opt = *q;
+			if (opt == 't') {
+				strip = 1;
+				continue;
 			}
-			if (a[1] == 'n')
-				maxn = (int)nv;
-			else
-				skip = (int)nv;
-			break;
-		}
-		case 'O': {
-			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
-			char *end = NULL;
-			long ov = strtol(val, &end, 10);
-			if (!*val || (end && *end) || ov < 0) {
-				warnx_("mapfile: %s: invalid array origin", val);
-				return 1;
+			const char *val;
+			if (q[1]) {
+				val = q + 1;
+				q += strlen(q) - 1;
+			} else if (argi + 1 < argc) {
+				val = argv[++argi];
+			} else {
+				val = "";
 			}
-			origin = (int)ov;
-			break;
-		}
-		case 'u': {
-			const char *val = (argi + 1 < argc) ? argv[++argi] : "0";
-			char *end = NULL;
-			long uv = strtol(val, &end, 10);
-			if (!*val || (end && *end)) {
-				warnx_("mapfile: %s: invalid file descriptor specification", val);
-				return 1;
+			switch (opt) {
+			case 'n':
+			case 's': {
+				char *end = NULL;
+				long nv = strtol(val, &end, 10);
+				if (!*val || (end && *end) || nv < 0) {
+					warnx_("mapfile: %s: invalid line count", val);
+					return 1;
+				}
+				if (opt == 'n')
+					maxn = (int)nv;
+				else
+					skip = (int)nv;
+				break;
 			}
-			fd = (int)uv;
-			break;
-		}
-		case 'd': {
-			const char *d = (argi + 1 < argc) ? argv[++argi] : "";
-			delim = d[0];
-			break;
-		}
-		case 'C':
-			callback = (argi + 1 < argc) ? argv[++argi] : "";
-			break;
-		case 'c': {
-			const char *val = (argi + 1 < argc) ? argv[++argi] : "5000";
-			char *end = NULL;
-			long qv = strtol(val, &end, 10);
-			if (!*val || (end && *end) || qv <= 0) {
-				warnx_("mapfile: %s: invalid callback quantum", val);
-				return 1;
+			case 'O': {
+				char *end = NULL;
+				long ov = strtol(val, &end, 10);
+				if (!*val || (end && *end) || ov < 0) {
+					warnx_("mapfile: %s: invalid array origin", val);
+					return 1;
+				}
+				origin = (int)ov;
+				break;
 			}
-			quantum = qv;
-			break;
-		}
-		default:
-			warnx_("mapfile: -%c: invalid option", a[1]);
-			return 2;
+			case 'u': {
+				char *end = NULL;
+				long uv = strtol(val, &end, 10);
+				if (!*val || (end && *end)) {
+					warnx_("mapfile: %s: invalid file descriptor specification", val);
+					return 1;
+				}
+				fd = (int)uv;
+				break;
+			}
+			case 'd':
+				delim = val[0];
+				break;
+			case 'C':
+				callback = val;
+				break;
+			case 'c': {
+				char *end = NULL;
+				long qv = strtol(val, &end, 10);
+				if (!*val || (end && *end) || qv <= 0) {
+					warnx_("mapfile: %s: invalid callback quantum", val);
+					return 1;
+				}
+				quantum = qv;
+				break;
+			}
+			default:
+				warnx_("mapfile: -%c: invalid option", opt);
+				return 2;
+			}
 		}
 	}
 	if (fd < 0 || fcntl(fd, F_GETFD) < 0) {
