@@ -3663,6 +3663,9 @@ void shopt_all(shell *sh, strvec *out){
 	for (extra_opt *e = g_extra_opts; e; e = e->next)
 		if (e->on)
 			sv_push(out, xstrdup(e->name));
+	/* $BASHOPTS is sorted (bash) */
+	if (out->len > 1)
+		qsort(out->v, out->len, sizeof(char *), cmp_str);
 }
 
 void shopt_init_defaults(shell *sh)

@@ -192,6 +192,10 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== BASHOPTS is sorted =="
+echo "$BASHOPTS"
+( shopt -s extglob; echo "$BASHOPTS" )
+
 echo "== SHELLOPTS and listing formats =="
 ( echo "$SHELLOPTS" )
 ( set -o pipefail; echo "$SHELLOPTS" )
