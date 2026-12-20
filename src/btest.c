@@ -243,7 +243,48 @@ int bi_test(shell *sh, int argc, char **argv)
 	}
 	if (ac == 0)
 		return 1;
-	texpr t = { sh, ac, av, 0, 0, is_bracket ? "[" : "test" };
+	const char *nm = is_bracket ? "[" : "test";
+	if (ac == 2) {
+		/* POSIX argument-count rules */
+		if (!strcmp(av[0], "!"))
+			return av[1][0] ? 1 : 0;
+		int err = 0;
+		int r = t_unary(sh, &err, av[0], av[1]);
+		if (err)
+			return 2;
+		if (r >= 0)
+			return r ? 0 : 1;
+		warnx_("%s: %s: unary operator expected", nm, av[0]);
+		return 2;
+	}
+	if (ac == 3) {
+		int err = 0;
+		int r = t_binary(sh, nm, av[0], av[1], av[2], &err);
+		if (err)
+			return 2;
+		if (r >= 0)
+			return r ? 0 : 1;
+		if (!strcmp(av[0], "!")) {
+			int r2 = 0;
+			int r1 = t_unary(sh, &r2, av[1], av[2]);
+			if (r2)
+				return 2;
+			if (r1 < 0) {
+				warnx_("%s: %s: unary operator expected", nm, av[1]);
+				return 2;
+			}
+			return r1 ? 1 : 0;
+		}
+		if (!strcmp(av[0], "(") && !strcmp(av[2], ")"))
+			return av[1][0] ? 0 : 1;
+		if (!strcmp(av[1], "-a") || !strcmp(av[1], "-o")) {
+			warnx_("%s: too many arguments", nm);
+			return 2;
+		}
+		warnx_("%s: %s: binary operator expected", nm, av[1]);
+		return 2;
+	}
+	texpr t = { sh, ac, av, 0, 0, nm };
 	int v = t_or(&t);
 	if (t.err || t.pos != ac) {
 		if (t.err != 2) /* 2: already reported */
