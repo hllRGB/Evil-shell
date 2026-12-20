@@ -151,7 +151,6 @@ typedef struct shell {
 	int shopt_localvar_unset;
 	int shopt_cdable_vars;
 	int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
-	int dump_input_on_error; /* -c/stdin: print the input on a syntax error */
 	/* statuses of reaped children, so `wait PID' can be repeated */
 	struct {
 		int pid;

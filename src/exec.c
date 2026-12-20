@@ -3586,12 +3586,6 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	if (!c) {
 		if (p.error[0]) {
 			warnx_("%s", parser_error(&p));
-			/* -c/stdin input: show the whole text before exiting */
-			if (sh->dump_input_on_error && resume_mode != 1) {
-				fputs(text, stderr);
-				if (*text && text[strlen(text) - 1] != '\n')
-					fputc('\n', stderr);
-			}
 			st = 2;
 		}
 	} else if (sh->opt_onecmd && sh->script_mode) {
