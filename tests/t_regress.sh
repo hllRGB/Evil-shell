@@ -365,6 +365,14 @@ echo "== kill: options =="
 ( kill -s 0 999999 ); echo "st=$?"
 ( kill --help > /dev/null ); echo "st=$?"
 
+echo "== source: directory and positional args =="
+printf 'echo "in: $# [$1]"\n' > /tmp/evil_regress_sa.sh
+( set -- a b; source /tmp/evil_regress_sa.sh x y; echo "out: $# [$1]" )
+f_sa(){ source /tmp/evil_regress_sa.sh; }
+( f_sa one two; echo "out: $# [$1]" )
+( source /tmp ); echo "st=$?"
+rm -f /tmp/evil_regress_sa.sh
+
 echo "== source -p, getopts --, readonly BASHOPTS =="
 ( getopts -- a o -a; echo "st=$? o=$o" )
 mkdir -p /tmp/evil_regress_srcdir

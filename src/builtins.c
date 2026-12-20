@@ -2710,6 +2710,12 @@ int bi_source(shell *sh, int argc, char **argv)
 		if (searched)
 			path = searched;
 	}
+	struct stat sb;
+	if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode)) {
+		warnx_("%s: %s: is a directory", argv[0], path);
+		free(searched);
+		return 1;
+	}
 	int st = sh_source(sh, path, argc - i - 1, argv + i + 1);
 	free(searched);
 	return st;
