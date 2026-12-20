@@ -1280,27 +1280,46 @@ int bi_kill(shell *sh, int argc, char **argv)
 		}
 		return status;
 	}
-	if (i < argc && !strcmp(argv[i], "-s") && i + 1 < argc) {
-		int s = parse_trap_signal(argv[i + 1]);
+	for (; i < argc; i++) {
+		char *a = argv[i];
+		if (!strcmp(a, "--")) {
+			i++;
+			break;
+		}
+		if (a[0] != '-' || !a[1])
+			break;
+		if (a[0] == '-' && a[1] == '-') {
+			warnx_("kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]");
+			return 2;
+		}
+		if (!strcmp(a, "-s") || !strcmp(a, "-n")) {
+			if (i + 1 >= argc) {
+				warnx_("kill: %s: option requires an argument", a);
+				return 2;
+			}
+			int s = parse_trap_signal(argv[++i]);
+			if (s == -999) {
+				warnx_("kill: %s: invalid signal specification", argv[i]);
+				return 1;
+			}
+			sig = s;
+			continue;
+		}
+		const char *sp = a + 1;
+		if ((sp[0] == 's' || sp[0] == 'n') && sp[1])
+			sp++; /* attached -sSIG / -nNUM */
+		int s = parse_trap_signal(sp);
 		if (s == -999) {
-			warnx_("kill: %s: invalid signal", argv[i + 1]);
+			warnx_("kill: %s: invalid signal specification", a);
 			return 1;
 		}
 		sig = s;
-		i += 2;
-	} else if (i < argc && argv[i][0] == '-' && isalpha((unsigned char)argv[i][1])) {
-		int s = parse_trap_signal(argv[i] + 1);
-		if (s == -999) {
-			warnx_("kill: %s: invalid signal", argv[i]);
-			return 1;
-		}
-		sig = s;
-		i++;
-	} else if (i < argc && argv[i][0] == '-' && isdigit((unsigned char)argv[i][1])) {
-		sig = atoi(argv[i] + 1);
-		i++;
 	}
-	int status = 0;
+	if (i >= argc) {
+		warnx_("kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]");
+		return 2;
+	}
+	int status = 0, killed = 0;
 	for (; i < argc; i++) {
 		pid_t pid;
 		if (argv[i][0] == '%') {
@@ -1320,9 +1339,11 @@ int bi_kill(shell *sh, int argc, char **argv)
 		if (kill(pid, sig) < 0) {
 			warnx_("kill: (%d): %s", (int)pid, strerror(errno));
 			status = 1;
+		} else {
+			killed = 1;
 		}
 	}
-	return status;
+	return killed ? 0 : status;
 }
 
 /* ================= getopts ================= */

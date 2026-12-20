@@ -261,6 +261,15 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== kill: options =="
+( kill ); echo "st=$?"
+( kill -s 0 ); echo "st=$?"
+( kill -s 0 $$ ); echo "st=$?"
+( kill -n 0 $$ ); echo "st=$?"
+( kill -s 0 999999 $$ ); echo "st=$?"
+( kill -s 0 999999 ); echo "st=$?"
+( kill --help > /dev/null ); echo "st=$?"
+
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
 ( wait -n; echo "st=$?" )
