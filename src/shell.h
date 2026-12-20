@@ -151,6 +151,12 @@ typedef struct shell {
 	int shopt_localvar_unset;
 	int shopt_cdable_vars;
 	int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
+	/* statuses of reaped children, so `wait PID' can be repeated */
+	struct {
+		int pid;
+		int status;
+	} reaped[64];
+	int nreaped;
 	int script_mode; /* running a script file (not -c/stdin) */
 	const char *script_path;
 	int main_frames; /* FUNCNAME 'main' frames currently pushed */

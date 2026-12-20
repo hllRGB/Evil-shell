@@ -425,6 +425,10 @@ echo "== execfail and shift_verbose =="
 ( set -- a; shopt -s shift_verbose; shift 2; echo "st=$?" )
 ( set -- a; shift 2; echo "st=$?" )
 
+echo "== wait: repeated pid and -n ids =="
+( (exit 3) & p=$!; wait $p; echo "1:$?"; wait $p; echo "2:$?"; (exit 4) & q=$!; wait $q; echo "3:$?"; wait $p; echo "4:$?" )
+( sleep 0.05 & a=$!; sleep 0.01 & b=$!; wait -n $a; echo "n=$?"; wait $b; echo "b=$?"; wait $a; echo "a=$?" )
+
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
 ( wait -n; echo "st=$?" )

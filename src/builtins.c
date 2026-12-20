@@ -1203,6 +1203,43 @@ int bi_jobs(shell *sh, int argc, char **argv)
 	return 0;
 }
 
+static void job_remove(shell *sh, job *target);
+
+static job *job_by_pid(shell *sh, pid_t pid)
+{
+	for (job *j = sh->jobs; j; j = j->next)
+		if (j->pid == pid)
+			return j;
+	return NULL;
+}
+
+/* bash remembers the status of already-reaped children */
+static int reaped_lookup(shell *sh, pid_t pid, int *st)
+{
+	for (int i = 0; i < sh->nreaped; i++)
+		if (sh->reaped[i].pid == pid) {
+			*st = sh->reaped[i].status;
+			return 1;
+		}
+	return 0;
+}
+
+static void reaped_add(shell *sh, pid_t pid, int st)
+{
+	for (int i = 0; i < sh->nreaped; i++)
+		if (sh->reaped[i].pid == pid) {
+			sh->reaped[i].status = st;
+			return;
+		}
+	if (sh->nreaped == 64) {
+		memmove(&sh->reaped[0], &sh->reaped[1], 63 * sizeof(sh->reaped[0]));
+		sh->nreaped = 63;
+	}
+	sh->reaped[sh->nreaped].pid = pid;
+	sh->reaped[sh->nreaped].status = st;
+	sh->nreaped++;
+}
+
 int bi_wait(shell *sh, int argc, char **argv)
 {
 	int status = 0;
@@ -1235,35 +1272,81 @@ int bi_wait(shell *sh, int argc, char **argv)
 		}
 	}
 	if (opt_n) {
-		/* wait for one job to finish */
-		if (!sh->jobs)
-			return 127;
-		int st = 0;
-		pid_t pid = waitpid(-1, &st, 0);
-		if (pid < 0)
-			return 127;
-		if (pvar) {
-			char buf[32];
-			snprintf(buf, sizeof(buf), "%d", (int)pid);
-			assign_name_value(sh, pvar, buf);
-		}
-		job **pp = &sh->jobs;
-		while (*pp) {
-			if ((*pp)->pid == pid) {
-				job *d = *pp;
-				*pp = d->next;
-				sh_coproc_reap(sh, d);
-				job_free(d);
-				break;
+		/* optional id list: wait for any of them */
+		pid_t ids[128];
+		int nids = 0;
+		for (int k = i; k < argc && nids < 128; k++) {
+			if (argv[k][0] == '%') {
+				job *j = sh_job_by_number(sh, atoi(argv[k] + 1));
+				if (!j) {
+					warnx_("wait: %s: no such job", argv[k]);
+					return 127;
+				}
+				ids[nids++] = j->pid;
+			} else {
+				ids[nids++] = (pid_t)atoi(argv[k]);
 			}
-			pp = &(*pp)->next;
 		}
-		return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+		for (;;) {
+			/* a listed job may already have been reaped */
+			for (int k = 0; k < nids; k++) {
+				job *j = job_by_pid(sh, ids[k]);
+				if (!j || !j->done)
+					continue;
+				int st = j->status;
+				if (pvar) {
+					char buf[32];
+					snprintf(buf, sizeof(buf), "%d", (int)ids[k]);
+					assign_name_value(sh, pvar, buf);
+				}
+				sh_coproc_reap(sh, j);
+				job_remove(sh, j);
+				return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+			}
+			int alive = 0;
+			for (int k = 0; k < nids; k++)
+				if (job_by_pid(sh, ids[k]))
+					alive = 1;
+			if (nids && !alive)
+				return 127;
+			if (!sh->jobs)
+				return 127;
+			int st = 0;
+			pid_t pid = waitpid(-1, &st, 0);
+			if (pid < 0)
+				return 127;
+			reaped_add(sh, pid, st);
+			job *j = job_by_pid(sh, pid);
+			if (j) {
+				j->status = st;
+				j->done = 1;
+			}
+			int listed = nids == 0;
+			for (int k = 0; k < nids; k++)
+				if (ids[k] == pid)
+					listed = 1;
+			if (!listed)
+				continue; /* keep it for a later wait */
+			if (pvar) {
+				char buf[32];
+				snprintf(buf, sizeof(buf), "%d", (int)pid);
+				assign_name_value(sh, pvar, buf);
+			}
+			if (j) {
+				sh_coproc_reap(sh, j);
+				job_remove(sh, j);
+			}
+			return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+		}
 	}
 	if (i >= argc) {
 		for (job *j = sh->jobs; j; j = j->next) {
 			int st = 0;
-			waitpid(j->pid, &st, 0);
+			if (reaped_lookup(sh, j->pid, &st)) {
+				/* already reaped */
+			} else if (waitpid(j->pid, &st, 0) == j->pid) {
+				reaped_add(sh, j->pid, st);
+			}
 			j->status = st;
 			j->done = 1;
 			sh_coproc_reap(sh, j);
@@ -1285,12 +1368,27 @@ int bi_wait(shell *sh, int argc, char **argv)
 		} else {
 			pid = (pid_t)atoi(argv[i]);
 		}
+		job *dj = job_by_pid(sh, pid);
+		if (dj && dj->done) {
+			/* reaped earlier by wait -n */
+			status = WIFEXITED(dj->status) ? WEXITSTATUS(dj->status)
+						      : 128 + WTERMSIG(dj->status);
+			sh_coproc_reap(sh, dj);
+			job_remove(sh, dj);
+			continue;
+		}
 		int st = 0;
+		if (reaped_lookup(sh, pid, &st)) {
+			/* bash repeats the status of an already-waited pid */
+			status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+			continue;
+		}
 		if (waitpid(pid, &st, 0) < 0) {
 			warnx_("wait: %d: %s", (int)pid, strerror(errno));
 			status = 127;
 			continue;
 		}
+		reaped_add(sh, pid, st);
 		status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 		/* remove from job list */
 		job **pp = &sh->jobs;
