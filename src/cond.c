@@ -339,6 +339,15 @@ static int arith_cmp(shell *sh, const char *a, const char *op, const char *b, in
 	return x >= y;
 }
 
+static int mtim_cmp(const struct stat *a, const struct stat *b)
+{
+	if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)
+		return a->st_mtim.tv_sec > b->st_mtim.tv_sec ? 1 : -1;
+	if (a->st_mtim.tv_nsec != b->st_mtim.tv_nsec)
+		return a->st_mtim.tv_nsec > b->st_mtim.tv_nsec ? 1 : -1;
+	return 0;
+}
+
 static int file_cmp(const char *a, const char *op, const char *b)
 {
 	struct stat sa, sb;
@@ -349,15 +358,14 @@ static int file_cmp(const char *a, const char *op, const char *b)
 			return 0;
 		if (!hb)
 			return 1;
-		return sa.st_mtime > sb.st_mtime ||
-		       (sa.st_mtime == sb.st_mtime && sa.st_mtime > sb.st_mtime);
+		return mtim_cmp(&sa, &sb) > 0;
 	}
 	if (!strcmp(op, "-ot")) {
 		if (!hb)
 			return 0;
 		if (!ha)
 			return 1;
-		return sa.st_mtime < sb.st_mtime;
+		return mtim_cmp(&sa, &sb) < 0;
 	}
 	/* -ef */
 	return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;

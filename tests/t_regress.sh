@@ -386,6 +386,13 @@ echo "== shopt -o namespace =="
 ( shopt -so extglob; echo "st=$?" )
 ( shopt -o pipefail; echo "st=$?" )
 
+echo "== file tests: nanosecond timestamps =="
+touch -d '2020-01-01 00:00:00.1' /tmp/evil_regress_na
+touch -d '2020-01-01 00:00:00.2' /tmp/evil_regress_nb
+( [[ /tmp/evil_regress_nb -nt /tmp/evil_regress_na ]] && echo y1 || echo n1; [[ /tmp/evil_regress_na -ot /tmp/evil_regress_nb ]] && echo y2 || echo n2 )
+( test /tmp/evil_regress_nb -nt /tmp/evil_regress_na && echo y3 || echo n3; test /tmp/evil_regress_na -ot /tmp/evil_regress_nb && echo y4 || echo n4 )
+rm -f /tmp/evil_regress_na /tmp/evil_regress_nb
+
 echo "== [[ ]]: RHS tilde, multi-word operands =="
 ( HOME=/abc; [[ /abc == ~ ]] && echo m1 || echo n1 )
 ( HOME=/abc; [[ "~" == "~" ]] && echo m3 || echo n3 )

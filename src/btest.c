@@ -113,13 +113,17 @@ static int t_binary(shell *sh, const char *cmdname, const char *a, const char *o
 				return 0;
 			if (!hb)
 				return 1;
-			return sa.st_mtime > sb.st_mtime;
+			if (sa.st_mtim.tv_sec != sb.st_mtim.tv_sec)
+				return sa.st_mtim.tv_sec > sb.st_mtim.tv_sec;
+			return sa.st_mtim.tv_nsec > sb.st_mtim.tv_nsec;
 		}
 		if (!hb)
 			return 0;
 		if (!ha)
 			return 1;
-		return sa.st_mtime < sb.st_mtime;
+		if (sa.st_mtim.tv_sec != sb.st_mtim.tv_sec)
+			return sa.st_mtim.tv_sec < sb.st_mtim.tv_sec;
+		return sa.st_mtim.tv_nsec < sb.st_mtim.tv_nsec;
 	}
 	if (!strcmp(op, "-eq") || !strcmp(op, "-ne") || !strcmp(op, "-lt") ||
 	    !strcmp(op, "-le") || !strcmp(op, "-gt") || !strcmp(op, "-ge")) {
