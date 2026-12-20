@@ -467,6 +467,7 @@ int main(int argc, char **argv)
 
 	int status = 0;
 	if (cmd_string) {
+		sh.dump_input_on_error = 1;
 		status = run_top(&sh, command, 0);
 	} else if (!force_stdin && i < argc) {
 		sh.script_mode = 1;
@@ -491,6 +492,7 @@ int main(int argc, char **argv)
 		status = repl(&sh);
 	} else {
 		char *text = read_fd_all(0);
+		sh.dump_input_on_error = 1; /* stdin input */
 		status = run_top(&sh, text, 1);
 		free(text);
 	}
