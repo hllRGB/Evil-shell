@@ -244,10 +244,11 @@ static int echo_escapes(const char *s)
 
 int bi_echo(shell *sh, int argc, char **argv)
 {
-	(void)sh;
-	int newline = 1, escapes = 0;
+	int newline = 1, escapes = sh->shopt_xpg_echo;
 	int i = 1;
-	while (i < argc && argv[i][0] == '-' && argv[i][1]) {
+	/* in posix mode xpg_echo skips option processing (bash) */
+	while (!(sh->opt_posix && sh->shopt_xpg_echo) &&
+	       i < argc && argv[i][0] == '-' && argv[i][1]) {
 		int ok = 1;
 		for (char *q = argv[i] + 1; *q; q++)
 			if (*q != 'n' && *q != 'e' && *q != 'E') {
@@ -920,6 +921,7 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "nocasematch", &sh->shopt_nocasematch };
 		tab[k++] = (struct shopt_entry){ "globskipdots", &sh->shopt_globskipdots };
 		tab[k++] = (struct shopt_entry){ "extdebug", &sh->shopt_extdebug };
+		tab[k++] = (struct shopt_entry){ "xpg_echo", &sh->shopt_xpg_echo };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];
