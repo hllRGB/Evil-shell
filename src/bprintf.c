@@ -175,6 +175,13 @@ static void q_backslash(strbuf *out, const char *s)
 	}
 }
 
+/* append to a printf spec buffer without overflowing it */
+static void spec_put(char *spec, int *n, char c)
+{
+	if (*n < 63)
+		spec[(*n)++] = c;
+}
+
 /* bash printf: an argument beginning with ' or " evaluates to the
  * numeric value of the following character */
 static intmax_t printf_num_arg(const char *arg)
@@ -259,7 +266,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 			while (*p && strchr("#0-+ '", *p)) {
 				if (*p == '-')
 					left = 1;
-				spec[n++] = *p++;
+				spec_put(spec, &n, *p++);
 			}
 			while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
 				if (*p == '*') { /* width from the argument list */
@@ -267,16 +274,19 @@ int bi_printf(shell *sh, int argc, char **argv)
 						 ? (int)strtol(argv[argi++], NULL, 10)
 						 : 0;
 					width = wv;
-					n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", wv);
+					char nb[16];
+					int nl = snprintf(nb, sizeof(nb), "%d", wv);
+					for (int k = 0; k < nl; k++)
+						spec_put(spec, &n, nb[k]);
 					p++;
 				} else {
 					width = width * 10 + (*p - '0');
-					spec[n++] = *p++;
+					spec_put(spec, &n, *p++);
 				}
 			}
 			int prec = -1;
 			if (*p == '.') {
-				spec[n++] = *p++;
+				spec_put(spec, &n, *p++);
 				while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
 					if (*p == '*') {
 						int pv = argi < argc
@@ -284,17 +294,22 @@ int bi_printf(shell *sh, int argc, char **argv)
 							 : 0;
 						if (pv >= 0) {
 							prec = pv;
-							n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", pv);
+							char pb[16];
+							int pl = snprintf(pb, sizeof(pb), "%d", pv);
+							for (int k = 0; k < pl; k++)
+								spec_put(spec, &n, pb[k]);
 						}
 						p++;
 					} else {
 						prec = (prec < 0 ? 0 : prec) * 10 + (*p - '0');
-						spec[n++] = *p++;
+						spec_put(spec, &n, *p++);
 					}
 				}
 			}
 			while (*p && strchr("hlLjzt", *p))
 				p++;
+			if (n > 60)
+				n = 60; /* room for the conversion + NUL */
 			if (*p == '(') {
 				/* %(strftime-format)T, possibly with a width */
 				const char *fs = p + 1;
