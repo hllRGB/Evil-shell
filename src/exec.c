@@ -2076,6 +2076,11 @@ static int exec_argv_redirected(shell *sh, int argc, char **argv, redirect *redi
 		restore_fds(&sv);
 		return 1;
 	}
+	if (sh->pipe_amp_pending) {
+		/* |& redirects stderr after the command's own redirections */
+		dup2(1, 2);
+		sh->pipe_amp_pending = 0;
+	}
 	if (!is_exec && redirs) {
 		save_stack_push(&sv);
 		saved = 1;
@@ -2224,7 +2229,7 @@ static int exec_pipeline(shell *sh, command *c)
 				if (fds[0] != 0 && fds[0] != 1)
 					close(fds[0]);
 				if (c->u.pipeline.pipe_amp[i])
-					dup2(1, 2);
+					sh->pipe_amp_pending = 1;
 			}
 			child_run(sh, c->u.pipeline.cmds[i], -1, -1);
 		}

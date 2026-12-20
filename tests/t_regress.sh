@@ -708,6 +708,13 @@ echo "== {fd}> redirects =="
 ( exec {fd}> /tmp/evil_regress_fd; echo "fd=${fd:+set}"; exec {fd}>&-; echo "after=${fd:+set}" )
 rm -f /tmp/evil_regress_fd
 
+echo "== |& order =="
+rm -f /tmp/evil_regress_pe
+ls /nonexistent-zz 2>/tmp/evil_regress_pe |& cat
+echo "file=[$(cat /tmp/evil_regress_pe)]"
+ls /nonexistent-qq |& cat
+rm -f /tmp/evil_regress_pe
+
 echo "== pipeline: fd aliasing =="
 ( exec 0<&-; echo x | cat ); echo "st=$?"
 ( echo x | cat )
