@@ -1384,12 +1384,15 @@ void sh_getopts_restore(getopts_state gs)
 
 int bi_getopts(shell *sh, int argc, char **argv)
 {
-	if (argc < 3) {
+	int base = 1;
+	if (base < argc && !strcmp(argv[base], "--"))
+		base++; /* end of the builtin's own options */
+	if (argc - base < 2) {
 		warnx_("getopts: usage: getopts optstring name [arg ...]");
 		return 2;
 	}
-	const char *optstring = argv[1];
-	const char *name = argv[2];
+	const char *optstring = argv[base];
+	const char *name = argv[base + 1];
 	int ok = name[0] == '_' || isalpha((unsigned char)name[0]);
 	for (const char *s = name + 1; ok && *s; s++)
 		if (!(*s == '_' || isalnum((unsigned char)*s)))
@@ -1400,9 +1403,9 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	}
 	int nargs;
 	char **args;
-	if (argc > 3) {
-		nargs = argc - 3;
-		args = argv + 3;
+	if (argc > base + 2) {
+		nargs = argc - base - 2;
+		args = argv + base + 2;
 	} else {
 		nargs = sh->argc;
 		args = sh->argv;
@@ -2642,18 +2645,50 @@ int bi_exec(shell *sh, int argc, char **argv)
 
 int bi_source(shell *sh, int argc, char **argv)
 {
-	if (argc < 2) {
+	const char *search = NULL; /* -p path */
+	int i = 1;
+	if (i < argc && !strcmp(argv[i], "--")) {
+		i++;
+	} else if (i < argc && !strcmp(argv[i], "-p")) {
+		if (i + 1 >= argc) {
+			warnx_("source: -p: option requires an argument");
+			warnx_("source: usage: source [-p path] filename [arguments]");
+			return 2;
+		}
+		search = argv[i + 1];
+		i += 2;
+	}
+	if (i >= argc) {
 		warnx_("%s: filename argument required", argv[0]);
+		warnx_("%s: usage: source [-p path] filename [arguments]", argv[0]);
 		return 2;
 	}
-	const char *path = argv[1];
+	const char *path = argv[i];
 	char *searched = NULL;
-	if (!strchr(path, '/') && sh->shopt_sourcepath) {
+	if (search) {
+		/* search the filename in the given path */
+		char *pcopy = xstrdup(search);
+		char *save = NULL;
+		for (char *d = strtok_r(pcopy, ":", &save); d;
+		     d = strtok_r(NULL, ":", &save)) {
+			strbuf b;
+			sb_init(&b);
+			sb_printf(&b, "%s/%s", *d ? d : ".", path);
+			if (access(b.s, R_OK) == 0) {
+				searched = sb_finish(&b);
+				break;
+			}
+			sb_free(&b);
+		}
+		free(pcopy);
+		if (searched)
+			path = searched;
+	} else if (!strchr(path, '/') && sh->shopt_sourcepath) {
 		searched = search_path(sh, path);
 		if (searched)
 			path = searched;
 	}
-	int st = sh_source(sh, path, argc - 2, argv + 2);
+	int st = sh_source(sh, path, argc - i - 1, argv + i + 1);
 	free(searched);
 	return st;
 }

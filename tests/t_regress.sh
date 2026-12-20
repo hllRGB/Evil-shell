@@ -324,6 +324,15 @@ echo "== kill: options =="
 ( kill -s 0 999999 ); echo "st=$?"
 ( kill --help > /dev/null ); echo "st=$?"
 
+echo "== source -p, getopts --, readonly BASHOPTS =="
+( getopts -- a o -a; echo "st=$? o=$o" )
+mkdir -p /tmp/evil_regress_srcdir
+echo 'echo SOURCED' > /tmp/evil_regress_srcdir/myfile
+( cd /; source -p /tmp/evil_regress_srcdir myfile; echo "st=$?" )
+( source -p ); echo "st=$?"
+( BASHOPTS=x ); echo "st=$?"
+rm -rf /tmp/evil_regress_srcdir
+
 echo "== help topics =="
 help cd
 help -s pwd

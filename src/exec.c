@@ -1212,6 +1212,11 @@ static char *str_concat(const char *a, const char *b)
 
 static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 {
+	if (!strcmp(ai->name, "BASHOPTS") || !strcmp(ai->name, "SHELLOPTS")) {
+		/* dynamic and readonly (bash) */
+		warnx_("%s: readonly variable", ai->name);
+		sh_throw(sh, EXN_FATAL, 1, 0);
+	}
 	/* bash's OPTIND hook: any assignment restarts getopts */
 	if (!strcmp(ai->name, "OPTIND"))
 		sh->optind_assigned = 1;
