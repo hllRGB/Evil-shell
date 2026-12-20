@@ -321,6 +321,9 @@ echo "== wait: options =="
 ( wait -Z ); echo "st=$?"
 ( sleep 0.02 & wait -n -p who; echo "st=$? who=${who:+set}" )
 
+echo "== BASH_SOURCE for -c functions =="
+"$BASH" -c 'f(){ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then echo same; else echo diff; fi; }; f'
+
 echo "== BASH_ARGV0 =="
 ( BASH_ARGV0=xyz; echo "0=[$0] A=[$BASH_ARGV0]" )
 ( BASH_ARGV0=; echo "0=[$0] A=[$BASH_ARGV0]" )

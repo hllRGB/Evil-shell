@@ -1555,6 +1555,8 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	f->source_text = src_text ? xstrdup(src_text) : NULL;
 	free(f->source);
 	const char *src = var_get_str(sh->scope, "BASH_SOURCE");
+	if (!src || !*src)
+		src = sh->argv0; /* -c functions come from $0 (bash) */
 	f->source = xstrdup(src ? src : "");
 	sh->arena_keep = 1;
 	return f;
