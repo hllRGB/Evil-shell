@@ -2930,8 +2930,12 @@ static void expand_parts(expctx *e, word_part *parts)
 			if (pipe(fds) == 0) {
 				int child_in = parts->u.procsub.direction ? fds[0] : -1;
 				int child_out = parts->u.procsub.direction ? -1 : fds[1];
-				if (e->sh->spawn_ast)
-					e->sh->spawn_ast(e->sh, parts->u.procsub.ast, child_in, child_out);
+				if (e->sh->spawn_ast) {
+					pid_t cpid = e->sh->spawn_ast(e->sh, parts->u.procsub.ast,
+								     child_in, child_out);
+					if (cpid > 0)
+						e->sh->last_bg_pid = cpid; /* $! */
+				}
 				if (parts->u.procsub.direction)
 					close(fds[0]);
 				else

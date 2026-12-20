@@ -453,6 +453,9 @@ echo "== job specs =="
 ( sleep 5 & a=$!; sleep 5 & b=$!; kill %-; wait $a; echo "a=$?"; wait $b; echo "b=$?" )
 ( sleep 5 & p=$!; kill %slee; wait; echo done )
 
+echo "== \$! after process substitution =="
+( exec {fd}< <(echo hi); [ -n "$!" ] && echo procsub-bang; read -u $fd x; echo "x=$x"; wait )
+
 echo "== coproc fds are close-on-exec =="
 ( coproc { sleep 0.1; }; ( ls /proc/self/fd | tr "\n" " "; echo ) )
 ( coproc { echo hi; }; read -u ${COPROC[0]} x; echo "x=$x"; wait )
