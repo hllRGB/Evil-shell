@@ -3787,6 +3787,7 @@ void shell_init(shell *sh, char **envp)
 		{ "PS4", "+ " },
 		{ "PPID", NULL },
 		{ "BASH_SUBSHELL", "0" },
+		{ "OPTIND", "1" },
 	};
 	for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
 		if (!var_find(sh->globals, defs[i].name)) {

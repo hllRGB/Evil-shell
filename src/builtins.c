@@ -1414,10 +1414,11 @@ int bi_getopts(shell *sh, int argc, char **argv)
 	for (const char *s = name + 1; ok && *s; s++)
 		if (!(*s == '_' || isalnum((unsigned char)*s)))
 			ok = 0;
-	if (!ok) {
-		warnx_("getopts: `%s': not a valid identifier", name);
-		return 1;
-	}
+	/* OPTERR controls the diagnostics (default on) */
+	int opterr = 1;
+	const char *oev = var_get_str(sh->scope, "OPTERR");
+	if (oev && *oev)
+		opterr = atoi(oev) != 0;
 	int nargs;
 	char **args;
 	if (argc > base + 2) {
@@ -1460,7 +1461,7 @@ int bi_getopts(shell *sh, int argc, char **argv)
 			}
 			const char *found = strchr(optstring, c);
 			if (!found || c == ':') {
-				if (optstring[0] != ':')
+				if (optstring[0] != ':' && opterr)
 					fprintf(stderr, "%s: illegal option -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
 				optchar = '?';
 				if (optstring[0] == ':') {
@@ -1486,9 +1487,9 @@ int bi_getopts(shell *sh, int argc, char **argv)
 						optarg = xstrdup(args[optind - 1]);
 						optind++;
 					} else {
-						if (optstring[0] != ':') {
+						if (optstring[0] != ':' && opterr) {
 							fprintf(stderr, "%s: option requires an argument -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
-						} else {
+						} else if (optstring[0] == ':') {
 							char tmp[2] = { c, 0 };
 							optarg = xstrdup(tmp);
 						}
@@ -1531,10 +1532,15 @@ int bi_getopts(shell *sh, int argc, char **argv)
 			ov->value = NULL;
 		}
 	}
+	if (!ok) {
+		/* OPTIND/OPTARG are updated even then (bash) */
+		warnx_("getopts: `%s': not a valid identifier", name);
+		return 1;
+	}
 	var *nv = var_find(sh->scope, name);
 	if (nv && (nv->attrs & V_READONLY)) {
 		warnx_("%s: readonly variable", name);
-		return 2;
+		return ret ? ret : 2; /* at EOF bash keeps the EOF status */
 	}
 	nv = var_set(sh->scope, name);
 	free(nv->value);

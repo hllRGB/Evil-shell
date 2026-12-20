@@ -840,6 +840,11 @@ cb(){ echo "CB i=$1 l=[$2]"; }
 printf 'a\nb\nc\nd\n' | { mapfile -C cb -c 2 -t arr; declare -p arr; }
 printf 'a\nb\nc\nd\n' | { mapfile -C cb -c 2 -O 5 -s 1 arr; declare -p arr; }
 
+echo "== getopts: OPTERR, OPTIND =="
+"$BASH" -c 'echo ${OPTIND-unset}'
+( OPTIND=1; OPTERR=0; getopts a o -z; echo "st=$? o=$o" )
+( OPTIND=1; getopts a "x-y" -a; echo "st=$? OPTIND=$OPTIND" )
+
 echo "== getopts: OPTARG semantics =="
 ( getopts ":a:" o -a; echo "o=$o optarg=[${OPTARG-UNSET}]" )
 ( getopts a o -a; echo "o=$o optarg=[${OPTARG-UNSET}]" )
