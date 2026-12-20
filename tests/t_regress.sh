@@ -766,6 +766,14 @@ echo "file=[$(cat /tmp/evil_regress_pe)]"
 ls /nonexistent-qq |& cat
 rm -f /tmp/evil_regress_pe
 
+echo "== ENOEXEC fallback =="
+printf 'echo "script 0=$0 1=$1"\n[ -n "${x:-}" ] && echo x=$x\nexit 3\n' > /tmp/evil_regress_ns
+chmod +x /tmp/evil_regress_ns
+( /tmp/evil_regress_ns a b; echo "st=$?" )
+( x=1 export x; /tmp/evil_regress_ns a b; echo "st=$?" )
+( exec /tmp/evil_regress_ns aa bb ); echo "st=$?"
+rm -f /tmp/evil_regress_ns
+
 echo "== pipeline: fd aliasing =="
 ( exec 0<&-; echo x | cat ); echo "st=$?"
 ( echo x | cat )

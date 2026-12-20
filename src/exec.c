@@ -7,6 +7,7 @@
 #include "parser.h"
 #include "pattern.h"
 
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -572,10 +573,52 @@ static char *search_path_exec(shell *sh, const char *cmd) /* NOLINT */
 }
 
 static void exec_command_vector(shell *sh, char **argv, char **envp) NORETURN;
+
+/* ENOEXEC: bash re-executes itself with the file as a script, so the
+ * script sees a fresh shell (only the exported environment). */
+static void run_script_child(shell *sh, const char *path, char **argv, char **envp) NORETURN;
+static void run_script_child(shell *sh, const char *path, char **argv, char **envp)
+{
+	int ac = 0;
+	while (argv[ac])
+		ac++;
+	char **nargv = xmalloc(((size_t)ac + 2) * sizeof(char *));
+	nargv[0] = (char *)"evil";
+	nargv[1] = (char *)path;
+	for (int i = 1; i < ac; i++)
+		nargv[i + 1] = argv[i];
+	nargv[ac + 1] = NULL;
+	execve("/proc/self/exe", nargv, envp);
+	/* no /proc: run it in this process as a last resort */
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		warnx_("%s: %s", path, strerror(errno));
+		_exit(126);
+	}
+	strbuf b;
+	sb_init(&b);
+	char buf[4096];
+	ssize_t n;
+	while ((n = read(fd, buf, sizeof(buf))) > 0)
+		sb_putn(&b, buf, (size_t)n);
+	close(fd);
+	char *text = sb_finish(&b);
+	sh->argv0 = xstrdup(path);
+	sh->argv = ac > 1 ? argv + 1 : NULL;
+	sh->argc = ac - 1;
+	sh->interactive = 0;
+	sh->script_mode = 1;
+	sh->script_path = path;
+	int st = sh_exec_text(sh, text);
+	free(text);
+	_exit(st & 0xff);
+}
+
 static void exec_command_vector(shell *sh, char **argv, char **envp)
 {
 	const char *cmd = argv[0];
 	int e = ENOENT;
+	char *enoexec = NULL;
 	if (!cmd || !*cmd) {
 		warnx_(": command not found");
 		_exit(127);
@@ -583,6 +626,8 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 	if (strchr(cmd, '/')) {
 		execve(cmd, argv, envp);
 		e = errno;
+		if (e == ENOEXEC)
+			enoexec = xstrdup(cmd);
 	} else {
 		const char *hp = sh_hash_get(sh, cmd, 0);
 		if (hp) {
@@ -605,6 +650,7 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 			sb_free(&b);
 			if (ee == ENOEXEC) {
 				e = ee;
+				enoexec = xstrdup(b.s);
 				break;
 			}
 			if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
@@ -612,6 +658,9 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 		}
 		free(pcopy);
 	}
+	if (e == ENOEXEC && enoexec)
+		run_script_child(sh, enoexec, argv, envp);
+	free(enoexec);
 	if (e == ENOENT && !strchr(cmd, '/'))
 		warnx_("%s: command not found", cmd);
 	else
@@ -781,9 +830,12 @@ int sh_exec_replace(shell *sh, int argc, char **argv, int clear_env,
 	/* exe is the resolved program; argv[0] may have been renamed */
 	const char *cmd = exe ? exe : argv[0];
 	int e = ENOENT;
+	char *enoexec = NULL;
 	if (strchr(cmd, '/')) {
 		execve(cmd, argv, envp);
 		e = errno;
+		if (e == ENOEXEC)
+			enoexec = xstrdup(cmd);
 	} else {
 		const char *path = var_get_str(sh->scope, "PATH");
 		if (!path)
@@ -798,12 +850,17 @@ int sh_exec_replace(shell *sh, int argc, char **argv, int clear_env,
 			sb_printf(&b, "%s/%s", dir, cmd);
 			execve(b.s, argv, envp);
 			int ee = errno;
+			if (ee == ENOEXEC)
+				enoexec = xstrdup(b.s);
 			sb_free(&b);
 			if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
 				e = ee;
 		}
 		free(pcopy);
 	}
+	if (e == ENOEXEC && enoexec)
+		run_script_child(sh, enoexec, argv, envp);
+	free(enoexec);
 	if (e == ENOENT && !strchr(cmd, '/'))
 		warnx_("%s: command not found", cmd);
 	else
