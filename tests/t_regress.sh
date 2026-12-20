@@ -254,6 +254,13 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== test: numeric operands =="
+( test 1 -eq abc ); echo "st=$?"
+( [ 1 -eq x ] ); echo "st=$?"
+( test " 1" -eq 1 ); echo "st=$?"
+( test "1 " -eq 1 ); echo "st=$?"
+( test 1 -eq 1+1 ); echo "st=$?"
+
 echo "== let: no assignment after an error =="
 ( let "a=1/0"; echo "st=$? a=${a-unset}" )
 ( a=5; let "a/=0"; echo "a=$a" )

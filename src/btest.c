@@ -2,6 +2,7 @@
 
 #include "arith.h"
 
+#include <inttypes.h>
 #include <sys/stat.h>
 
 static int t_unary(shell *sh, int *errp, const char *op, const char *arg)
@@ -76,7 +77,22 @@ static int t_unary(shell *sh, int *errp, const char *op, const char *arg)
 	}
 }
 
-static int t_binary(shell *sh, const char *a, const char *op, const char *b)
+/* strict integer operand for test(1) comparisons (bash) */
+static int test_int(const char *s, intmax_t *out)
+{
+	char *end = NULL;
+	errno = 0;
+	intmax_t v = strtoimax(s, &end, 10);
+	while (end && *end && isspace((unsigned char)*end))
+		end++; /* bash tolerates trailing whitespace */
+	if (errno == ERANGE || end == s || (end && *end))
+		return 0;
+	*out = v;
+	return 1;
+}
+
+static int t_binary(shell *sh, const char *cmdname, const char *a, const char *op,
+		    const char *b, int *errp)
 {
 	if (!strcmp(op, "=") || !strcmp(op, "=="))
 		return !strcmp(a, b);
@@ -107,9 +123,13 @@ static int t_binary(shell *sh, const char *a, const char *op, const char *b)
 	}
 	if (!strcmp(op, "-eq") || !strcmp(op, "-ne") || !strcmp(op, "-lt") ||
 	    !strcmp(op, "-le") || !strcmp(op, "-gt") || !strcmp(op, "-ge")) {
-		int err = 0;
-		intmax_t x = arith_eval(sh, a, &err);
-		intmax_t y = arith_eval(sh, b, &err);
+		intmax_t x, y;
+		if (!test_int(a, &x) || !test_int(b, &y)) {
+			warnx_("%s: %s: integer expected", cmdname,
+			       test_int(a, &x) ? b : a);
+			*errp = 2; /* already reported */
+			return 0;
+		}
 		if (!strcmp(op, "-eq"))
 			return x == y;
 		if (!strcmp(op, "-ne"))
@@ -131,6 +151,7 @@ typedef struct {
 	char **argv;
 	int pos;
 	int err;
+	const char *cmdname;
 } texpr;
 
 static int t_or(texpr *t);
@@ -149,7 +170,8 @@ static int t_prim(texpr *t)
 		return v;
 	}
 	if (t->argc - t->pos >= 3) {
-		int r = t_binary(t->sh, t->argv[t->pos], t->argv[t->pos + 1], t->argv[t->pos + 2]);
+		int r = t_binary(t->sh, t->cmdname, t->argv[t->pos], t->argv[t->pos + 1],
+				 t->argv[t->pos + 2], &t->err);
 		if (r >= 0) {
 			t->pos += 3;
 			return r;
@@ -217,10 +239,11 @@ int bi_test(shell *sh, int argc, char **argv)
 	}
 	if (ac == 0)
 		return 1;
-	texpr t = { sh, ac, av, 0, 0 };
+	texpr t = { sh, ac, av, 0, 0, is_bracket ? "[" : "test" };
 	int v = t_or(&t);
 	if (t.err || t.pos != ac) {
-		warnx_("%s: syntax error", is_bracket ? "[" : "test");
+		if (t.err != 2) /* 2: already reported */
+			warnx_("%s: syntax error", is_bracket ? "[" : "test");
 		return 2;
 	}
 	return v ? 0 : 1;
