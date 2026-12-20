@@ -243,6 +243,13 @@ echo "== printf: * width and precision =="
 printf '%*d|%*s|%.*f\n' 5 42 -6 hi 2 3.14159
 printf '%5.2s|%-*d|x\n' abc 4 7
 
+echo "== printf: -v option parsing =="
+( printf -vx '%s' hi; echo "[$x]" )
+( printf -v x; echo "st=$?" )
+( printf -- -v x; echo " st=$?" )
+( printf -v x -- '%s' hi; echo "[$x]" )
+( printf -n; echo "st=$?" )
+
 echo "== printf: %C %S %n =="
 printf '%C|%S|%lc|%ls\n' 233 hello 65 world
 printf 'abc%n\n' x_pn; echo "x=$x_pn"

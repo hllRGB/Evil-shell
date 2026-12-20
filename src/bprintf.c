@@ -199,11 +199,31 @@ int bi_printf(shell *sh, int argc, char **argv)
 	}
 	int argi = 1;
 	const char *varname = NULL;
-	if (argi < argc && !strcmp(argv[argi], "--")) {
-		argi++;
-	} else if (argi + 1 < argc && !strcmp(argv[argi], "-v")) {
-		varname = argv[argi + 1];
-		argi += 2;
+	while (argi < argc) {
+		const char *a = argv[argi];
+		if (!strcmp(a, "--")) {
+			argi++;
+			break;
+		}
+		if (a[0] != '-' || !a[1])
+			break; /* the format (or "-") */
+		if (!strncmp(a, "-v", 2)) {
+			if (a[2]) {
+				varname = a + 2;
+				argi++;
+			} else if (argi + 1 < argc) {
+				varname = argv[argi + 1];
+				argi += 2;
+			} else {
+				warnx_("printf: -v: option requires an argument");
+				warnx_("printf: usage: printf [-v var] format [arguments]");
+				return 2;
+			}
+			continue;
+		}
+		warnx_("printf: %s: invalid option", a);
+		warnx_("printf: usage: printf [-v var] format [arguments]");
+		return 2;
 	}
 	if (argi >= argc) {
 		warnx_("printf: usage: printf [-v var] format [arguments]");
