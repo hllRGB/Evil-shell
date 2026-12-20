@@ -45,7 +45,7 @@ static char *search_path_mode(shell *sh, const char *name, int mode)
 	}
 	const char *path = var_get_str(sh->scope, "PATH");
 	if (!path)
-		path = "/usr/local/bin:/usr/bin:/bin";
+		path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 	char *pc = xstrdup(path);
 	char *save = NULL;
 	char *res = NULL;

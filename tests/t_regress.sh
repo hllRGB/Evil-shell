@@ -636,6 +636,7 @@ ne )
 echo "== exec: options =="
 ( exec -a renamed "$BASH" -c 'echo $0' )
 ( MYVAR=1; exec -c "$BASH" -c 'echo ${MYVAR-unset}' )
+( exec -c "$BASH" -c 'echo [${PATH-unset}]' )
 ( exec -- echo hi )
 ( exec; echo "st=$?" )
 ( exec -Z true ); echo "st=$?"

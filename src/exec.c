@@ -549,7 +549,7 @@ static char *search_path_exec(shell *sh, const char *cmd) /* NOLINT */
 {
 	const char *path = var_get_str(sh->scope, "PATH");
 	if (!path)
-		path = "/usr/local/bin:/usr/bin:/bin";
+		path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 	char *pcopy = xstrdup(path);
 	char *save = NULL;
 	char *found = NULL;
@@ -636,7 +636,7 @@ static void exec_command_vector(shell *sh, char **argv, char **envp)
 		}
 		const char *path = var_get_str(sh->scope, "PATH");
 		if (!path)
-			path = "/usr/local/bin:/usr/bin:/bin";
+			path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 		char *pcopy = xstrdup(path);
 		char *save = NULL;
 		for (char *dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
@@ -839,7 +839,7 @@ int sh_exec_replace(shell *sh, int argc, char **argv, int clear_env,
 	} else {
 		const char *path = var_get_str(sh->scope, "PATH");
 		if (!path)
-			path = "/usr/local/bin:/usr/bin:/bin";
+			path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 		char *pcopy = xstrdup(path);
 		char *save = NULL;
 		for (char *dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
@@ -3951,7 +3951,7 @@ void shell_init(shell *sh, char **envp)
 	shlvl->attrs |= V_EXPORT;
 	if (!var_find(sh->globals, "PATH")) {
 		var *v = var_set(sh->globals, "PATH");
-		v->value = xstrdup("/usr/local/bin:/usr/bin:/bin");
+		v->value = xstrdup("/usr/local/sbin:/usr/local/bin:/usr/bin");
 		v->attrs |= V_EXPORT;
 	}
 	/* $BASH: path of this shell, exported (used by ebuilds) */

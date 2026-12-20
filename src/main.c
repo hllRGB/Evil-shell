@@ -238,7 +238,7 @@ static char *find_script_path(const char *name)
 		return xstrdup(name);
 	const char *path = getenv("PATH");
 	if (!path)
-		path = "/usr/local/bin:/usr/bin:/bin";
+		path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 	char *pc = xstrdup(path);
 	char *save = NULL;
 	char *res = NULL;
