@@ -386,6 +386,12 @@ echo "== shopt -o namespace =="
 ( shopt -so extglob; echo "st=$?" )
 ( shopt -o pipefail; echo "st=$?" )
 
+echo "== [[ ]]: RHS tilde, multi-word operands =="
+( HOME=/abc; [[ /abc == ~ ]] && echo m1 || echo n1 )
+( HOME=/abc; [[ "~" == "~" ]] && echo m3 || echo n3 )
+( a=(x y); [[ ${a[@]} == "x y" ]] && echo j1 || echo j2 )
+( set -- x y; [[ $@ == "x y" ]] && echo m1 || echo m2 )
+
 echo "== [[ -o ]] option set =="
 ( set -a; [[ -o allexport ]]; echo "st=$?"; [[ -o hashall ]]; echo "st=$?"; [[ -o extglob ]]; echo "st=$?"; [[ -o nosuchopt ]]; echo "st=$?"; set +a )
 

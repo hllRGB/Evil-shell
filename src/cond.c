@@ -157,10 +157,32 @@ static char *expand_operand(shell *sh, const char *s, const char *e)
 	strvec v;
 	sv_init(&v);
 	expand_word(sh, raw, XF_TILDE, &v);
-	char *r = xstrdup(v.len ? v.v[0] : "");
+	/* several fields (e.g. $@ or an array) are joined with spaces */
+	strbuf b;
+	sb_init(&b);
+	for (size_t i = 0; i < v.len; i++) {
+		if (i)
+			sb_putc(&b, ' ');
+		sb_puts(&b, v.v[i]);
+	}
 	sv_free(&v);
 	free(raw);
-	return r;
+	return sb_finish(&b);
+}
+
+/* [[ ]] expands a leading unquoted ~ on the right-hand pattern (bash) */
+static char *expand_rhs_tilde(shell *sh, const char *raw)
+{
+	if (raw[0] != '~')
+		return xstrdup(raw);
+	const char *home = var_get_str(sh->scope, "HOME");
+	if (!home || (raw[1] && raw[1] != '/'))
+		return xstrdup(raw);
+	strbuf b;
+	sb_init(&b);
+	sb_puts(&b, home);
+	sb_puts(&b, raw + 1);
+	return sb_finish(&b);
 }
 
 static int file_test(const char *op, const char *arg)
@@ -471,7 +493,9 @@ static int c_primary(cctx *c)
 			int r = 0;
 			if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
 				unsigned char *q = NULL;
-				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *raw0 = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *raw = expand_rhs_tilde(sh, raw0);
+				free(raw0);
 				char *pat = expand_pattern(sh, raw, &q);
 				free(raw);
 				char *pat_l = NULL;
@@ -492,7 +516,9 @@ static int c_primary(cctx *c)
 				r = !strcmp(op, "!=") ? !m : m;
 			} else if (!strcmp(op, "=~")) {
 				unsigned char *q = NULL;
-				char *raw = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *raw0 = xstrndup(b_s, (size_t)(b_e - b_s));
+				char *raw = expand_rhs_tilde(sh, raw0);
+				free(raw0);
 				char *pat = expand_pattern(sh, raw, &q);
 				free(raw);
 				r = regex_test(sh, a, pat, q, &c->error);
