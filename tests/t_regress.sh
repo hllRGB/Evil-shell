@@ -405,6 +405,11 @@ echo "== %N counts from the oldest job =="
 ( false & true & wait %1; echo "st=$?"; wait; echo done )
 ( true & false & wait %1; echo "st=$?"; wait; echo done )
 
+echo "== execfail and shift_verbose =="
+( shopt -s execfail; exec nosuchcmd_zz; echo "after st=$?" )
+( set -- a; shopt -s shift_verbose; shift 2; echo "st=$?" )
+( set -- a; shift 2; echo "st=$?" )
+
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
 ( wait -n; echo "st=$?" )

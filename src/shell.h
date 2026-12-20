@@ -145,6 +145,8 @@ typedef struct shell {
 	int expand_failed; /* failglob: abandon the current command */
 	int shopt_extdebug;
 	int shopt_xpg_echo;
+	int shopt_execfail;
+	int shopt_shift_verbose;
 	int script_mode; /* running a script file (not -c/stdin) */
 	const char *script_path;
 	int main_frames; /* FUNCNAME 'main' frames currently pushed */

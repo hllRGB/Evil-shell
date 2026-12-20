@@ -683,8 +683,11 @@ int bi_shift(shell *sh, int argc, char **argv)
 		}
 		n = v;
 	}
-	if (n > sh->argc)
+	if (n > sh->argc) {
+		if (sh->shopt_shift_verbose)
+			warnx_("shift: %d: shift count out of range", (int)n);
 		return 1;
+	}
 	sh->argv += n;
 	sh->argc -= (int)n;
 	return 0;
@@ -929,6 +932,8 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "globskipdots", &sh->shopt_globskipdots };
 		tab[k++] = (struct shopt_entry){ "extdebug", &sh->shopt_extdebug };
 		tab[k++] = (struct shopt_entry){ "xpg_echo", &sh->shopt_xpg_echo };
+		tab[k++] = (struct shopt_entry){ "execfail", &sh->shopt_execfail };
+		tab[k++] = (struct shopt_entry){ "shift_verbose", &sh->shopt_shift_verbose };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];
@@ -2666,7 +2671,8 @@ int bi_exec(shell *sh, int argc, char **argv)
 	free(login0);
 	free(exe);
 	free(av);
-	if (!sh->interactive)
+	/* bash: execfail does not help inside a subshell */
+	if (!sh->interactive && (!sh->shopt_execfail || sh->in_subshell))
 		sh_throw(sh, EXN_EXIT, st, 0);
 	return st;
 }
