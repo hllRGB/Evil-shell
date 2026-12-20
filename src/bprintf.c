@@ -269,12 +269,31 @@ int bi_printf(shell *sh, int argc, char **argv)
 			p++;
 			while (*p && strchr("#0-+ '", *p))
 				spec[n++] = *p++;
-			while (*p && isdigit((unsigned char)*p))
-				spec[n++] = *p++;
+			while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
+				if (*p == '*') { /* width from the argument list */
+					int wv = argi < argc
+						 ? (int)strtol(argv[argi++], NULL, 10)
+						 : 0;
+					n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", wv);
+					p++;
+				} else {
+					spec[n++] = *p++;
+				}
+			}
 			if (*p == '.') {
 				spec[n++] = *p++;
-				while (*p && isdigit((unsigned char)*p))
-					spec[n++] = *p++;
+				while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
+					if (*p == '*') {
+						int pv = argi < argc
+							 ? (int)strtol(argv[argi++], NULL, 10)
+							 : 0;
+						if (pv >= 0)
+							n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", pv);
+						p++;
+					} else {
+						spec[n++] = *p++;
+					}
+				}
 			}
 			while (*p && strchr("hlLjzt", *p))
 				p++;
