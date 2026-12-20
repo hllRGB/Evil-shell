@@ -243,7 +243,7 @@ static intmax_t eval_str(ap *a, const char *s, int depth)
 {
 	if (!s || !*s)
 		return 0;
-	if (depth > 32) {
+	if (depth > 256) { /* recursion guard for self-referential values */
 		a->err = 1;
 		return 0;
 	}

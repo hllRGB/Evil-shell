@@ -149,6 +149,10 @@ echo "== function: FUNCNEST stops recursion =="
 echo "rc=$?"
 ( FUNCNEST=abc; f_ok(){ echo ok; }; f_ok )
 
+echo "== arith: deep variable chains =="
+( a0=1; for i in $(seq 1 40); do eval "a$i=a$((i-1))"; done; echo $((a40)); echo "st=$?" )
+( a=1; b=a; a=b; echo $((a)); echo nope ); echo "st=$?"
+
 echo "== arith: INTMAX_MIN /= -1 wraps =="
 a=$(( -9223372036854775807 - 1 )); (( a /= -1 )); echo "a=$a"
 b=$(( -9223372036854775807 - 1 )); (( b %= -1 )); echo "b=$b"
