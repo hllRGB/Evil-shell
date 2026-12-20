@@ -1044,6 +1044,8 @@ static int *shopt_ptr(shell *sh, const char *name)
 	return NULL;
 }
 
+static int cmp_str(const void *a, const void *b);
+
 int bi_shopt(shell *sh, int argc, char **argv)
 {
 	int action = 0; /* 0 list, 1 set, 2 unset */
@@ -1080,33 +1082,36 @@ int bi_shopt(shell *sh, int argc, char **argv)
 				print_options(sh, printable);
 			return 0;
 		}
+		/* merged listing of real and state-only options, sorted */
+		strvec names;
+		sv_init(&names);
 		for (int k = 0;; k++) {
 			struct shopt_entry e = shopt_table(sh, k);
 			if (!e.name)
 				break;
-			if (action == 1 && !*e.ptr)
+			sv_push(&names, xstrdup(e.name));
+		}
+		for (extra_opt *e = g_extra_opts; e; e = e->next)
+			sv_push(&names, xstrdup(e->name));
+		qsort(names.v, names.len, sizeof(char *), cmp_str);
+		for (size_t k = 0; k < names.len; k++) {
+			int *p = shopt_ptr(sh, names.v[k]);
+			if (!p)
+				p = extra_opt_ptr(names.v[k], 0);
+			if (!p)
 				continue;
-			if (action == 2 && *e.ptr)
+			if (action == 1 && !*p)
+				continue;
+			if (action == 2 && *p)
 				continue;
 			if (quiet)
 				continue;
 			if (printable)
-				printf("shopt -%s %s\n", *e.ptr ? "s" : "u", e.name);
+				printf("shopt -%s %s\n", *p ? "s" : "u", names.v[k]);
 			else
-				printf("%-20s\t%s\n", e.name, *e.ptr ? "on" : "off");
+				printf("%-20s\t%s\n", names.v[k], *p ? "on" : "off");
 		}
-		for (extra_opt *e = g_extra_opts; e; e = e->next) {
-			if (action == 1 && !e->on)
-				continue;
-			if (action == 2 && e->on)
-				continue;
-			if (quiet)
-				continue;
-			if (printable)
-				printf("shopt -%s %s\n", e->on ? "s" : "u", e->name);
-			else
-				printf("%-20s\t%s\n", e->name, e->on ? "on" : "off");
-		}
+		sv_free(&names);
 		return 0;
 	}
 	int status = 0;
@@ -3944,6 +3949,21 @@ void shopt_init_defaults(shell *sh)
 			p = extra_opt_ptr(defaults[i], 1);
 		*p = 1;
 	}
+	/* bash's remaining options: tracked so listings match, even when
+	 * the behavior is not implemented (compat*, history, ...) */
+	static const char *const state_only[] = {
+		"array_expand_once", "assoc_expand_once", "autocd",
+		"bash_source_fullpath", "cdspell", "checkhash", "checkjobs",
+		"compat31", "compat32", "compat40", "compat41", "compat42",
+		"compat43", "compat44", "direxpand", "dirspell", "gnu_errfmt",
+		"histappend", "histreedit", "histverify", "lithist",
+		"login_shell", "mailwarn", "no_empty_cmd_completion",
+		"noexpand_translation", "progcomp_alias", "restricted_shell",
+		"varredir_close", NULL
+	};
+	for (int i = 0; state_only[i]; i++)
+		if (!shopt_ptr(sh, state_only[i]))
+			(void)extra_opt_ptr(state_only[i], 1);
 }
 
 void shopt_set_by_name(shell *sh, const char *name, int on)
