@@ -69,7 +69,7 @@ void sh_error(shell *sh, int status, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evil: ", stderr);
+	sh_error_prefix();
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -81,7 +81,7 @@ void sh_cmd_error(shell *sh, int status, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evil: ", stderr);
+	sh_error_prefix();
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
@@ -93,7 +93,7 @@ void sh_arith_error(shell *sh, const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evil: ", stderr);
+	sh_error_prefix();
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);

@@ -58,5 +58,7 @@ char *nonnull xstrdup(const char *nonnull s);
 char *nonnull xstrndup(const char *nonnull s, size_t n);
 void die(const char *nonnull fmt, ...) PRINTF_FMT(1, 2) NORETURN;
 void warnx_(const char *nonnull fmt, ...) PRINTF_FMT(1, 2);
+/* bash-style diagnostic prefix: "file: line N: " (or "evil: ") */
+void sh_error_prefix(void);
 
 #endif
