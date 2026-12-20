@@ -537,6 +537,32 @@ char *ansi_c_decode(const char *p, const char *end, const char **out_end)
 	sb_init(&b);
 	while (p < end) {
 		if (*p == '\\' && p + 1 < end) {
+			if (p[1] == 'c' && p + 2 < end) {
+				/* \cX: control character, \c? is DEL (bash) */
+				unsigned char x = (unsigned char)p[2];
+				sb_putc(&b, x == '?' ? 0x7f : (x & 0x1f));
+				p += 3;
+				continue;
+			}
+			if (p[1] == 'x' && p + 2 < end && p[2] == '{') {
+				/* \x{HEX...}: any number of hex digits (bash) */
+				const char *q = p + 3;
+				unsigned long v = 0;
+				int any = 0;
+				while (q < end && isxdigit((unsigned char)*q)) {
+					v = v * 16 + (isdigit((unsigned char)*q)
+							 ? (unsigned long)(*q - '0')
+							 : (unsigned long)(tolower((unsigned char)*q) - 'a' + 10));
+					q++;
+					any = 1;
+				}
+				if (any && q < end && *q == '}') {
+					/* bash keeps only the low byte */
+					sb_putc(&b, (int)(v & 0xFF));
+					p = q + 1;
+					continue;
+				}
+			}
 			char tmp[16] = { '\\', p[1], 0, 0, 0, 0, 0, 0 };
 			p += 2;
 			/* let decode_escapes handle it, including octal/x/u digits */
@@ -563,6 +589,13 @@ char *ansi_c_decode(const char *p, const char *end, const char **out_end)
 					q++;
 					k++;
 				}
+			}
+			if ((tmp[1] == 'x' || tmp[1] == 'u' || tmp[1] == 'U') && tmp[2] == 0) {
+				/* no hex digits: the escape is literal (bash) */
+				sb_putc(&b, '\\');
+				sb_putc(&b, tmp[1]);
+				p = q;
+				continue;
 			}
 			char *dec = decode_escapes(tmp);
 			sb_puts(&b, dec);

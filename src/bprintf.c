@@ -149,6 +149,7 @@ static char *q_quote(const char *s)
 			case '\v': sb_puts(&b, "\\v"); break;
 			case '\\': sb_puts(&b, "\\\\"); break;
 			case '\'': sb_puts(&b, "\\'"); break;
+			case 27: sb_puts(&b, "\\E"); break;
 			default:
 				if ((unsigned char)c < 0x20 || c == 0x7f)
 					sb_printf(&b, "\\%03o", (unsigned char)c);
@@ -163,7 +164,12 @@ static char *q_quote(const char *s)
 	strbuf b;
 	sb_init(&b);
 	for (const char *p = s; *p; p++) {
-		if (!(isalnum((unsigned char)*p) || strchr("_@%+=:,./-", *p)))
+		int q = !(isalnum((unsigned char)*p) || strchr("_@%+=:,./-", *p));
+		if (*p == '#')
+			q = p == s; /* only at the start */
+		else if (*p == '~')
+			q = p == s || p[-1] == ':' || p[-1] == '=';
+		if (q)
 			sb_putc(&b, '\\');
 		sb_putc(&b, *p);
 	}

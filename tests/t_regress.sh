@@ -277,6 +277,15 @@ printf '%10b|%10q|%10c|%.2(%Y)T|%-8q|\n' x 'a b' xy 0 'c d'
 printf '%b\n' 'a\tb'
 printf 'x%by\n' 'a\cb'
 
+echo "== \$'...' escapes =="
+printf '%s' $'\cA' | od -An -tx1
+printf '%s' $'\c?' | od -An -tx1
+printf '%s' $'\x{41}\x{ff}\x{100}' | od -An -tx1
+printf '%s' $'\u0041\U0001F600' | od -An -tx1
+printf '%s' $'\u{41}\x' | od -An -tx1
+printf '%q\n' $'\x1b'
+printf '%q\n' 'a~b' '~ab' 'a#b' '#ab' 'a=b~c' 'a:~b'
+
 echo "== printf: long double =="
 printf '%.20f|%.20e|%.20g|%.3f\n' 0.1 0.1 0.1 2.5
 ( set -o posix; printf '%.20f\n' 0.1 )
