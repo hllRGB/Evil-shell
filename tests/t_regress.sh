@@ -198,6 +198,14 @@ echo "== errexit: condition suppression doesn't leak =="
 ( f_ei() { if return 3; then :; fi; }; f_ei; set -e; false; echo after ); echo "st=$?"
 ( for i in 1; do if break; then :; fi; done; set -e; false; echo after ); echo "st=$?"
 
+echo "== \$- option string =="
+echo "$-"
+( set -euf; echo "$-" )
+( set -eufB; echo "$-" )
+( set -o pipefail; echo "$-" )
+"$BASH" -c 'echo $-'
+printf 'echo $-\n' | "$BASH"
+
 echo "== shopt listing =="
 shopt
 shopt -p

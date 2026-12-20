@@ -519,32 +519,50 @@ static void register_procsub_fd(shell *sh, int fd)
 
 static void expand_text(expctx *e, const char *p, const char *end);
 
+/* $- : the enabled flags in bash's table order */
 static char *option_string(shell *sh)
 {
 	strbuf b;
 	sb_init(&b);
 	if (sh->opt_allexport)
 		sb_putc(&b, 'a');
+	if (sh->opt_notify)
+		sb_putc(&b, 'b');
 	if (sh->opt_errexit)
 		sb_putc(&b, 'e');
 	if (sh->opt_noglob)
 		sb_putc(&b, 'f');
+	if (sh->opt_hashall)
+		sb_putc(&b, 'h');
 	if (sh->interactive)
 		sb_putc(&b, 'i');
+	/* k, p, r, H are not tracked */
 	if (sh->opt_monitor)
 		sb_putc(&b, 'm');
 	if (sh->opt_noexec)
 		sb_putc(&b, 'n');
+	if (sh->opt_onecmd)
+		sb_putc(&b, 't');
 	if (sh->opt_nounset)
 		sb_putc(&b, 'u');
 	if (sh->opt_verbose)
 		sb_putc(&b, 'v');
 	if (sh->opt_xtrace)
 		sb_putc(&b, 'x');
+	if (sh->opt_braceexpand)
+		sb_putc(&b, 'B');
 	if (sh->opt_noclobber)
 		sb_putc(&b, 'C');
-	if (sh->pipefail)
-		sb_putc(&b, 'o');
+	if (sh->opt_errtrace)
+		sb_putc(&b, 'E');
+	if (sh->opt_physical)
+		sb_putc(&b, 'P');
+	if (sh->opt_functrace)
+		sb_putc(&b, 'T');
+	if (sh->mode_c)
+		sb_putc(&b, 'c');
+	if (sh->mode_s)
+		sb_putc(&b, 's');
 	return sb_finish(&b);
 }
 

@@ -465,8 +465,11 @@ int main(int argc, char **argv)
 	if (!sh.opt_noexec)
 		run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
 
+	if (force_stdin)
+		sh.mode_s = 1;
 	int status = 0;
 	if (cmd_string) {
+		sh.mode_c = 1;
 		status = run_top(&sh, command, 0);
 	} else if (!force_stdin && i < argc) {
 		sh.script_mode = 1;
@@ -491,6 +494,7 @@ int main(int argc, char **argv)
 		status = repl(&sh);
 	} else {
 		char *text = read_fd_all(0);
+		sh.mode_s = 1;
 		status = run_top(&sh, text, 1);
 		free(text);
 	}
