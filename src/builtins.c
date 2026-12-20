@@ -96,6 +96,23 @@ static int parse_trap_signal(const char *s)
 		return TRAP_RETURN;
 	if (!strncasecmp(s, "SIG", 3))
 		s = s + 3;
+	/* realtime names: RTMIN[+N], RTMAX[-N] */
+	if (!strncasecmp(s, "RTMIN", 5) || !strncasecmp(s, "RTMAX", 5)) {
+		int base = !strncasecmp(s, "RTMIN", 5) ? SIGRTMIN : SIGRTMAX;
+		const char *q = s + 5;
+		int off = 0;
+		if (*q == '+' || *q == '-') {
+			char *end = NULL;
+			long n = strtol(q + 1, &end, 10);
+			if (!end || *end || n < 0)
+				return -999;
+			off = q[0] == '+' ? (int)n : -(int)n;
+		} else if (*q) {
+			return -999;
+		}
+		int sig = base + off;
+		return sig >= SIGRTMIN && sig <= SIGRTMAX ? sig : -999;
+	}
 	if (isdigit((unsigned char)s[0])) {
 		int n = atoi(s);
 		if (n <= 0 || n > SH_MAX_SIG)
@@ -1483,8 +1500,11 @@ int bi_kill(shell *sh, int argc, char **argv)
 				}
 				if (n > 128)
 					n -= 128; /* exit status 128+N */
-				const char *nm = (n > 0 && n < 128) ? signal_name((int)n) : "?";
-				if (!strcmp(nm, "?")) {
+				char nbuf[32];
+				const char *nm = (n > 0 && n < 128)
+						 ? signal_display_name((int)n, nbuf, sizeof(nbuf))
+						 : NULL;
+				if (!nm) {
 					warnx_("kill: %s: invalid signal specification", a);
 					status = 1;
 				} else {

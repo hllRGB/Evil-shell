@@ -374,6 +374,11 @@ echo "== coproc: lifecycle =="
 ( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
 ( coproc 1x { :; } ); echo "st=$?"
 
+echo "== realtime signal names =="
+( kill -l 34 49 50 64 )
+( kill -l RTMIN RTMIN+2 RTMAX RTMAX-3 )
+( kill -l RTMIN+99 ); echo "st=$?"
+
 echo "== kill: options =="
 ( kill ); echo "st=$?"
 ( kill -s 0 ); echo "st=$?"
