@@ -97,11 +97,9 @@ static void print_quoted(const char *s)
 	putchar('"');
 }
 
-static void print_decl(var *v)
+/* the =([...]=...) part of an array/assoc value, if any */
+static void print_array_value(var *v)
 {
-	char letters[16];
-	attr_letters(v->attrs, letters, sizeof(letters));
-	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
 	if ((v->attrs & V_ARRAY) && (v->array_len || v->assigned)) {
 		printf("=(");
 		int first = 1;
@@ -136,11 +134,58 @@ static void print_decl(var *v)
 			putchar(' ');
 		}
 		printf(")");
+	}
+}
+
+static void print_decl(var *v)
+{
+	char letters[16];
+	attr_letters(v->attrs, letters, sizeof(letters));
+	printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
+	if (v->attrs & (V_ARRAY | V_ASSOC)) {
+		print_array_value(v);
 	} else if (v->value) {
 		putchar('=');
 		print_quoted(v->value);
 	}
 	putchar('\n');
+}
+
+/* bash's sh_single_quote: quote only when needed */
+static void print_sq(const char *s)
+{
+	int need = 0;
+	for (const char *p = s; *p; p++)
+		if (!(isalnum((unsigned char)*p) || strchr("_./:@%+=,-", *p))) {
+			need = 1;
+			break;
+		}
+	if (!need) {
+		fputs(s, stdout);
+		return;
+	}
+	putchar('\'');
+	for (const char *p = s; *p; p++) {
+		if (*p == '\'')
+			fputs("'\\''", stdout);
+		else
+			putchar(*p);
+	}
+	putchar('\'');
+}
+
+/* bare `declare'/`set' style: name=value, arrays quoted, no-value omitted */
+static void print_assign_line(var *v)
+{
+	if (v->attrs & (V_ARRAY | V_ASSOC)) {
+		printf("%s", v->name);
+		print_array_value(v);
+		putchar('\n');
+	} else if (v->value) {
+		printf("%s=", v->name);
+		print_sq(v->value);
+		putchar('\n');
+	}
 }
 
 static void convert_to_array(var *v)
@@ -650,7 +695,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 					continue;
 				print_decl(v);
 			} else {
-				printf("%s=%s\n", v->name, v->value ? v->value : "");
+				print_assign_line(v);
 			}
 		}
 		free(list);
