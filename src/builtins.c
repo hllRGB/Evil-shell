@@ -602,14 +602,17 @@ int bi_return(shell *sh, int argc, char **argv)
 static int loop_count(shell *sh, int argc, char **argv, const char *name, int *code)
 {
 	*code = 0;
-	if (argc < 2)
+	int idx = 1;
+	if (idx < argc && !strcmp(argv[idx], "--"))
+		idx++;
+	if (idx >= argc)
 		return 1;
-	if (argc > 2 && sh->loop_depth > 0) {
+	if (argc - idx > 1 && sh->loop_depth > 0) {
 		/* bash's no_args(): abandon the loop with EX_BADUSAGE */
 		warnx_("%s: too many arguments", name);
 		sh_throw(sh, EXN_BREAK, 2, sh->loop_depth);
 	}
-	const char *a = argv[1];
+	const char *a = argv[idx];
 	char *end = NULL;
 	errno = 0;
 	long long v = strtoll(a, &end, 10);

@@ -636,6 +636,10 @@ echo "== type/command: alias, keyword, function =="
 ( type -a ls > /dev/null; echo "st=$?" )
 ( type -a nosuch > /dev/null; echo "st=$?" )
 
+echo "== break/continue: -- count =="
+( for f in 1 2 3; do echo "f=$f"; break -- 5; done; echo end )
+( for i in 1 2; do for j in a b; do echo "$i:$j"; continue -- 2; done; echo bad; done; echo end )
+
 echo "== break/continue: counts =="
 ( while true; do break 0; done; echo "st=$?" )
 ( while true; do continue 0; done; echo "st=$?" )

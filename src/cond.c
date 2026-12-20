@@ -310,7 +310,7 @@ static int unary_test(shell *sh, const char *op, const char *arg, int *error)
 		char *end = NULL;
 		long fd = strtol(arg, &end, 10);
 		if (!*arg || (end && *end)) {
-			warnx_("%s: integer expected", arg);
+			warnx_("[[: %s: integer expected", arg);
 			*error = 1;
 			return 0;
 		}

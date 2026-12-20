@@ -51,12 +51,18 @@ nodiscard STAREA_T *nonnull stnew(void)
 	return area;
 }
 
+/* initialize an embedded arena (the caller owns the STAREA_T storage) */
 void stinit(STAREA_T *nonnull area)
 {
 	area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
 	area->flush_size = STALLOC_BLOCK_SIZE;
 }
 
+/* release every block an embedded arena owns and leave it empty.
+ * Unlike stflush() the arena is unusable afterwards until stinit():
+ * blocks/lastblock are NULL, so stalloc() would dereference NULL.
+ * This is the destructor for embedded arenas (arena_destroy), where
+ * the STAREA_T itself must not be freed. */
 void stclear(STAREA_T *nonnull area)
 {
 	if (area->blocks)
@@ -72,7 +78,9 @@ nodiscard void *nonnull stalloc(STAREA_T *nonnull area, size_t size)
 	if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
 		if (UNLIKELY(area->lastblock->next) &&
 		    LIKELY(area->lastblock->next->body + size <= area->lastblock->next->capa)) {
-			// for checkpoint: every rewound block has top == body
+			// for checkpoint: every block passed by strewind has
+			// top == body (strewind guarantees this), so a rewound
+			// block can be reused from its start
 			area->lastblock = area->lastblock->next;
 		} else {
 			auto subsequent = area->lastblock->next;
@@ -94,6 +102,8 @@ void strewind(STAREA_T *nonnull area, STCHECKPOINT_T cp)
 {
 	area->lastblock = cp.blk;
 	area->lastblock->top = cp.ptr;
+	/* blocks after the checkpoint are empty again (top == body), which
+	 * is what stalloc's reuse check relies on */
 	auto theblock = area->lastblock->next;
 	while (theblock) {
 		theblock->top = theblock->body;
@@ -102,7 +112,15 @@ void strewind(STAREA_T *nonnull area, STCHECKPOINT_T cp)
 }
 
 /* like stalloc but returns nullptr instead of chaining a new block.
- * only valid for the most recent stalloc/stgrow region. */
+ * Well suited to growing strings/arrays: the region is unaligned and
+ * contiguous with the previous allocation.
+ * Only valid for the most recent stalloc/stgrow region; any allocation
+ * in between changes the target.
+ *
+ * Standard realloc fallback: if stgrow fails and you really need the
+ * space, stalloc(size + newrequired), memcpy the old data and use the
+ * result - never just access past the failed region (out of bounds).
+ * That region is already size + newrequired, so do not stgrow again. */
 nodiscard void *nullable stgrow(STAREA_T *nonnull area, size_t size)
 {
 	if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
