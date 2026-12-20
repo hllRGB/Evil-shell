@@ -615,6 +615,11 @@ echo "== trap: subshell inheritance =="
 ( trap "echo EXIT" EXIT; ( echo sub ); echo done )
 ( trap "" INT; ( trap -p INT ); echo end )
 
+echo "== time: -- and repeated options =="
+( time -p true ) 2>&1 | grep -c '^real '
+( time -- true ) 2>&1 | grep -c '^real '
+( time -p -p true ) 2>&1 | grep -c '^real '
+
 echo "== time: nested =="
 ( TIMEFORMAT='T=%0R'; time time true ) 2>&1 | head -1
 ( TIMEFORMAT='T=%0R'; time -p time true ) 2>&1 | head -3

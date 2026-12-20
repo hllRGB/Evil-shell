@@ -969,10 +969,21 @@ static command *parse_command(parser *p)
 		if (word_is(w, "time")) {
 			advance(p);
 			int posix = 0;
-			while (is_word(&p->tok, "-p") || is_word(&p->tok, "--")) {
-				if (is_word(&p->tok, "-p"))
+			int time_opt = 0;
+			for (;;) {
+				if (is_word(&p->tok, "-p") && !time_opt) {
 					posix = 1;
-				advance(p);
+					time_opt = 1;
+					advance(p);
+					continue;
+				}
+				if (is_word(&p->tok, "--")) {
+					/* bash: -- also selects posix format */
+					posix = 1;
+					advance(p);
+					break;
+				}
+				break;
 			}
 			/* repeated time prefixes time the pipeline once */
 			while (is_word(&p->tok, "time"))
