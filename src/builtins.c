@@ -1882,7 +1882,8 @@ int bi_let(shell *sh, int argc, char **argv)
 		int err = 0;
 		intmax_t v = arith_eval(sh, argv[i], &err);
 		if (err) {
-			warnx_("let: %s: arithmetic syntax error", argv[i]);
+			if (err != 4) /* 4: already reported (readonly) */
+				warnx_("let: %s: arithmetic syntax error", argv[i]);
 			return 1;
 		}
 		st = v == 0;

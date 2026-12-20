@@ -3,6 +3,7 @@
 #include "arith.h"
 #include "brace.h"
 #include "builtins.h"
+#include "exec.h"
 #include "param.h"
 #include "pattern.h"
 
@@ -2007,6 +2008,10 @@ static void expand_arith_part(expctx *e, const char *text, size_t len)
 	intmax_t val = arith_eval(sh, exp, &err);
 	if (err == 3)
 		sh_error(sh, 1, "attempted assignment to non-variable: %s", exp);
+	if (err == 4) { /* readonly: message already printed */
+		free(exp);
+		sh_throw(sh, EXN_ARITH, 1, 0);
+	}
 	if (err)
 		sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 	free(exp);

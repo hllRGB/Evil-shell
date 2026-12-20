@@ -287,6 +287,12 @@ static void assign_lval(ap *a, aval *l, intmax_t val)
 	var *v = l->v;
 	if (!v)
 		return;
+	if (v->attrs & V_READONLY) {
+		warnx_("%s: readonly variable", v->name);
+		if (!a->err)
+			a->err = 4; /* already reported */
+		return;
+	}
 	char buf[32];
 	snprintf(buf, sizeof(buf), "%jd", val);
 	if (l->is_assoc) {

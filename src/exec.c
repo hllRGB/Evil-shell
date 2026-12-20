@@ -12,6 +12,11 @@
 #include <sys/stat.h>
 
 static shell *g_sig_shell;
+
+shell *sh_current(void)
+{
+	return g_sig_shell;
+}
 static int g_save_n; /* active redirect-save depth (defined with the stack below) */
 
 /* a registered process-substitution fd is being reused as a redirect target */
@@ -2905,7 +2910,7 @@ static int exec_node_inner(shell *sh, command *c)
 		intmax_t v = arith_eval(sh, exp, &err);
 		if (err == 3)
 			warnx_("attempted assignment to non-variable: %s", exp);
-		else if (err)
+		else if (err && err != 4) /* 4: already reported (readonly) */
 			warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
 		free(exp);
 		if (saved)

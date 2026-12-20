@@ -1,5 +1,8 @@
 #include "util.h"
 
+#include "exec.h"
+#include "shell.h"
+
 #include <wchar.h>
 #include <wctype.h>
 
@@ -35,7 +38,18 @@ void warnx_(const char *fmt, ...)
 {
 	va_list ap;
 	fflush(stdout);
-	fputs("evil: ", stderr);
+	/* bash prefixes diagnostics with "file: line N: " */
+	shell *sh = sh_current();
+	const char *file = NULL;
+	if (sh) {
+		file = var_get_str(sh->scope, "BASH_SOURCE");
+		if (!file || !*file)
+			file = sh->argv0;
+	}
+	if (file && *file)
+		fprintf(stderr, "%s: line %d: ", file, sh->current_line);
+	else
+		fputs("evil: ", stderr);
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
