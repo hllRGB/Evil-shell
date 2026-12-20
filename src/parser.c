@@ -905,11 +905,13 @@ static command *parse_function_keyword(parser *p)
 		}
 	}
 	skip_newlines(p);
+	size_t bstart = p->tok.start;
 	command *body = parse_command(p);
 	if (!is_compound_cmd(body))
 		perror_tok(p, &p->tok, "function body must be a compound command");
 	c->u.func.body = body;
 	c->u.func.src_text = capture_span(p, fstart, p->tok.start);
+	c->u.func.body_text = capture_span(p, bstart, p->tok.start);
 	return c;
 }
 
@@ -1027,12 +1029,14 @@ static command *parse_command(parser *p)
 					perror_tok(p, &p->tok, "unexpected %s after function name", tok_name(&p->tok));
 				advance(p);
 				skip_newlines(p);
+				size_t bstart = p->tok.start;
 				command *body = parse_command(p);
 				if (!is_compound_cmd(body))
 					perror_tok(p, &p->tok,
 						   "function body must be a compound command");
 				c->u.func.body = body;
 				c->u.func.src_text = capture_span(p, fstart, p->tok.start);
+				c->u.func.body_text = capture_span(p, bstart, p->tok.start);
 				return c;
 			}
 		}

@@ -204,6 +204,7 @@ struct command {
 			char *name;
 			command *body;
 			char *src_text; /* original definition text (arena) */
+			char *body_text; /* original body text (arena) */
 		} func;
 		struct {
 			char *text;

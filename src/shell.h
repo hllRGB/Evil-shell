@@ -16,6 +16,7 @@ typedef struct func_entry {
 	char *name;
 	char *source;      /* file where the function was defined */
 	char *source_text; /* original definition text (persistent copy) */
+	char *body_text; /* original body text (for environment export) */
 	command *body;
 	redirect *redirs;
 	int attrs; /* V_READONLY, ... */

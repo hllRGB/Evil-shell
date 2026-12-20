@@ -447,9 +447,9 @@ static char **build_env(shell *sh)
 		/* prefer the original body text: sh_command_to_text()
 		 * abbreviates compounds ("if ...; fi") and is not valid
 		 * shell input */
-		const char *bt = f->source_text
-				     ? func_body_text(f->source_text, f->name)
-				     : NULL;
+		const char *bt = f->body_text;
+		if (!bt && f->source_text)
+			bt = func_body_text(f->source_text, f->name);
 		char *body = bt ? xstrdup(bt) : sh_command_to_text(f->body);
 		strbuf b;
 		sb_init(&b);
@@ -1598,6 +1598,7 @@ int sh_unset_function(shell *sh, const char *name)
 			free(d->name);
 			free(d->source);
 			free(d->source_text);
+			free(d->body_text);
 			free(d);
 			return 0;
 		}
@@ -1607,7 +1608,7 @@ int sh_unset_function(shell *sh, const char *name)
 }
 
 static func_entry *define_function(shell *sh, const char *name, command *body, redirect *redirs,
-				   const char *src_text)
+				   const char *src_text, const char *body_text)
 {
 	func_entry *f = sh_find_function(sh, name);
 	if (f && (f->attrs & V_READONLY)) {
@@ -1624,6 +1625,8 @@ static func_entry *define_function(shell *sh, const char *name, command *body, r
 	f->redirs = redirs;
 	free(f->source_text);
 	f->source_text = src_text ? xstrdup(src_text) : NULL;
+	free(f->body_text);
+	f->body_text = body_text ? xstrdup(body_text) : NULL;
 	free(f->source);
 	const char *src = var_get_str(sh->scope, "BASH_SOURCE");
 	if (!src || !*src)
@@ -3153,7 +3156,8 @@ static int exec_node_inner(shell *sh, command *c)
 	case CMD_CASE:
 		return exec_compound(sh, c);
 	case CMD_FUNCTION:
-		define_function(sh, c->u.func.name, c->u.func.body, c->redirs, c->u.func.src_text);
+		define_function(sh, c->u.func.name, c->u.func.body, c->redirs,
+				c->u.func.src_text, c->u.func.body_text);
 		return 0;
 	case CMD_ARITH: {
 		if (sh->opt_xtrace) {
