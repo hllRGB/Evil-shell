@@ -239,6 +239,10 @@ echo "== getopts: OPTIND reset and clamp =="
 ( set -- -ab; getopts ab o; getopts ab o; echo $o )
 ( set -- -a; OPTIND=99; getopts a o; echo "OPTIND=$OPTIND" )
 
+echo "== \$(< <(...)) fast path =="
+( [[ $(< <(echo foo) ) == foo ]] && echo match )
+( v=$(< <(echo foo)); echo "v=$v" )
+
 echo "== read: escapes with -n/-N =="
 printf 'a\\ b\n' | { read -n 4 x; echo "1:[$x]"; }
 printf 'a\\ b' | { read -N 3 x; echo "2:[$x]"; }

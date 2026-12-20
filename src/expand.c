@@ -1964,6 +1964,11 @@ static char *try_read_file_subst(shell *sh, const char *text)
 			t = r - 1;
 			continue;
 		}
+		if ((c == '<' || c == '>') && t + 1 < end && t[1] == '(') {
+			/* process substitution is a valid redirect target */
+			t = scan_skip_group(t + 2, end, '(', ')') - 1;
+			continue;
+		}
 		if (c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' ||
 		    c == '>' || c == '<' || c == '(' || c == ')')
 			return NULL;
