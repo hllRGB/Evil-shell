@@ -258,6 +258,10 @@ echo "== printf: -v option parsing =="
 ( printf -v x -- '%s' hi; echo "[$x]" )
 ( printf -n; echo "st=$?" )
 
+echo "== printf: %(fmt)T width =="
+printf '%10(%Y)T|%-10(%m)T|%(%d)T\n' 0 0 0
+printf '%(%Y)T %(%m)T\n' 0 0
+
 echo "== printf: %C %S %n =="
 printf '%C|%S|%lc|%ls\n' 233 hello 65 world
 printf 'abc%n\n' x_pn; echo "x=$x_pn"

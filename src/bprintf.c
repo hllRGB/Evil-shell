@@ -251,9 +251,49 @@ int bi_printf(shell *sh, int argc, char **argv)
 				p += 2;
 				continue;
 			}
-			if (p[1] == '(') {
-				/* %(strftime-format)T */
-				const char *fs = p + 2;
+			char spec[64];
+			int n = 0;
+			int left = 0, width = 0;
+			spec[n++] = '%';
+			p++;
+			while (*p && strchr("#0-+ '", *p)) {
+				if (*p == '-')
+					left = 1;
+				spec[n++] = *p++;
+			}
+			while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
+				if (*p == '*') { /* width from the argument list */
+					int wv = argi < argc
+						 ? (int)strtol(argv[argi++], NULL, 10)
+						 : 0;
+					width = wv;
+					n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", wv);
+					p++;
+				} else {
+					width = width * 10 + (*p - '0');
+					spec[n++] = *p++;
+				}
+			}
+			if (*p == '.') {
+				spec[n++] = *p++;
+				while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
+					if (*p == '*') {
+						int pv = argi < argc
+							 ? (int)strtol(argv[argi++], NULL, 10)
+							 : 0;
+						if (pv >= 0)
+							n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", pv);
+						p++;
+					} else {
+						spec[n++] = *p++;
+					}
+				}
+			}
+			while (*p && strchr("hlLjzt", *p))
+				p++;
+			if (*p == '(') {
+				/* %(strftime-format)T, possibly with a width */
+				const char *fs = p + 1;
 				const char *fe = strchr(fs, ')');
 				if (fe && fe[1] == 'T') {
 					char tfmt[128];
@@ -278,45 +318,16 @@ int bi_printf(shell *sh, int argc, char **argv)
 					localtime_r(&tval, &tmv);
 					char tbuf[512];
 					size_t tl = strftime(tbuf, sizeof(tbuf), tfmt, &tmv);
-					if (tl)
-						sb_putn(&out, tbuf, tl);
+					if (tl) {
+						if (width > 0)
+							sb_printf(&out, "%*s",
+								  left ? -width : width, tbuf);
+						else
+							sb_putn(&out, tbuf, tl);
+					}
 					continue;
 				}
 			}
-			char spec[64];
-			int n = 0;
-			spec[n++] = '%';
-			p++;
-			while (*p && strchr("#0-+ '", *p))
-				spec[n++] = *p++;
-			while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
-				if (*p == '*') { /* width from the argument list */
-					int wv = argi < argc
-						 ? (int)strtol(argv[argi++], NULL, 10)
-						 : 0;
-					n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", wv);
-					p++;
-				} else {
-					spec[n++] = *p++;
-				}
-			}
-			if (*p == '.') {
-				spec[n++] = *p++;
-				while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
-					if (*p == '*') {
-						int pv = argi < argc
-							 ? (int)strtol(argv[argi++], NULL, 10)
-							 : 0;
-						if (pv >= 0)
-							n += snprintf(spec + n, sizeof(spec) - (size_t)n, "%d", pv);
-						p++;
-					} else {
-						spec[n++] = *p++;
-					}
-				}
-			}
-			while (*p && strchr("hlLjzt", *p))
-				p++;
 			char conv = *p ? *p++ : 0;
 			const char *arg = argi < argc ? argv[argi++] : "";
 			char *endp = NULL;
