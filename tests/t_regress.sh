@@ -319,6 +319,13 @@ echo "== dirs: logical PWD and DIRSTACK assignment =="
 ( DIRSTACK[0]=/tmp; pwd )
 ( cd /; pushd /usr; pushd -n +0; dirs )
 
+echo "== kill: pid validation =="
+( kill -s 0 0abc ); echo "st=$?"
+( kill -s 0 12x ); echo "st=$?"
+( kill -s 0 %foo ); echo "st=$?"
+( kill -s 0 -1 ); echo "st=$?"
+( kill -s 0 -- -1 ); echo "st=$?"
+
 echo "== coproc: lifecycle =="
 ( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
 ( coproc 1x { :; } ); echo "st=$?"

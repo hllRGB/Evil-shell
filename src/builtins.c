@@ -1296,6 +1296,7 @@ int bi_kill(shell *sh, int argc, char **argv)
 		}
 		return status;
 	}
+	int sig_done = 0;
 	for (; i < argc; i++) {
 		char *a = argv[i];
 		if (!strcmp(a, "--")) {
@@ -1304,6 +1305,8 @@ int bi_kill(shell *sh, int argc, char **argv)
 		}
 		if (a[0] != '-' || !a[1])
 			break;
+		if (sig_done)
+			break; /* a negative pid, not another signal */
 		if (a[0] == '-' && a[1] == '-') {
 			warnx_("kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]");
 			return 2;
@@ -1319,6 +1322,7 @@ int bi_kill(shell *sh, int argc, char **argv)
 				return 1;
 			}
 			sig = s;
+			sig_done = 1;
 			continue;
 		}
 		const char *sp = a + 1;
@@ -1330,6 +1334,7 @@ int bi_kill(shell *sh, int argc, char **argv)
 			return 1;
 		}
 		sig = s;
+		sig_done = 1;
 	}
 	if (i >= argc) {
 		warnx_("kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]");
@@ -1348,7 +1353,15 @@ int bi_kill(shell *sh, int argc, char **argv)
 			}
 			pid = j->pid;
 		} else {
-			pid = (pid_t)atol(argv[i]);
+			char *end = NULL;
+			errno = 0;
+			long pv = strtol(argv[i], &end, 10);
+			if (!argv[i][0] || (end && *end) || errno == ERANGE) {
+				warnx_("kill: `%s': not a pid or valid job spec", argv[i]);
+				status = 1;
+				continue;
+			}
+			pid = (pid_t)pv;
 		}
 		if (kill(pid, sig) < 0) {
 			warnx_("kill: (%d): %s", (int)pid, strerror(errno));
