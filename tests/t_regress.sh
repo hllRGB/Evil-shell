@@ -739,6 +739,10 @@ echo "== trap: options and signal names =="
 ( trap 'echo x' 999; echo "st=$?" )
 ( trap 'echo x' BOGUS; echo "st=$?" )
 
+echo "== RETURN trap with extdebug =="
+( shopt -s extdebug; trap 'echo rt' RETURN; f_re2(){ :; }; f_re2; echo end )
+( trap 'echo rt' RETURN; f_re3(){ :; }; f_re3; echo end )
+
 echo "== RETURN trap scope =="
 ( trap 'echo R' RETURN; f_rt(){ :; }; f_rt; echo end )
 ( f_rt(){ trap 'echo R' RETURN; :; }; f_rt; echo end )

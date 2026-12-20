@@ -1936,12 +1936,16 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 		save_stack_restore(&fsv);
 	procsub_close(sh, pmark);
 
-	/* RETURN only runs in the scope where it was set (or with -T) */
+	/* RETURN only runs in the scope where it was set (or with -T),
+	 * and never recursively from inside a trap action */
 	const char *rt = sh_get_trap(sh, TRAP_RETURN);
-	if (rt && *rt && *rt != '-' &&
+	if (rt && *rt && *rt != '-' && !sh->in_trap &&
 	    (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
-	     sh->opt_functrace))
+	     sh->opt_functrace || sh->shopt_extdebug)) {
+		sh->in_trap = 1;
 		sh_exec_text(sh, rt);
+		sh->in_trap = 0;
+	}
 
 	sh->loop_depth = save_loop;
 	sh->funcname = save_fn;
@@ -2168,7 +2172,8 @@ static void run_debug_trap(shell *sh, int line)
 	for (int i = 0; i < sh->ntrap_entries; i++)
 		if (sh->traps[i].sig == TRAP_DEBUG)
 			dbg_depth = sh->traps[i].set_depth;
-	if (sh->func_depth != dbg_depth && !sh->opt_functrace)
+	if (sh->func_depth != dbg_depth && !sh->opt_functrace &&
+	    !sh->shopt_extdebug)
 		return;
 	char **save_argv = sh->argv;
 	int save_argc = sh->argc;
@@ -3860,10 +3865,13 @@ int sh_source(shell *sh, const char *path, int argc, char **argv)
 	arr_pop(sh, &lsv);
 	/* RETURN trap after a sourced file, when in scope (bash) */
 	const char *rt = sh_get_trap(sh, TRAP_RETURN);
-	if (rt && *rt && *rt != '-' &&
+	if (rt && *rt && *rt != '-' && !sh->in_trap &&
 	    (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
-	     sh->opt_functrace))
+	     sh->opt_functrace || sh->shopt_extdebug)) {
+		sh->in_trap = 1;
 		sh_exec_text(sh, rt);
+		sh->in_trap = 0;
+	}
 	free(text);
 	return st;
 }
