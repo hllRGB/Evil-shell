@@ -648,6 +648,12 @@ mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
 rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
 
+echo "== trap: options and signal names =="
+( trap -- 'echo x' INT; trap -p INT; trap -P INT; echo "st=$?" )
+( trap 'echo x' sigint; trap -p INT )
+( trap 'echo x' 999; echo "st=$?" )
+( trap 'echo x' BOGUS; echo "st=$?" )
+
 echo "== RETURN trap scope =="
 ( trap 'echo R' RETURN; f_rt(){ :; }; f_rt; echo end )
 ( f_rt(){ trap 'echo R' RETURN; :; }; f_rt; echo end )

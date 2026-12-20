@@ -94,10 +94,14 @@ static int parse_trap_signal(const char *s)
 		return TRAP_DEBUG;
 	if (!strcmp(s, "RETURN"))
 		return TRAP_RETURN;
-	if (!strncmp(s, "SIG", 3))
+	if (!strncasecmp(s, "SIG", 3))
 		s = s + 3;
-	if (isdigit((unsigned char)s[0]))
-		return atoi(s);
+	if (isdigit((unsigned char)s[0])) {
+		int n = atoi(s);
+		if (n <= 0 || n > SH_MAX_SIG)
+			return -999;
+		return n;
+	}
 	for (size_t i = 0; i < sizeof(signames) / sizeof(signames[0]); i++)
 		if (!strcasecmp(signames[i].name, s))
 			return signames[i].sig;
@@ -1104,40 +1108,55 @@ int bi_trap(shell *sh, int argc, char **argv)
 		}
 		return 0;
 	}
-	if (!strcmp(argv[1], "-l")) {
+	int argi = 1;
+	if (!strcmp(argv[argi], "--"))
+		argi++; /* end of options */
+	if (argi < argc && !strcmp(argv[argi], "-l")) {
 		for (size_t i = 0; i < sizeof(signames) / sizeof(signames[0]); i++)
 			printf("%d) SIG%s\n", signames[i].sig, signames[i].name);
 		return 0;
 	}
-	if (!strcmp(argv[1], "-p")) {
-		if (argc == 2) {
+	if (argi < argc && (!strcmp(argv[argi], "-p") || !strcmp(argv[argi], "-P"))) {
+		int raw = !strcmp(argv[argi], "-P");
+		if (argi + 1 >= argc) {
 			for (int i = 0; i < sh->ntrap_entries; i++) {
 				if (!sh->traps[i].action)
 					continue;
-				printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
+				if (raw)
+					printf("%s\n", sh->traps[i].action);
+				else
+					printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
 			}
 			return 0;
 		}
-		for (int i = 2; i < argc; i++) {
+		for (int i = argi + 1; i < argc; i++) {
 			int sig = parse_trap_signal(argv[i]);
-			/* -p shows inherited traps even if reset in a subshell */
+			if (sig == -999) {
+				warnx_("trap: %s: invalid signal specification", argv[i]);
+				return 1;
+			}
+			/* -p/-P show inherited traps even if reset in a subshell */
 			const char *act = NULL;
 			for (int k = 0; k < sh->ntrap_entries; k++)
 				if (sh->traps[k].sig == sig) {
 					act = sh->traps[k].action;
 					break;
 				}
-			if (act)
+			if (!act || !*act || act[0] == '-')
+				continue;
+			if (raw)
+				printf("%s\n", act);
+			else
 				printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
 		}
 		return 0;
 	}
-	const char *action = argv[1];
-	int start = 2;
-	if (argc == 2) {
+	const char *action = argv[argi];
+	int start = argi + 1;
+	if (argc - argi == 1) {
 		/* trap SIG: reset */
 		action = "-";
-		start = 1;
+		start = argi;
 	}
 	if (!strcmp(action, "-"))
 		action = NULL; /* remove the trap */
