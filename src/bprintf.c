@@ -26,7 +26,7 @@ static void utf8_put(strbuf *out, unsigned long v)
 }
 
 /* decode one backslash escape at *pp; returns 1 if \c was seen (stop output) */
-static int put_escape(const char **pp, strbuf *out)
+static int put_escape(const char **pp, strbuf *out, int in_fmt)
 {
 	const char *p = *pp;
 	p++; /* backslash */
@@ -48,11 +48,22 @@ static int put_escape(const char **pp, strbuf *out)
 	case 't': sb_putc(out, '\t'); break;
 	case 'v': sb_putc(out, '\v'); break;
 	case '\\': sb_putc(out, '\\'); break;
-	case '"': sb_putc(out, '"'); break;
-	case '\'': sb_putc(out, '\''); break;
+	case '"':
+	case '\'':
+		/* only the format string removes the backslash */
+		if (!in_fmt)
+			sb_putc(out, '\\');
+		sb_putc(out, c);
+		break;
 	case 'c':
-		*pp = p;
-		return 1;
+		/* only %b stops output at \c; in the format it is literal */
+		if (!in_fmt) {
+			*pp = p;
+			return 1;
+		}
+		sb_putc(out, '\\');
+		sb_putc(out, 'c');
+		break;
 	case 'x': {
 		int v = 0, k = 0;
 		while (k < 2 && isxdigit((unsigned char)*p)) {
@@ -60,7 +71,13 @@ static int put_escape(const char **pp, strbuf *out)
 			p++;
 			k++;
 		}
-		sb_putc(out, v);
+		if (k == 0) {
+			sb_putc(out, '\\');
+			sb_putc(out, 'x');
+			warnx_("printf: missing hex digit for \\x");
+		} else {
+			sb_putc(out, v);
+		}
 		break;
 	}
 	case 'u':
@@ -73,7 +90,13 @@ static int put_escape(const char **pp, strbuf *out)
 			p++;
 			k++;
 		}
-		utf8_put(out, v);
+		if (k == 0) {
+			sb_putc(out, '\\');
+			sb_putc(out, c);
+			warnx_("printf: missing hex digit for \\%c", c);
+		} else {
+			utf8_put(out, v);
+		}
 		break;
 	}
 	default:
@@ -201,7 +224,7 @@ static intmax_t printf_num_arg(const char *arg)
 int bi_printf(shell *sh, int argc, char **argv)
 {
 	if (argc < 2) {
-		warnx_("printf: usage: printf [-v var] format [arguments]");
+		fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
 		return 2;
 	}
 	int argi = 1;
@@ -223,17 +246,13 @@ int bi_printf(shell *sh, int argc, char **argv)
 				argi += 2;
 			} else {
 				warnx_("printf: -v: option requires an argument");
-				warnx_("printf: usage: printf [-v var] format [arguments]");
+				fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
 				return 2;
 			}
 			continue;
 		}
 		warnx_("printf: %s: invalid option", a);
-		warnx_("printf: usage: printf [-v var] format [arguments]");
-		return 2;
-	}
-	if (argi >= argc) {
-		warnx_("printf: usage: printf [-v var] format [arguments]");
+		fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
 		return 2;
 	}
 	if (varname) {
@@ -246,6 +265,10 @@ int bi_printf(shell *sh, int argc, char **argv)
 			return 2;
 		}
 	}
+	if (argi >= argc) {
+		fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
+		return 2;
+	}
 	const char *fmt = argv[argi++];
 	strbuf out;
 	sb_init(&out);
@@ -255,7 +278,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 		const char *p = fmt;
 		while (*p) {
 			if (*p == '\\') {
-				if (put_escape(&p, &out))
+				if (put_escape(&p, &out, 1))
 					goto done;
 				continue;
 			}
@@ -375,7 +398,7 @@ int bi_printf(shell *sh, int argc, char **argv)
 				const char *q = arg;
 				while (*q) {
 					if (*q == '\\') {
-						if (put_escape(&q, &tb)) {
+						if (put_escape(&q, &tb, 0)) {
 							stop = 1; /* \c stops all output */
 							break;
 						}
@@ -383,10 +406,19 @@ int bi_printf(shell *sh, int argc, char **argv)
 						sb_putc(&tb, *q++);
 					}
 				}
+				size_t tl = tb.len;
 				char *ts = sb_finish(&tb);
-				spec[n++] = 's';
-				spec[n] = 0;
-				sb_printf(&out, spec, ts);
+				if (prec >= 0 && (size_t)prec < tl)
+					tl = (size_t)prec;
+				int pad = width > (int)tl ? width - (int)tl : 0;
+				if (!left)
+					for (int k = 0; k < pad; k++)
+						sb_putc(&out, ' ');
+				/* byte-wise: %b may contain NUL */
+				sb_putn(&out, ts, tl);
+				if (left)
+					for (int k = 0; k < pad; k++)
+						sb_putc(&out, ' ');
 				free(ts);
 				if (stop)
 					goto done;

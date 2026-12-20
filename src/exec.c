@@ -3547,7 +3547,10 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 	sh->resume_abort = resume_mode >= 2;
 
 	parser p;
-	parser_init_at(&p, a, text, strlen(text), line_base, sh->shopt_extglob);
+	/* always accept extglob syntax: the option may be enabled later in
+	 * the same input (bash parses incrementally), and expansion still
+	 * honors the runtime setting */
+	parser_init_at(&p, a, text, strlen(text), line_base, 1);
 	p.braceexpand = sh->opt_braceexpand;
 	command *c = parse_script(&p);
 	if (c) {

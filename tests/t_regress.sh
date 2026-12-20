@@ -267,6 +267,12 @@ echo "== printf: * width and precision =="
 printf '%*d|%*s|%.*f\n' 5 42 -6 hi 2 3.14159
 printf '%5.2s|%-*d|x\n' abc 4 7
 
+echo "== printf: escapes =="
+printf 'one\ctwo\n'
+printf -- '--%b--\n' '\"abcd\"' "\'abcd\'"
+printf -- '--%b--\n' '\x'
+printf -- '--%b--\n' '\081'
+
 echo "== printf: -v name validation =="
 ( printf -v 'invalid-var' %s x ); echo "st=$?"
 ( printf -v 'a[1]' %s x; declare -p a )
