@@ -478,6 +478,13 @@ echo "== execfail and shift_verbose =="
 ( set -- a; shopt -s shift_verbose; shift 2; echo "st=$?" )
 ( set -- a; shift 2; echo "st=$?" )
 
+echo "== disown =="
+( disown ); echo "st=$?"
+( sleep 0.1 & disown -h %+; jobs | grep -c Running; wait )
+( sleep 0.1 & sleep 0.1 & disown -r; jobs; echo done )
+( disown -r; echo "st=$?" )
+( disown %9 ); echo "st=$?"
+
 echo "== jobs =="
 ( sleep 0.2 & jobs | grep -c '^\[1\]+  Running'; jobs -l | grep -cE '^\[1\]\+ +[0-9]+ Running'; jobs -p | grep -cE '^[0-9]+$'; wait )
 ( sleep 0.2 & sleep 0.2 & jobs | sed 's/sleep.*//' ; wait )

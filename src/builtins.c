@@ -3339,25 +3339,69 @@ int bi_popd(shell *sh, int argc, char **argv)
 
 int bi_disown(shell *sh, int argc, char **argv)
 {
-	int all = 0;
+	int all = 0, running = 0, h_mode = 0;
 	int i = 1;
 	for (; i < argc; i++) {
 		if (argv[i][0] != '-')
 			break;
-		if (strchr(argv[i], 'a'))
-			all = 1;
-	}
-	if (all || i >= argc) {
-		while (sh->jobs) {
-			job *d = sh->jobs;
-			sh->jobs = d->next;
-			job_free(d);
+		if (!strcmp(argv[i], "--")) {
+			i++;
+			break;
 		}
+		for (char *q = argv[i] + 1; *q; q++) {
+			if (*q == 'a')
+				all = 1;
+			else if (*q == 'r')
+				running = 1;
+			else if (*q == 'h')
+				h_mode = 1; /* mark, do not remove */
+			else {
+				warnx_("disown: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (i >= argc) {
+		if (all || running) {
+			job **pp = &sh->jobs;
+			while (*pp) {
+				job *j = *pp;
+				if (running && (j->done || j->stopped)) {
+					pp = &j->next;
+					continue;
+				}
+				*pp = j->next;
+				job_free(j);
+			}
+			return 0;
+		}
+		/* the current job */
+		if (!sh->jobs) {
+			warnx_("disown: current: no such job");
+			return 1;
+		}
+		if (h_mode) {
+			sh->jobs->nohup = 1;
+			return 0;
+		}
+		job *d = sh->jobs;
+		sh->jobs = d->next;
+		job_free(d);
 		return 0;
 	}
+	int status = 0;
 	for (; i < argc; i++) {
 		job *target = argv[i][0] == '%' ? sh_job_by_spec(sh, argv[i]) : NULL;
-		if (!target)
+		if (!target) {
+			warnx_("disown: %s: no such job", argv[i]);
+			status = 1;
+			continue;
+		}
+		if (h_mode) {
+			target->nohup = 1;
+			continue;
+		}
+		if (running && (target->done || target->stopped))
 			continue;
 		job **pp = &sh->jobs;
 		while (*pp) {
@@ -3370,7 +3414,7 @@ int bi_disown(shell *sh, int argc, char **argv)
 			pp = &(*pp)->next;
 		}
 	}
-	return 0;
+	return status;
 }
 
 static job *job_by_spec(shell *sh, const char *spec)

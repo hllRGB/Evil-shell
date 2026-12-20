@@ -29,6 +29,7 @@ typedef struct job {
 	int status;
 	int done;
 	int stopped;
+	int nohup; /* disown -h: never send SIGHUP */
 	char *cmd; /* rendered command text */
 	char *coproc_name; /* coprocess variable name, if any */
 	struct job *next;
