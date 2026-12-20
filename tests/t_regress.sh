@@ -313,6 +313,10 @@ echo "== wait: options =="
 ( wait -Z ); echo "st=$?"
 ( sleep 0.02 & wait -n -p who; echo "st=$? who=${who:+set}" )
 
+echo "== BASH_ARGV0 =="
+( BASH_ARGV0=xyz; echo "0=[$0] A=[$BASH_ARGV0]" )
+( BASH_ARGV0=; echo "0=[$0] A=[$BASH_ARGV0]" )
+
 echo "== BASH_ARGC/BASH_ARGV =="
 f_av(){ echo "A=[${BASH_ARGC[*]}] V=[${BASH_ARGV[*]}]"; }
 f_av p q
