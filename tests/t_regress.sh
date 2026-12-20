@@ -261,6 +261,11 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== errexit: compound redirect failure =="
+( set -e; { :; } > /nonexistent/x; echo after ); echo "st=$?"
+( set -e; while :; do break; done > /nonexistent/x; echo after ); echo "st=$?"
+( set -e; { :; } > /nonexistent/x || true; echo after ); echo "st=$?"
+
 echo "== coproc: lifecycle =="
 ( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
 ( coproc 1x { :; } ); echo "st=$?"

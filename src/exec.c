@@ -2536,6 +2536,13 @@ static int exec_compound(shell *sh, command *c)
 		if (apply_redirects(sh, c->redirs, &sv) < 0) {
 			restore_fds(&sv);
 			procsub_close(sh, pmark);
+			/* no inner command ran, so the compound itself
+			 * triggers the ERR trap / errexit (bash) */
+			if (!sh->errexit_ignore) {
+				run_err_trap(sh);
+				if (sh->opt_errexit)
+					sh_throw(sh, EXN_ERREXIT, 1, 0);
+			}
 			return 1;
 		}
 		save_stack_push(&sv);
@@ -2835,8 +2842,8 @@ int exec_command(shell *sh, command *c)
 		rethrow(sh);
 	}
 	sh->exn = f.prev;
-	int check = c->type != CMD_ANDOR && c->type != CMD_LIST && c->type != CMD_NEGATE &&
-		    c->type != CMD_GROUP;
+	int check = c->type != CMD_ANDOR && c->type != CMD_LIST &&
+		    c->type != CMD_NEGATE;
 	if (c->type == CMD_PIPELINE && c->u.pipeline.negate)
 		check = 0; /* `! pipeline' is exempt from errexit */
 	if (c->type == CMD_PIPELINE && c->u.pipeline.n == 1)
@@ -2847,7 +2854,7 @@ int exec_command(shell *sh, command *c)
 	int err_check = check && c->type != CMD_IF && c->type != CMD_WHILE &&
 			c->type != CMD_FOR && c->type != CMD_CASE &&
 			c->type != CMD_SELECT && c->type != CMD_TIME &&
-			c->type != CMD_COPROC;
+			c->type != CMD_COPROC && c->type != CMD_GROUP;
 	sh->last_status = st;
 	/* bash refreshes PIPESTATUS for simple commands, subshells and
 	 * arithmetic/conditional commands (pipelines set it themselves) */
