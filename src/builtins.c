@@ -856,6 +856,8 @@ static void print_options(shell *sh, int reusable)
 	}
 }
 
+static int cmp_str(const void *a, const void *b);
+
 int bi_set(shell *sh, int argc, char **argv)
 {
 	if (argc == 1) {
@@ -894,6 +896,18 @@ int bi_set(shell *sh, int argc, char **argv)
 			puts(lines.v[i]);
 		sv_free(&lines);
 		sv_free(&seen);
+		/* functions come after the variables, sorted by name (bash) */
+		strvec fnames;
+		sv_init(&fnames);
+		for (func_entry *f = sh->functions; f; f = f->next)
+			sv_push(&fnames, xstrdup(f->name));
+		qsort(fnames.v, fnames.len, sizeof(char *), cmp_str);
+		for (size_t k = 0; k < fnames.len; k++) {
+			func_entry *f = sh_find_function(sh, fnames.v[k]);
+			if (f)
+				sh_print_func_def(f);
+		}
+		sv_free(&fnames);
 		return 0;
 	}
 	int i = 1;

@@ -354,6 +354,9 @@ echo "== declare: empty arrays =="
 ( mapfile e </dev/null; declare -p e )
 ( declare -A f=(); declare -p f; declare -A g; declare -p g; declare -A h=([k]=v); unset 'h[k]'; declare -p h )
 
+echo "== set prints functions =="
+( zz_sf(){ :; }; aa_sf(){ :; }; mm_sf(){ :; }; set | grep -cE '^(aa_sf|mm_sf|zz_sf)[ (]' )
+
 echo "== bare declare format =="
 ( a=(1 2); x="a b"; x1=abc; declare -A m=([k]=v); unset u; declare -a e; declare | grep -E '^(a|x|x1|m|u|e)=' )
 
