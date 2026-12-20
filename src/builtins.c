@@ -934,6 +934,8 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "xpg_echo", &sh->shopt_xpg_echo };
 		tab[k++] = (struct shopt_entry){ "execfail", &sh->shopt_execfail };
 		tab[k++] = (struct shopt_entry){ "shift_verbose", &sh->shopt_shift_verbose };
+		tab[k++] = (struct shopt_entry){ "localvar_inherit", &sh->shopt_localvar_inherit };
+		tab[k++] = (struct shopt_entry){ "localvar_unset", &sh->shopt_localvar_unset };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];

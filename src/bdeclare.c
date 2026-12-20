@@ -597,6 +597,8 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 	if (readonly_mode && !undo_ro)
 		set_mask |= V_READONLY;
 
+	if (local_mode && sh->shopt_localvar_inherit)
+		inherit = 1;
 	int status = 0;
 
 	if (func_mode) {
@@ -984,9 +986,11 @@ static void unset_entry(shell *sh, const char *name, int mode_n)
 		var *vv = var_find_local_raw(s, name);
 		if (!vv)
 			continue;
-		if (s->parent && !mode_n) {
-			/* bash keeps the local binding as unset, so outer
-			 * scopes stay shadowed */
+		/* bash keeps the binding (as unset) for the current
+		 * function's locals; for outer scopes it removes it unless
+		 * localvar_unset is enabled */
+		if (s->parent && !mode_n &&
+		    (s == sh->function_scope || sh->shopt_localvar_unset)) {
 			var_clear(vv);
 			vv->attrs = 0;
 		} else {

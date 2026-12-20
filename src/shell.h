@@ -147,6 +147,8 @@ typedef struct shell {
 	int shopt_xpg_echo;
 	int shopt_execfail;
 	int shopt_shift_verbose;
+	int shopt_localvar_inherit;
+	int shopt_localvar_unset;
 	int script_mode; /* running a script file (not -c/stdin) */
 	const char *script_path;
 	int main_frames; /* FUNCNAME 'main' frames currently pushed */

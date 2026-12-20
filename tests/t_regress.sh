@@ -405,6 +405,11 @@ echo "== %N counts from the oldest job =="
 ( false & true & wait %1; echo "st=$?"; wait; echo done )
 ( true & false & wait %1; echo "st=$?"; wait; echo done )
 
+echo "== localvar_inherit / localvar_unset =="
+( x=global; f_lv(){ local x=outer; g_lv; echo "f: ${x-unset}"; }; g_lv(){ unset x; echo "g: ${x-unset}"; }; f_lv; echo "top: ${x-unset}" )
+( shopt -s localvar_unset; x=global; f_lv(){ local x=outer; g_lv; echo "f: ${x-unset}"; }; g_lv(){ unset x; echo "g: ${x-unset}"; }; f_lv; echo "top: ${x-unset}" )
+( shopt -s localvar_inherit; y=9; f_li(){ local y; echo "y=[$y]"; }; f_li )
+
 echo "== execfail and shift_verbose =="
 ( shopt -s execfail; exec nosuchcmd_zz; echo "after st=$?" )
 ( set -- a; shopt -s shift_verbose; shift 2; echo "st=$?" )
