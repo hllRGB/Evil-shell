@@ -16,6 +16,7 @@ static int attr_bit(char c)
 	case 'r': return V_READONLY;
 	case 't': return V_TRACE;
 	case 'x': return V_EXPORT;
+	case 'c': return V_CAPCASE;
 	default: return 0;
 	}
 }
@@ -38,6 +39,8 @@ static void attr_letters(int attrs, char *buf, size_t n)
 		buf[k++] = 't';
 	if (attrs & V_EXPORT)
 		buf[k++] = 'x';
+	if (attrs & V_CAPCASE)
+		buf[k++] = 'c';
 	if (attrs & V_LOWER)
 		buf[k++] = 'l';
 	if (attrs & V_UPPER)
@@ -325,6 +328,8 @@ static int assign_to_var(shell *sh, var *v, const char *sub, int append, const c
 		for (char *p = val; *p; p++)
 			*p = (char)tolower((unsigned char)*p);
 	}
+	if ((v->attrs & V_CAPCASE) && val[0])
+		val[0] = (char)toupper((unsigned char)val[0]);
 	if (sub) {
 		if (v->attrs & V_ASSOC) {
 			if (append) {

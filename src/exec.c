@@ -1320,6 +1320,14 @@ static void apply_assign(shell *sh, assign_item *ai, var_scope *scope)
 		tmp = u;
 		val = tmp;
 	}
+	if (v->attrs & V_CAPCASE) {
+		char *u = xstrdup(val);
+		if (u[0])
+			u[0] = (char)toupper((unsigned char)u[0]);
+		free(tmp);
+		tmp = u;
+		val = tmp;
+	}
 
 	if (eff_sub) {
 		char *sub = (char *)eff_sub;

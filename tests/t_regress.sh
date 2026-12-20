@@ -339,6 +339,10 @@ echo "== bare declare format =="
 echo "== declare: listings are sorted =="
 ( z_l=1; a_l=2; m_l=3; declare -p | grep -E 'declare -- [zam]_l=' )
 
+echo "== declare -c capitalizes =="
+( declare -c x="hello world"; echo "[$x]"; x="again"; echo "[$x]"; declare -p x )
+( declare -c y; declare -p y )
+
 echo "== declare: -p/-F formats =="
 ( declare -A A=(["a b"]=v); declare -p A )
 ( declare -xl x=ABC; declare -p x )

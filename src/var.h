@@ -13,6 +13,7 @@
 #define V_UPPER 0x0080
 #define V_LOWER 0x0100
 #define V_TRACE 0x0200
+#define V_CAPCASE 0x0400
 
 typedef struct assoc_kv {
 	char *key;
