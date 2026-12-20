@@ -2426,6 +2426,119 @@ static int field_has_extglob(const xfield *f)
 }
 
 /* recursive pathname expansion with our own pattern matcher (extglob) */
+static void glob_walk(shell *sh, const char *pat, const unsigned char *q,
+		      const char *dir, strvec *out, int depth);
+
+static int glob_dir_entry_ok(shell *sh, const char *nm)
+{
+	if (!strcmp(nm, ".") || !strcmp(nm, ".."))
+		return 0;
+	if (nm[0] == '.' && !sh->shopt_dotglob)
+		return 0;
+	return 1;
+}
+
+/* path in DIR for entry NM ("/x" for the root) */
+static char *glob_join(const char *dir, const char *nm, int slash)
+{
+	strbuf b;
+	sb_init(&b);
+	if (!*dir)
+		sb_printf(&b, "%s%s", nm, slash ? "/" : "");
+	else if (!strcmp(dir, "/"))
+		sb_printf(&b, "/%s%s", nm, slash ? "/" : "");
+	else
+		sb_printf(&b, "%s/%s%s", dir, nm, slash ? "/" : "");
+	return sb_finish(&b);
+}
+
+/* recurse into real (non-symlink) directories */
+static int glob_recurse_ok(const char *path)
+{
+	struct stat st;
+	if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode))
+		return 0;
+	return S_ISDIR(st.st_mode);
+}
+
+/* ** as the last component: DIR itself (as DIR/) and everything below */
+static void globstar_all(shell *sh, const char *dir, strvec *out, int depth, int include_self)
+{
+	if (depth > 32)
+		return;
+	if (include_self && *dir) {
+		strbuf b;
+		sb_init(&b);
+		if (!strcmp(dir, "/"))
+			sb_puts(&b, "/");
+		else
+			sb_printf(&b, "%s/", dir);
+		sv_push_owned(out, sb_finish(&b));
+	}
+	DIR *d = opendir(*dir ? dir : ".");
+	if (!d)
+		return;
+	struct dirent *de;
+	while ((de = readdir(d))) {
+		if (!glob_dir_entry_ok(sh, de->d_name))
+			continue;
+		char *full = glob_join(dir, de->d_name, 0);
+		sv_push(out, xstrdup(full));
+		if (glob_recurse_ok(full))
+			globstar_all(sh, full, out, depth + 1, 0);
+		free(full);
+	}
+	closedir(d);
+}
+
+/* ** followed by more pattern: try the rest here and in every subdir */
+static void globstar_walk(shell *sh, const char *dir, const char *rest,
+			  const unsigned char *rq, strvec *out, int depth)
+{
+	if (depth > 32)
+		return;
+	glob_walk(sh, rest, rq, dir, out, depth + 1);
+	DIR *d = opendir(*dir ? dir : ".");
+	if (!d)
+		return;
+	struct dirent *de;
+	while ((de = readdir(d))) {
+		if (!glob_dir_entry_ok(sh, de->d_name))
+			continue;
+		char *full = glob_join(dir, de->d_name, 0);
+		if (glob_recurse_ok(full))
+			globstar_walk(sh, full, rest, rq, out, depth + 1);
+		free(full);
+	}
+	closedir(d);
+}
+
+/* recursive ** with a trailing slash: every directory below DIR */
+static void globstar_dirs(shell *sh, const char *dir, strvec *out, int depth)
+{
+	if (depth > 32)
+		return;
+	DIR *d = opendir(*dir ? dir : ".");
+	if (!d)
+		return;
+	struct dirent *de;
+	while ((de = readdir(d))) {
+		if (!glob_dir_entry_ok(sh, de->d_name))
+			continue;
+		char *full = glob_join(dir, de->d_name, 0);
+		struct stat st;
+		/* symlinked directories are listed but not entered */
+		if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+			char *sl = glob_join(dir, de->d_name, 1);
+			sv_push_owned(out, sl);
+			if (glob_recurse_ok(full))
+				globstar_dirs(sh, full, out, depth + 1);
+		}
+		free(full);
+	}
+	closedir(d);
+}
+
 static void glob_walk(shell *sh, const char *pat, const unsigned char *q, const char *dir,
 		      strvec *out, int depth)
 {
@@ -2436,6 +2549,17 @@ static void glob_walk(shell *sh, const char *pat, const unsigned char *q, const 
 	if (clen == 0) {
 		if (slash)
 			glob_walk(sh, slash + 1, q + 1, "/", out, depth + 1);
+		return;
+	}
+	if (clen == 2 && sh->shopt_globstar && !strncmp(pat, "**", 2)) {
+		/* recursive ** component */
+		if (!slash) {
+			globstar_all(sh, dir, out, depth, 1);
+		} else if (slash[1] == 0) {
+			globstar_dirs(sh, dir, out, depth);
+		} else {
+			globstar_walk(sh, dir, slash + 1, q + clen + 1, out, depth);
+		}
 		return;
 	}
 	const char *rest = slash ? slash + 1 : NULL;
@@ -2533,7 +2657,8 @@ static void glob_field(shell *sh, xfield *f, strvec *out)
 		sv_push_owned(out, field_literal(f));
 		return;
 	}
-	if ((sh->shopt_extglob && field_has_extglob(f)) || sh->shopt_nocaseglob) {
+	if ((sh->shopt_extglob && field_has_extglob(f)) || sh->shopt_nocaseglob ||
+	    sh->shopt_globstar) {
 		strvec res;
 		sv_init(&res);
 		glob_walk(sh, f->s, f->q, "", &res, 0);

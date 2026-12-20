@@ -513,6 +513,14 @@ echo "== ulimit =="
 ( ulimit -n abc ); echo "st=$?"
 ( ulimit -Z ); echo "st=$?"
 
+echo "== globstar =="
+rm -rf /tmp/evil_regress_gs
+mkdir -p /tmp/evil_regress_gs/a/b /tmp/evil_regress_gs/c
+touch /tmp/evil_regress_gs/f1 /tmp/evil_regress_gs/a/f2 /tmp/evil_regress_gs/a/b/f3
+ln -s /tmp/evil_regress_gs/a /tmp/evil_regress_gs/link
+( cd /tmp/evil_regress_gs; shopt -s globstar; echo **; echo **/; echo a/**/f*; echo a/** )
+rm -rf /tmp/evil_regress_gs
+
 echo "== nocaseglob =="
 mkdir -p /tmp/evil_regress_nc/Sub
 ( shopt -s nocaseglob; echo /tmp/evil_regress_nc/su*; echo /TMP/evil_regress_nc/Sub; echo /tmp/evil_regress_nc/SU[B] )
