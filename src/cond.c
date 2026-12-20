@@ -17,6 +17,7 @@ typedef struct cctx {
 	const char *ts;
 	const char *te;
 
+	int nl; /* a newline was skipped before the current token */
 	int regex_next;
 	int pattern_next;
 	int error;	/* regex error: [[ ]] returns 2 */
@@ -27,8 +28,13 @@ enum { CT_END, CT_WORD, CT_AND, CT_OR, CT_LPAREN, CT_RPAREN, CT_LT, CT_GT, CT_BA
 
 static void c_next(cctx *c)
 {
-	while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n'))
+	int nl = 0;
+	while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n')) {
+		if (*c->p == '\n')
+			nl = 1;
 		c->p++;
+	}
+	c->nl = nl;
 	if (c->p >= c->end) {
 		c->type = CT_END;
 		c->ts = c->te = c->end;
@@ -487,9 +493,15 @@ static int c_primary(cctx *c)
 		char *a_raw = tok_str(c);
 		c_next(c);
 		if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
+			if (c->nl) {
+				/* a newline cannot precede a binary operator */
+				c->syntax_error = 1;
+				free(a_raw);
+				return 0;
+			}
 			char *op = tok_str(c);
 			c_next(c);
-			if (c->type != CT_WORD) {
+			if (c->type != CT_WORD || c->nl) {
 				c->syntax_error = 1;
 				free(a_raw);
 				free(op);
