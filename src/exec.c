@@ -3422,11 +3422,33 @@ static int run_text_current(shell *sh, const char *text)
 	return exec_text_core(sh, text);
 }
 
+/* set -t: run the top-level commands one at a time, stopping after the
+ * first one when onecmd is on (only for scripts, like bash) */
+static int exec_onecmd(shell *sh, command *c)
+{
+	if (!c)
+		return 0;
+	if (c->type == CMD_LIST && c->u.list.conn != CONN_AMP) {
+		int st = exec_onecmd(sh, c->u.list.left);
+		if (sh->opt_onecmd)
+			return st;
+		return exec_onecmd(sh, c->u.list.right);
+	}
+	return exec_command(sh, c);
+}
+
 static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int resume_mode,
 				int line_base)
 {
 	if (!text)
 		return 0;
+	if (sh->opt_verbose && resume_mode == 0) {
+		/* set -v: echo the input */
+		fflush(stdout);
+		fputs(text, stderr);
+		if (*text && text[strlen(text) - 1] != '\n')
+			fputc('\n', stderr);
+	}
 	arena local;
 	arena *a = reuse;
 	if (!a) {
@@ -3456,6 +3478,8 @@ static int exec_text_core_arena(shell *sh, const char *text, arena *reuse, int r
 			warnx_("%s", parser_error(&p));
 			st = 2;
 		}
+	} else if (sh->opt_onecmd && sh->script_mode) {
+		st = exec_onecmd(sh, c);
 	} else {
 		st = exec_command(sh, c);
 	}

@@ -518,6 +518,14 @@ echo "== hash: table, -p, -t, -d, -l =="
 ( hash ls nosuch; echo "st=$?" )
 ( set +h; hash ls; echo "st=$?" )
 
+echo "== set -t and -v =="
+echo 'echo one' > /tmp/evil_regress_one.sh
+echo 'echo two' >> /tmp/evil_regress_one.sh
+"$BASH" -t /tmp/evil_regress_one.sh
+"$BASH" -t -c 'echo one; echo two'
+"$BASH" -v -c 'echo hi' 2>&1
+rm -f /tmp/evil_regress_one.sh
+
 echo "== {fd}> redirects =="
 ( f(){ echo hi; } {fd}> /tmp/evil_regress_fd; f; echo "fd=${fd:+set}" )
 ( exec {fd}> /tmp/evil_regress_fd; echo "fd=${fd:+set}"; exec {fd}>&-; echo "after=${fd:+set}" )
