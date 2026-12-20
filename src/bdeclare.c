@@ -521,6 +521,7 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 	int set_mask = 0, clear_mask = 0;
 	int global = 0, print_mode = 0, func_mode = 0, func_name_only = 0;
 	int undo_ro = 0;
+	int inherit = 0; /* local -I: inherit the caller's value */
 	int argi = 1;
 
 	if (local_mode && sh->func_depth == 0) {
@@ -550,6 +551,10 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			}
 			if (readonly_mode && c == 'n') {
 				undo_ro = 1; /* bash: undocumented 'undo readonly' */
+				continue;
+			}
+			if (local_mode && c == 'I') {
+				inherit = sign;
 				continue;
 			}
 			if (c == 'p') {
@@ -705,6 +710,20 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 
 	for (; argi < argc; argi++) {
 		char *arg = argv[argi];
+		if (local_mode && print_mode) {
+			/* local -p NAME only prints existing locals */
+			const char *eq = strchr(arg, '=');
+			char *nm = eq ? xstrndup(arg, (size_t)(eq - arg)) : xstrdup(arg);
+			var *lv = var_find_local_raw(sh->function_scope, nm);
+			if (!lv) {
+				warnx_("local: %s: not found", arg);
+				status = 1;
+			} else {
+				print_decl(lv);
+			}
+			free(nm);
+			continue;
+		}
 		char *name = NULL, *sub = NULL;
 		const char *val = NULL;
 		int append = 0;
@@ -753,9 +772,19 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 					rv->value = NULL;
 				}
 			}
+			var *inherit_from = NULL;
+			if (inherit && val == NULL && sh->scope->parent)
+				inherit_from = var_find(sh->scope->parent, name);
 			v = declare_target(sh, name, &scope, global, 1,
 					   (set_mask & V_NAMEREF) != 0,
 					   export_mode || readonly_mode);
+			if (inherit_from && v && v != inherit_from) {
+				/* local -I: start from the caller's value */
+				free(v->value);
+				v->value = inherit_from->value
+						 ? xstrdup(inherit_from->value)
+						 : NULL;
+			}
 			/* the value is assigned before the variable becomes
 			 * readonly, so `readonly -a a=(1)' works (bash) */
 			int ro_set = set_mask & V_READONLY;
@@ -789,9 +818,18 @@ static int declare_core(shell *sh, int argc, char **argv, int local_mode, int ex
 			free(base);
 			continue;
 		}
+		var *inherit_from = NULL;
+		if (inherit && sh->scope->parent)
+			inherit_from = var_find(sh->scope->parent, base);
 		v = declare_target(sh, base, &scope, global, !print_mode,
 				   print_mode || ((set_mask | clear_mask) & V_NAMEREF),
 				   export_mode || readonly_mode);
+		if (inherit_from && v && v != inherit_from && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+			free(v->value);
+			v->value = inherit_from->value
+					 ? xstrdup(inherit_from->value)
+					 : NULL;
+		}
 		free(base);
 		if (!v) {
 			if (print_mode)

@@ -287,6 +287,13 @@ echo "== printf: %Q =="
 printf '%Q\n' "a b" "a*b" "a'b" "#ab" "~ab" "" "a
 b"
 
+echo "== local -p and -I =="
+( x=global; f_lp(){ local -p x; }; f_lp ); echo "st=$?"
+( x=global; f_lp(){ local -p x=2; echo "in=[$x]"; }; f_lp; echo "out=[$x]" )
+( f_lp(){ local x=1; local -p x; }; f_lp )
+( y=9; f_li(){ local -I y; echo "y=[$y]"; y=4; }; f_li; echo "out=[$y]" )
+( y=9; f_li(){ local y; echo "y=[${y-unset}]"; }; f_li )
+
 echo "== local: no-arg listing =="
 ( f_ll(){ local a=1; local; }; f_ll )
 ( f_ll2(){ local; echo "st=$?"; }; f_ll2 )
