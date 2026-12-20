@@ -918,6 +918,7 @@ static struct shopt_entry shopt_table(shell *sh, int idx)
 		tab[k++] = (struct shopt_entry){ "huponexit", &sh->shopt_huponexit };
 		tab[k++] = (struct shopt_entry){ "nocasematch", &sh->shopt_nocasematch };
 		tab[k++] = (struct shopt_entry){ "globskipdots", &sh->shopt_globskipdots };
+		tab[k++] = (struct shopt_entry){ "extdebug", &sh->shopt_extdebug };
 		tab[k] = (struct shopt_entry){ NULL, NULL };
 	}
 	return tab[idx];

@@ -254,6 +254,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== BASH_ARGC/BASH_ARGV =="
+f_av(){ echo "A=[${BASH_ARGC[*]}] V=[${BASH_ARGV[*]}]"; }
+f_av p q
+( shopt -s extdebug; f_av p q; echo "A0=${BASH_ARGC[0]} V0=${BASH_ARGV[0]}" )
+( f_av p q )
+
 echo "== test: numeric operands =="
 ( test 1 -eq abc ); echo "st=$?"
 ( [ 1 -eq x ] ); echo "st=$?"

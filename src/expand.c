@@ -627,6 +627,9 @@ static pval get_named(shell *sh, const char *name, const char *sub, int *at, int
 {
 	pval r = { 0 };
 	*at = *star = 0;
+	if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
+	    !sh->shopt_extdebug)
+		return r; /* only available with extdebug (bash) */
 	if (sub) {
 		if (!strcmp(sub, "@"))
 			*at = 1;

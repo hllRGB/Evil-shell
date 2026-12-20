@@ -38,6 +38,8 @@ int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv,
 		    int clear_env, const char *nullable exe);
 /* the shell instance owning this process (NULL before initialization) */
 shell *nullable sh_current(void);
+/* seed the main frame of BASH_ARGC/BASH_ARGV (after arguments are set) */
+void sh_args_init(shell *nonnull sh);
 void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);

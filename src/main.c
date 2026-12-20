@@ -455,6 +455,7 @@ int main(int argc, char **argv)
 		sh.argc = argc - i;
 	}
 
+	sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
 	if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
 		interactive = 1;
 	sh.interactive = interactive;

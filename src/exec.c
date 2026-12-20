@@ -1591,6 +1591,32 @@ static arr_save arr_push(shell *sh, const char *varname, const char *value)
 	return sv;
 }
 
+/* push a whole argument vector (BASH_ARGV); popped with arr_pop */
+static arr_save args_push(shell *sh, int argc, char **argv)
+{
+	arr_save sv = { 0 };
+	var *v = var_find(sh->scope, "BASH_ARGV");
+	if (v && (v->attrs & V_ARRAY)) {
+		sv.arr = v->array;
+		sv.len = v->array_len;
+	}
+	if (!v)
+		v = var_set(sh->scope, "BASH_ARGV");
+	v->attrs |= V_ARRAY;
+	size_t n = sv.len + (argc > 0 ? (size_t)argc : 0);
+	char **na = xmalloc((n + 1) * sizeof(char *));
+	for (int i = 0; i < argc; i++)
+		na[i] = xstrdup(argv[argc - 1 - i] ? argv[argc - 1 - i] : "");
+	for (size_t i = 0; i < sv.len; i++)
+		na[argc + i] = sv.arr[i] ? xstrdup(sv.arr[i]) : NULL;
+	v->array = na;
+	v->array_len = n;
+	sv.v = v;
+	sv.name = "BASH_ARGV";
+	sv.id = v->id;
+	return sv;
+}
+
 static void arr_pop(shell *sh, arr_save *sv)
 {
 	if (!sv->v)
@@ -1605,6 +1631,15 @@ static void arr_pop(shell *sh, arr_save *sv)
 	free(cur->array);
 	cur->array = sv->arr;
 	cur->array_len = sv->len;
+}
+
+/* seed the main frame of BASH_ARGC/BASH_ARGV (never popped) */
+void sh_args_init(shell *sh)
+{
+	char abuf[32];
+	snprintf(abuf, sizeof(abuf), "%d", sh->argc);
+	arr_push(sh, "BASH_ARGC", abuf);
+	args_push(sh, sh->argc, sh->argv);
 }
 
 static int procsub_mark(shell *sh);
@@ -1673,6 +1708,11 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	char lbuf[32];
 	snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
 	arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
+	char abuf[32];
+	snprintf(abuf, sizeof(abuf), "%d", argc > 0 ? argc - 1 : 0);
+	arr_save acsv = arr_push(sh, "BASH_ARGC", abuf);
+	arr_save avsv = args_push(sh, argc > 0 ? argc - 1 : 0,
+				  argc > 0 ? argv + 1 : NULL);
 	/* script files have an implicit "main" frame at the bottom; it is
 	 * appended after the first function's frame, whose pop restores
 	 * the array without it */
@@ -1708,6 +1748,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 			arr_pop(sh, &ssv);
 			arr_pop(sh, &fnsv);
 			arr_pop(sh, &lsv);
+			arr_pop(sh, &acsv);
+			arr_pop(sh, &avsv);
 			sh->main_frames = save_main;
 			rethrow(sh);
 		}
@@ -1716,6 +1758,8 @@ static int exec_function_call(shell *sh, func_entry *fn, int argc, char **argv)
 	arr_pop(sh, &ssv);
 	arr_pop(sh, &fnsv);
 	arr_pop(sh, &lsv);
+	arr_pop(sh, &acsv);
+	arr_pop(sh, &avsv);
 	sh->main_frames = save_main;
 	if (fsaved)
 		save_stack_restore(&fsv);
