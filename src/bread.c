@@ -35,7 +35,7 @@ interrupted:
 			sh->last_signal = 0;
 			sh_run_pending_traps(sh);
 			if (sig == SIGINT || sig == SIGQUIT || sig == SIGTERM)
-				return -3; /* interrupted by the user */
+				return -(128 + sig); /* interrupted by the user */
 			/* other trapped signal: retry */
 		}
 	}
@@ -361,8 +361,8 @@ int bi_read(shell *sh, int argc, char **argv)
 			status = 142;
 			break;
 		}
-		if (r == -3) {
-			status = 130;
+		if (r < -2) {
+			status = -r;
 			break;
 		}
 		if (r <= 0) {
@@ -377,8 +377,8 @@ int bi_read(shell *sh, int argc, char **argv)
 		if (!raw && c == '\\') {
 			char d;
 			int r2 = read_one(sh, fd, &d, timeout_ms);
-			if (r2 == -3) {
-				status = 130;
+			if (r2 < -2) {
+				status = -r2;
 				break;
 			}
 			if (r2 <= 0) {
@@ -406,8 +406,8 @@ int bi_read(shell *sh, int argc, char **argv)
 				}
 				char c2;
 				int r2 = read_one(sh, fd, &c2, timeout_ms);
-				if (r2 == -3) {
-					status = 130;
+				if (r2 < -2) {
+					status = -r2;
 					break;
 				}
 				if (r2 <= 0) {
@@ -419,7 +419,7 @@ int bi_read(shell *sh, int argc, char **argv)
 				if (chn < sizeof(chbuf))
 					chbuf[chn++] = c2;
 			}
-			if (status == 130)
+			if (status >= 128)
 				break;
 			if (!exact && !escaped && chn == 1 && chbuf[0] == delim)
 				break;
