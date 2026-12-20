@@ -1939,7 +1939,7 @@ const char *sh_get_trap(shell *sh, int sig)
 
 static void trap_handler(int sig)
 {
-	if (g_sig_shell && sig >= 0 && sig < SH_MAX_SIG) {
+	if (g_sig_shell && sig >= 0 && sig <= SH_MAX_SIG) {
 		g_sig_shell->signal_pending[sig] = 1;
 		g_sig_shell->last_signal = sig;
 	}
@@ -1967,7 +1967,7 @@ void sh_run_pending_traps(shell *sh)
 	if (sh->in_trap)
 		return;
 	sh->in_trap = 1;
-	for (int sig = 1; sig < SH_MAX_SIG; sig++) {
+	for (int sig = 1; sig <= SH_MAX_SIG; sig++) {
 		if (!sh->signal_pending[sig])
 			continue;
 		sh->signal_pending[sig] = 0;

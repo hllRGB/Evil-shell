@@ -1159,7 +1159,9 @@ static const char *trap_sig_name(int sig)
 		return "DEBUG";
 	if (sig == TRAP_RETURN)
 		return "RETURN";
-	snprintf(buf, sizeof(buf), "SIG%s", signal_name(sig));
+	char nb[32];
+	const char *nm = signal_display_name(sig, nb, sizeof(nb));
+	snprintf(buf, sizeof(buf), "SIG%s", nm ? nm : "?");
 	return buf;
 }
 

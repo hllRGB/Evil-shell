@@ -109,7 +109,7 @@ typedef struct shell {
 
 	trap_entry traps[SH_MAX_SIG + 8];
 	int ntrap_entries;
-	volatile sig_atomic_t signal_pending[SH_MAX_SIG];
+	volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
 
 	int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
 	int opt_braceexpand;

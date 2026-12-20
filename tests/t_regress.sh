@@ -391,6 +391,11 @@ echo "== coproc: lifecycle =="
 ( coproc { echo hi; }; echo "pid=${COPROC_PID:+set} fds=${#COPROC[@]}"; read -u ${COPROC[0]} x; echo "x=$x"; wait; echo "after pid=${COPROC_PID-unset} arr=${COPROC[*]-unset}" )
 ( coproc 1x { :; } ); echo "st=$?"
 
+echo "== realtime signal traps =="
+( trap 'echo RT' RTMIN; kill -RTMIN $BASHPID; echo after )
+( trap 'echo RT' 64; kill -64 $BASHPID; echo after )
+( trap 'echo x' RTMIN; trap -p RTMIN )
+
 echo "== realtime signal names =="
 ( kill -l 34 49 50 64 )
 ( kill -l RTMIN RTMIN+2 RTMAX RTMAX-3 )
