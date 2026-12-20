@@ -1136,7 +1136,35 @@ int bi_jobs(shell *sh, int argc, char **argv)
 int bi_wait(shell *sh, int argc, char **argv)
 {
 	int status = 0;
-	if (argc > 1 && !strcmp(argv[1], "-n")) {
+	int opt_n = 0;
+	const char *pvar = NULL;
+	int i = 1;
+	for (; i < argc; i++) {
+		char *a = argv[i];
+		if (a[0] != '-' || !a[1])
+			break;
+		if (!strcmp(a, "--")) {
+			i++;
+			break;
+		}
+		for (char *q = a + 1; *q; q++) {
+			if (*q == 'n') {
+				opt_n = 1;
+			} else if (*q == 'f') {
+				/* force: no-op without job control */
+			} else if (*q == 'p') {
+				if (i + 1 >= argc) {
+					warnx_("wait: -p: option requires an argument");
+					return 2;
+				}
+				pvar = argv[++i];
+			} else {
+				warnx_("wait: -%c: invalid option", *q);
+				return 2;
+			}
+		}
+	}
+	if (opt_n) {
 		/* wait for one job to finish */
 		if (!sh->jobs)
 			return 127;
@@ -1144,6 +1172,11 @@ int bi_wait(shell *sh, int argc, char **argv)
 		pid_t pid = waitpid(-1, &st, 0);
 		if (pid < 0)
 			return 127;
+		if (pvar) {
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%d", (int)pid);
+			assign_name_value(sh, pvar, buf);
+		}
 		job **pp = &sh->jobs;
 		while (*pp) {
 			if ((*pp)->pid == pid) {
@@ -1156,7 +1189,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 		}
 		return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 	}
-	if (argc == 1) {
+	if (i >= argc) {
 		for (job *j = sh->jobs; j; j = j->next) {
 			int st = 0;
 			waitpid(j->pid, &st, 0);
@@ -1166,7 +1199,7 @@ int bi_wait(shell *sh, int argc, char **argv)
 		sh->jobs = NULL;
 		return 0; /* bash: wait without arguments returns 0 */
 	}
-	for (int i = 1; i < argc; i++) {
+	for (; i < argc; i++) {
 		pid_t pid;
 		if (argv[i][0] == '%') {
 			int idx = atoi(argv[i] + 1);

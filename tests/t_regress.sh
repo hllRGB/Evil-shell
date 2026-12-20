@@ -261,6 +261,12 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+echo "== wait: options =="
+( sleep 0.02 & wait -n; echo "st=$?" )
+( wait -n; echo "st=$?" )
+( wait -Z ); echo "st=$?"
+( sleep 0.02 & wait -n -p who; echo "st=$? who=${who:+set}" )
+
 echo "== BASH_ARGC/BASH_ARGV =="
 f_av(){ echo "A=[${BASH_ARGC[*]}] V=[${BASH_ARGV[*]}]"; }
 f_av p q
