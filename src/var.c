@@ -100,6 +100,13 @@ int var_nameref_conflict(void)
 var* var_resolve(var_scope* s, const char* name, const char* sub, char** sub_out)
 {
         g_ref_conflict = 0;
+        /* common case: no nameref -> no allocation */
+        var* fv = var_find_raw(s, name);
+        if (!fv || !(fv->attrs & V_NAMEREF) || !fv->value) {
+                if (sub_out)
+                        *sub_out = sub ? xstrdup(sub) : NULL;
+                return fv;
+        }
         char* cur_name = xstrdup(name);
         char* cur_sub = sub ? xstrdup(sub) : NULL;
         int guard = 0;
