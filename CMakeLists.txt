@@ -19,6 +19,11 @@ target_compile_options(evil PRIVATE
   -fno-omit-frame-pointer)
 target_link_libraries(evil PRIVATE m)
 
+option(EVIL_STATIC "Link the shell statically (disables readline)" OFF)
+if(EVIL_STATIC)
+  target_link_options(evil PRIVATE -static)
+endif()
+
 option(EVIL_NULLABILITY_COMPLETENESS "Warn about missing nullability annotations" OFF)
 if(EVIL_NULLABILITY_COMPLETENESS)
   target_compile_options(evil PRIVATE -Wnullability-completeness)
@@ -90,11 +95,14 @@ if(SCAN_BUILD_EXECUTABLE)
     VERBATIM)
 endif()
 
-# GNU readline for the interactive REPL (optional but expected here)
-find_path(READLINE_INCLUDE_DIR readline/readline.h)
-find_library(READLINE_LIBRARY readline)
-if(READLINE_INCLUDE_DIR AND READLINE_LIBRARY)
-  target_include_directories(evil PRIVATE ${READLINE_INCLUDE_DIR})
-  target_link_libraries(evil PRIVATE ${READLINE_LIBRARY})
-  target_compile_definitions(evil PRIVATE HAVE_READLINE=1)
+# GNU readline for the interactive REPL (optional but expected here).
+# Not linked in static builds: only the shared object is commonly installed.
+if(NOT EVIL_STATIC)
+  find_path(READLINE_INCLUDE_DIR readline/readline.h)
+  find_library(READLINE_LIBRARY readline)
+  if(READLINE_INCLUDE_DIR AND READLINE_LIBRARY)
+    target_include_directories(evil PRIVATE ${READLINE_INCLUDE_DIR})
+    target_link_libraries(evil PRIVATE ${READLINE_LIBRARY})
+    target_compile_definitions(evil PRIVATE HAVE_READLINE=1)
+  endif()
 endif()
