@@ -285,6 +285,7 @@ static command* parse_list(parser* p, const stopset* stop);
 static command* parse_and_or(parser* p);
 static command* parse_pipeline(parser* p);
 static command* parse_command(parser* p);
+static command* parse_command_impl(parser* p);
 static command* parse_simple_command(parser* p);
 static redirect* parse_redirect(parser* p);
 static void append_braced_words(parser* p, word_list*** tailp, const char* text, int wflags);
@@ -937,6 +938,16 @@ static command* parse_coproc(parser* p)
 }
 
 static command* parse_command(parser* p)
+{
+        if (p->depth >= p->nest_max)
+                perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", p->nest_max);
+        p->depth++;
+        command* c = parse_command_impl(p);
+        p->depth--;
+        return c;
+}
+
+static command* parse_command_impl(parser* p)
 {
         switch (p->tok.type) {
         case TOK_EOF:
@@ -1821,6 +1832,7 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->input = input;
         p->len = len;
         p->braceexpand = 1;
+        p->nest_max = 5000;
         lexer_init(&p->lx, a, input, len);
         if (base_line > 1)
                 p->lx.line = base_line; /* line numbers inherit from the caller */

@@ -3706,6 +3706,19 @@ static int run_text_current(shell* sh, const char* text)
 
 /* set -t: run the top-level commands one at a time, stopping after the
  * first one when onecmd is on (only for scripts, like bash) */
+/* EVIL_NEST_MAX: nesting limit shared by the parser and the executor */
+static int nest_limit(shell* sh)
+{
+        const char* v = var_get_str(sh->scope, "EVIL_NEST_MAX");
+        if (!v || !*v)
+                return 5000;
+        char* end = NULL;
+        long n = strtol(v, &end, 10);
+        if (end == v || (end && *end) || n <= 0 || n > 1000000)
+                return 5000;
+        return (int)n;
+}
+
 static int exec_onecmd(shell* sh, command* c)
 {
         if (!c)
@@ -3751,6 +3764,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
          * the same input (bash parses incrementally), and expansion still
          * honors the runtime setting */
         parser_init_at(&p, a, text, strlen(text), line_base, 1);
+        p.nest_max = nest_limit(sh);
         p.braceexpand = sh->opt_braceexpand;
         command* c = parse_script(&p);
         if (c && getenv("EVIL_DUMP_AST")) {

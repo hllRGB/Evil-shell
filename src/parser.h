@@ -21,6 +21,8 @@ typedef struct parser {
         size_t hdq_cap;
         const char* input;
         size_t len;
+        int depth;    /* current compound nesting */
+        int nest_max; /* EVIL_NEST_MAX, default 5000 */
 } parser;
 
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);
