@@ -32,6 +32,61 @@ static const unsigned char word_stop[256] = {
     ['$'] = 1,
 };
 
+/* reserved words, classified only when the current masks ask for them */
+static const struct keyword_entry {
+        const char* kw;
+        token_type tok;
+} keywords[] = {
+    {"if", TOK_IF},
+    {"then", TOK_THEN},
+    {"else", TOK_ELSE},
+    {"elif", TOK_ELIF},
+    {"fi", TOK_FI},
+    {"case", TOK_CASE},
+    {"esac", TOK_ESAC},
+    {"for", TOK_FOR},
+    {"select", TOK_SELECT},
+    {"while", TOK_WHILE},
+    {"until", TOK_UNTIL},
+    {"do", TOK_DO},
+    {"done", TOK_DONE},
+    {"in", TOK_IN},
+    {"function", TOK_FUNCTION},
+    {"time", TOK_TIME},
+    {"coproc", TOK_COPROC},
+    {"{", TOK_LBRACE},
+    {"}", TOK_RBRACE},
+    {"[[", TOK_COND_START},
+    {"]]", TOK_COND_END},
+    {"!", TOK_BANG},
+};
+
+const char* token_keyword_text(token_type t)
+{
+        for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++)
+                if (keywords[i].tok == t)
+                        return keywords[i].kw;
+        return NULL;
+}
+
+/* keyword comparison ignoring \\<newline> continuations */
+static int keyword_matches(const char* text, const char* kw)
+{
+        while (*text && *kw) {
+                if (*text == '\\' && text[1] == '\n') {
+                        text += 2;
+                        continue;
+                }
+                if (*text != *kw)
+                        return 0;
+                text++;
+                kw++;
+        }
+        while (*text == '\\' && text[1] == '\n')
+                text += 2;
+        return *text == 0 && *kw == 0;
+}
+
 static const char* scan_word_end(lexer* lx, const char* p, const char* end)
 {
         while (p < end) {
@@ -395,6 +450,23 @@ token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
                         hd_push(lx, sp);
                         lx->expect_hd = 0;
                         lx->expect_hd_strip = 0;
+                        return tok; /* a heredoc delimiter is never a keyword */
+                }
+                if (!tok.quoted) {
+                        for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+                                token_type kt = keywords[i].tok;
+                                if ((accept & (token_mask)kt) == 0)
+                                        continue;
+                                if (!keyword_matches(tok.text, keywords[i].kw))
+                                        continue;
+                                if ((term_mask & (token_mask)kt) &&
+                                    (lexer_mask & (token_mask)kt) == 0 &&
+                                    (term_mask & TOK_EOF)) {
+                                        lx->pos = start; /* terminator is not consumed */
+                                        return make_token(lx, TOK_EOF, start, start + wlen);
+                                }
+                                return make_token(lx, kt, start, start + wlen);
+                        }
                 }
                 return tok;
         }

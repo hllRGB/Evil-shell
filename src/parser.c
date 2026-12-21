@@ -146,6 +146,13 @@ static const char* tok_name(const token* t)
                 return "`;&'";
         case TOK_DSEMI_AND:
                 return "`;;&'";
+        default:
+                break;
+        }
+        const char* kw = token_keyword_text(t->type);
+        if (kw) {
+                snprintf(buf, sizeof(buf), "`%s'", kw);
+                return buf;
         }
         return "token";
 }
@@ -1891,8 +1898,8 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->len = len;
         p->braceexpand = 1;
         p->nest_max = 5000;
-        p->lexer_mask = TOK_ALL;
-        p->term_mask = TOK_ALL;
+        p->lexer_mask = TOK_DEFAULT;
+        p->term_mask = TOK_DEFAULT;
         lexer_init(&p->lx, a, input, len);
         if (base_line > 1)
                 p->lx.line = base_line; /* line numbers inherit from the caller */

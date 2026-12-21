@@ -35,13 +35,47 @@ typedef enum {
         TOK_DSEMI = 1u << 24,      /* ;; */
         TOK_SEMI_AND = 1u << 25,   /* ;& */
         TOK_DSEMI_AND = 1u << 26,  /* ;;& */
+        /* reserved words: only classified where a mask asks for them */
+        TOK_IF = 1ull << 27,
+        TOK_THEN = 1ull << 28,
+        TOK_ELSE = 1ull << 29,
+        TOK_ELIF = 1ull << 30,
+        TOK_FI = 1ull << 31,
+        TOK_CASE = 1ull << 32,
+        TOK_ESAC = 1ull << 33,
+        TOK_FOR = 1ull << 34,
+        TOK_SELECT = 1ull << 35,
+        TOK_WHILE = 1ull << 36,
+        TOK_UNTIL = 1ull << 37,
+        TOK_DO = 1ull << 38,
+        TOK_DONE = 1ull << 39,
+        TOK_IN = 1ull << 40,
+        TOK_FUNCTION = 1ull << 41,
+        TOK_TIME = 1ull << 42,
+        TOK_COPROC = 1ull << 43,
+        TOK_LBRACE = 1ull << 44,
+        TOK_RBRACE = 1ull << 45,
+        TOK_COND_START = 1ull << 46, /* [[ */
+        TOK_COND_END = 1ull << 47,   /* ]] */
+        TOK_BANG = 1ull << 48,       /* ! */
 } token_type;
 
 /* a set of tokens, built by OR-ing token_type values */
 typedef uint64_t token_mask;
 
-/* every token allowed (the default until a construct narrows it) */
+/* every token allowed */
 #define TOK_ALL (~(token_mask)0)
+
+/* all reserved words as a group */
+#define TOK_KEYWORDS                                                           \
+        ((token_mask)(TOK_IF | TOK_THEN | TOK_ELSE | TOK_ELIF | TOK_FI |       \
+                      TOK_CASE | TOK_ESAC | TOK_FOR | TOK_SELECT | TOK_WHILE | \
+                      TOK_UNTIL | TOK_DO | TOK_DONE | TOK_IN | TOK_FUNCTION |  \
+                      TOK_TIME | TOK_COPROC | TOK_LBRACE | TOK_RBRACE |        \
+                      TOK_COND_START | TOK_COND_END | TOK_BANG))
+
+/* default masks: keywords stay plain WORDs until a construct opts in */
+#define TOK_DEFAULT (TOK_ALL & ~TOK_KEYWORDS)
 
 typedef struct token {
         token_type type;
@@ -92,6 +126,8 @@ void lexer_init(lexer* nonnull lx, arena* nonnull a, const char* nonnull input, 
 /* lexer_mask: tokens the caller accepts; term_mask: tokens that end the
  * current construct. A token only needs to be in their union. */
 token lexer_next(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask);
+/* text of a reserved-word token, NULL for other tokens */
+const char* nullable token_keyword_text(token_type t);
 /* completed heredoc bodies (in order), consumed by parser */
 char* nullable lexer_pop_heredoc(lexer* nonnull lx);
 int lexer_has_heredocs(lexer* nonnull lx);
