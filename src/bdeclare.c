@@ -682,6 +682,8 @@ static int declare_core(shell* sh, int argc, char** argv, int local_mode, int ex
                         if (func_name_only) {
                                 if (print_mode)
                                         printf("declare -f %s\n", f->name);
+                                else if (sh->shopt_extdebug)
+                                        printf("%s %d %s\n", f->name, f->line, f->source);
                                 else
                                         printf("%s\n", f->name);
                         } else {
@@ -767,7 +769,7 @@ static int declare_core(shell* sh, int argc, char** argv, int local_mode, int ex
                 int append = 0;
                 var_scope* scope = NULL;
                 var* v;
-                if (split_assign(arg, &name, &sub, &append, &val)) {
+                if (!print_mode && split_assign(arg, &name, &sub, &append, &val)) {
                         if (!valid_name(name)) {
                                 warnx_("`%s': not a valid identifier", arg);
                                 status = 1;
@@ -859,7 +861,8 @@ static int declare_core(shell* sh, int argc, char** argv, int local_mode, int ex
                 var* inherit_from = NULL;
                 if (inherit && sh->scope->parent)
                         inherit_from = var_find(sh->scope->parent, base);
-                v = declare_target(sh, base, &scope, global, !print_mode,
+                /* bash's -p ignores -g: print the normally-visible variable */
+                v = declare_target(sh, base, &scope, global && !print_mode, !print_mode,
                                    print_mode || ((set_mask | clear_mask) & V_NAMEREF),
                                    export_mode || readonly_mode);
                 if (inherit_from && v && v != inherit_from && !(v->attrs & (V_ARRAY | V_ASSOC))) {

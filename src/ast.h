@@ -158,8 +158,9 @@ typedef struct command command;
 struct command {
         cmd_type type;
         int line;
-        unsigned top_list : 1; /* direct child of the script's top-level list */
-        redirect* redirs;      /* compound command redirections */
+        unsigned top_list : 1;  /* direct child of the script's top-level list */
+        unsigned assign_ok : 1; /* literal command word is an assignment builtin */
+        redirect* redirs;       /* compound command redirections */
         union {
                 struct {
                         elem* elems;

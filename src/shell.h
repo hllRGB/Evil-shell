@@ -30,6 +30,7 @@ typedef struct func_entry {
         char* body_text;   /* original body text (for environment export) */
         command* body;
         redirect* redirs;
+        int line;  /* definition line */
         int attrs; /* V_READONLY, ... */
         struct func_entry* next;
 } func_entry;

@@ -1391,7 +1391,7 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
         if (!strcmp(ai->name, "BASHOPTS") || !strcmp(ai->name, "SHELLOPTS")) {
                 /* dynamic and readonly (bash) */
                 warnx_("%s: readonly variable", ai->name);
-                sh_throw(sh, EXN_FATAL, 1, 0);
+                sh_throw(sh, EXN_ABORT, 1, 0);
         }
         /* bash's OPTIND hook: any assignment restarts getopts */
         if (!strcmp(ai->name, "OPTIND"))
@@ -1420,8 +1420,9 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
         if (v && (v->attrs & V_READONLY)) {
                 warnx_("%s: readonly variable", ai->name);
                 free(rsub);
-                sh_throw(sh, EXN_FATAL, 1, 0);
-                return;
+                /* an assignment error discards the current input unit;
+                 * file-like input resumes at the next command (bash) */
+                sh_throw(sh, EXN_ABORT, 1, 0);
         }
         if (via_ref) {
                 if (!v) {
@@ -1502,13 +1503,17 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
                         int err = 0;
                         char* subexp = expand_to_string(sh, sub);
                         intmax_t idx = arith_eval(sh, subexp, &err);
-                        if (err)
-                                sh_error(sh, 1, "bad array subscript: %s", subexp);
+                        if (err) {
+                                warnx_("bad array subscript: %s", subexp);
+                                sh_throw(sh, EXN_ABORT, 1, 0);
+                        }
                         free(subexp);
                         if (idx < 0)
                                 idx += var_array_max(v) + 1;
-                        if (idx < 0)
-                                sh_error(sh, 1, "%s: bad array subscript", ai->name);
+                        if (idx < 0) {
+                                warnx_("%s: bad array subscript", ai->name);
+                                sh_throw(sh, EXN_ABORT, 1, 0);
+                        }
                         if (append) {
                                 char* old = var_array_get(v, idx);
                                 char* nv = str_concat(old, val);
@@ -1725,7 +1730,7 @@ int sh_unset_function(shell* sh, const char* name)
 }
 
 static func_entry* define_function(shell* sh, const char* name, command* body, redirect* redirs,
-                                   const char* src_text, const char* body_text)
+                                   const char* src_text, const char* body_text, int line)
 {
         func_entry* f = sh_find_function(sh, name);
         if (f && (f->attrs & V_READONLY)) {
@@ -1740,6 +1745,7 @@ static func_entry* define_function(shell* sh, const char* name, command* body, r
         }
         f->body = body;
         f->redirs = redirs;
+        f->line = line;
         free(f->source_text);
         f->source_text = src_text ? xstrdup(src_text) : NULL;
         free(f->body_text);
@@ -2244,13 +2250,6 @@ static void run_debug_trap(shell* sh, int line)
         sh->last_status = save;
         sh->argv = save_argv;
         sh->argc = save_argc;
-}
-
-static int is_decl_builtin(const char* name)
-{
-        return !strcmp(name, "declare") || !strcmp(name, "typeset") ||
-               !strcmp(name, "local") || !strcmp(name, "export") ||
-               !strcmp(name, "readonly");
 }
 
 static int exec_simple(shell* sh, command* c);
@@ -3392,7 +3391,7 @@ static int exec_node_inner(shell* sh, command* c)
                 return exec_compound(sh, c);
         case CMD_FUNCTION:
                 define_function(sh, c->u.func.name, c->u.func.body, c->redirs,
-                                c->u.func.src_text, c->u.func.body_text);
+                                c->u.func.src_text, c->u.func.body_text, c->line);
                 return 0;
         case CMD_ARITH:
                 return exec_arith_cmd(sh, c);
@@ -3448,7 +3447,7 @@ static int exec_simple(shell* sh, command* c)
                         ai->after_command = cmd_seen && !pre;
                         *artail = ai;
                         artail = &ai->next;
-                        if (cmd_seen && words.len > 0 && is_decl_builtin(words.v[0])) {
+                        if (c->assign_ok) {
                                 /* let the declaration builtin see the name so
                                  * attributes (-a/-A/...) are applied first */
                                 sv_push(&words, xstrdup(ai->name));
@@ -3462,8 +3461,7 @@ static int exec_simple(shell* sh, command* c)
                                 atail = &ai->next;
                                 continue;
                         }
-                        if (cmd_seen && words.len > 0 && is_decl_builtin(words.v[0]) &&
-                            assignment_eq(w->text)) {
+                        if (c->assign_ok && assignment_eq(w->text)) {
                                 /* assignment arguments to declaration builtins:
                                  * no field splitting / globbing */
                                 const char* eq = assignment_eq(w->text);

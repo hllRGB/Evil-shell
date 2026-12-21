@@ -1169,7 +1169,7 @@ static command* parse_command_impl(parser* p)
                         /* only if it looks like a plain name */
                         int ok = 1;
                         for (const char* q = w; *q; q++)
-                                if (!(isalnum((unsigned char)*q) || *q == '_' || *q == '.' || *q == ':' || *q == '-' || *q == '+' || *q == '@')) {
+                                if (!(isalnum((unsigned char)*q) || strchr("_.:-+@/", *q))) {
                                         ok = 0;
                                         break;
                                 }
@@ -1423,6 +1423,13 @@ static elem* parse_array_assign(parser* p)
         return e;
 }
 
+static int is_assign_builtin(const char* name)
+{
+        return !strcmp(name, "declare") || !strcmp(name, "typeset") ||
+               !strcmp(name, "local") || !strcmp(name, "export") ||
+               !strcmp(name, "readonly");
+}
+
 static command* parse_simple_command(parser* p)
 {
         /* termchar model: separators are not accepted tokens, so the lexer
@@ -1437,6 +1444,7 @@ static command* parse_simple_command(parser* p)
         p->term_mask = 0;
         elem *head = NULL, **tail = &head;
         int have_cmd = 0;
+        const char* cmdtext = NULL;
         for (;;) {
                 if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
                         redirect* r = parse_redirect(p);
@@ -1489,6 +1497,8 @@ static command* parse_simple_command(parser* p)
                                                  WCF_ASSIGN | WCF_TILDE | WCF_PROCSUB);
                         } else {
                                 w = new_word_braced(p, cur.text, WCF_PROCSUB | WCF_TILDE);
+                                if (!have_cmd)
+                                        cmdtext = cur.text;
                                 have_cmd = 1;
                         }
                         advance(p);
@@ -1510,6 +1520,7 @@ static command* parse_simple_command(parser* p)
                 perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
         command* c = new_cmd(p, CMD_SIMPLE);
         c->u.simple.elems = head;
+        c->assign_ok = cmdtext && is_assign_builtin(cmdtext);
         return c;
 }
 
