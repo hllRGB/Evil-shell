@@ -15,14 +15,27 @@ fi
 
 mkdir -p "$report"
 
-scan-build --status-bugs -o "$report" \
+# always analyze from scratch: an up-to-date build dir skips everything
+rm -rf "$build"
+
+# opt-in checkers that are meaningful for a plain C program
+checkers=(
+	-enable-checker optin.core.EnumCastOutOfRange
+	-enable-checker optin.core.UnconditionalVAArg
+	-enable-checker optin.performance.Padding
+	-enable-checker optin.taint.GenericTaint
+	-enable-checker optin.taint.TaintedAlloc
+	-enable-checker optin.taint.TaintedDiv
+)
+
+scan-build --status-bugs -o "$report" "${checkers[@]}" \
 	cmake -S "$src" -B "$build" -G Ninja \
 	-DCMAKE_C_COMPILER=clang \
 	-DCMAKE_C_FLAGS=-std=gnu23 \
 	-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
 	-DCMAKE_BUILD_TYPE=Debug || exit $?
 
-scan-build --status-bugs -o "$report" cmake --build "$build"
+scan-build --status-bugs -o "$report" "${checkers[@]}" cmake --build "$build"
 status=$?
 echo "scan-build report: $report"
 exit $status

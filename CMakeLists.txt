@@ -49,6 +49,18 @@ add_custom_target(check-bash
   COMMENT "Running bash's own test suite against evil"
   VERBATIM)
 
+# clang-format over the sources (help_docs.h is generated: leave it alone)
+find_program(CLANG_FORMAT_EXECUTABLE clang-format)
+file(GLOB EVIL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
+list(REMOVE_ITEM EVIL_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/help_docs.h)
+if(CLANG_FORMAT_EXECUTABLE)
+  add_custom_target(format
+    COMMAND ${CLANG_FORMAT_EXECUTABLE} -i ${EVIL_SOURCES} ${EVIL_HEADERS}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Formatting sources with clang-format"
+    VERBATIM)
+endif()
+
 # scan-build static analysis (HTML report under design/findings/scan-build)
 find_program(SCAN_BUILD_EXECUTABLE scan-build)
 if(SCAN_BUILD_EXECUTABLE)
