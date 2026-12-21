@@ -908,10 +908,8 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
 
 static int match_exact(shell* sh, const char* pat, const unsigned char* q, const char* s, size_t n)
 {
-        char* tmp = xstrndup(s, n);
-        int r = pattern_match(sh, pat, q, tmp);
-        free(tmp);
-        return r;
+        return sh->shopt_extglob ? sh_match_extglob_n(pat, q, s, n)
+                                 : sh_match_n(pat, q, s, n);
 }
 
 /* byte offsets of every character boundary: nchars+1 entries */
