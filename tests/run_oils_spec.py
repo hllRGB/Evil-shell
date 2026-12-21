@@ -74,6 +74,7 @@ def main():
     work = tempfile.mkdtemp(prefix="oils-spec-")
     npass = nfail = nskip = 0
     fails = []
+    per_file = {}
     for path in files:
         if is_terminal_only(path):
             continue
@@ -106,13 +107,21 @@ def main():
                 fails.append((path, name, "timeout"))
             elif brc == erc and bout == eout:
                 npass += 1
+                per_file[path] = per_file.get(path, (0, 0))
+                per_file[path] = (per_file[path][0] + 1, per_file[path][1])
             else:
                 nfail += 1
+                per_file[path] = per_file.get(path, (0, 0))
+                per_file[path] = (per_file[path][0], per_file[path][1] + 1)
                 fails.append((path, name, f"status {brc} vs {erc}"))
     shutil.rmtree(work, ignore_errors=True)
     print(f"oils spec: PASS={npass} FAIL={nfail} SKIP={nskip}")
     for path, name, why in fails[:60]:
         print(f"FAIL {os.path.basename(path)} :: {name} ({why})")
+    ranked = sorted(per_file.items(), key=lambda kv: -kv[1][1])
+    print("-- worst files --")
+    for path, (ok, bad) in ranked[:15]:
+        print(f"{bad:4d} fail / {ok + bad:4d}  {os.path.basename(path)}")
     strict = os.environ.get("OILS_STRICT", "0") == "1"
     sys.exit(0 if (nfail == 0 or not strict) else 1)
 
