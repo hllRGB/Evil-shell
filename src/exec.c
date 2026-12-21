@@ -2141,7 +2141,13 @@ void sh_run_exit_trap(shell* sh)
                 return;
         char* copy = xstrdup(action);
         sh_set_trap(sh, TRAP_EXIT, NULL);
+        int save_in = sh->in_exit_trap;
+        int save_st = sh->exit_trap_status;
+        sh->in_exit_trap = 1;
+        sh->exit_trap_status = sh->last_status;
         sh_exec_text(sh, copy);
+        sh->in_exit_trap = save_in;
+        sh->exit_trap_status = save_st;
         free(copy);
 }
 

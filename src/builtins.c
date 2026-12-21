@@ -677,7 +677,8 @@ int bi_pwd(shell* sh, int argc, char** argv)
 
 int bi_exit(shell* sh, int argc, char** argv)
 {
-        int code = sh->last_status;
+        /* a bare exit in the EXIT trap keeps the triggering status */
+        int code = sh->in_exit_trap ? sh->exit_trap_status : sh->last_status;
         int idx = 1;
         if (idx < argc && !strcmp(argv[idx], "--"))
                 idx++;
