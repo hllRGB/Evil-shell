@@ -329,9 +329,15 @@ char* decode_escapes(const char* s)
                                 s++;
                                 k++;
                         }
-                        /* utf-8 encode */
+                        /* utf-8 encode (single-byte locales keep \uXXXX) */
                         if (v < 0x80) {
                                 sb_putc(&b, (int)v);
+                        } else if (MB_CUR_MAX <= 1) {
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, c);
+                                char hb[16];
+                                snprintf(hb, sizeof(hb), "%0*lX", max, (unsigned long)v);
+                                sb_puts(&b, hb);
                         } else if (v < 0x800) {
                                 sb_putc(&b, 0xC0 | (int)(v >> 6));
                                 sb_putc(&b, 0x80 | (int)(v & 0x3F));

@@ -110,6 +110,15 @@ static int put_escape(const char** pp, strbuf* out, int in_fmt)
                         sb_putc(out, '\\');
                         sb_putc(out, c);
                         warnx_("printf: missing hex digit for \\%c", c);
+                } else if (v < 0x80) {
+                        sb_putc(out, (int)v);
+                } else if (MB_CUR_MAX <= 1) {
+                        /* single-byte locale: keep the escape literally */
+                        sb_putc(out, '\\');
+                        sb_putc(out, c);
+                        char hb[16];
+                        snprintf(hb, sizeof(hb), "%0*lX", max, v);
+                        sb_puts(out, hb);
                 } else {
                         utf8_put(out, v);
                 }
@@ -283,6 +292,7 @@ int bi_printf(shell* sh, int argc, char** argv)
         }
         int argi = 1;
         int num_err = 0;
+        int fmt_err = 0;
         const char* varname = NULL;
         while (argi < argc) {
                 const char* a = argv[argi];
@@ -312,9 +322,16 @@ int bi_printf(shell* sh, int argc, char** argv)
         }
         if (varname) {
                 int ok = varname[0] == '_' || isalpha((unsigned char)varname[0]);
-                for (const char* q = varname + 1; ok && *q && *q != '['; q++)
+                const char* q = varname + 1;
+                for (; ok && *q && *q != '['; q++)
                         if (!(*q == '_' || isalnum((unsigned char)*q)))
                                 ok = 0;
+                if (ok && *q == '[') {
+                        /* a subscript must close at the end of the name */
+                        const char* rb = strchr(q, ']');
+                        if (!rb || rb[1])
+                                ok = 0;
+                }
                 if (!ok) {
                         warnx_("printf: `%s': not a valid identifier", varname);
                         return 2;
@@ -421,15 +438,17 @@ int bi_printf(shell* sh, int argc, char** argv)
                                         } else {
                                                 tval = time(NULL);
                                         }
-                                        /* the shell variable wins over the
-                                         * environment, exported or not */
-                                        const char* tz = var_get_str(sh->scope, "TZ");
-                                        if (tz)
-                                                setenv("TZ", tz, 1);
+                                        /* only an exported TZ reaches the
+                                         * environment (bash) */
+                                        var* tzv = var_find(sh->scope, "TZ");
+                                        if (tzv && (tzv->attrs & V_EXPORT) && tzv->value)
+                                                setenv("TZ", tzv->value, 1);
                                         tzset();
                                         struct tm tmv;
                                         localtime_r(&tval, &tmv);
-                                        char tbuf[512];
+                                        /* bash's result buffer is 128 bytes:
+                                         * a longer result prints nothing */
+                                        char tbuf[128];
                                         size_t tl = strftime(tbuf, sizeof(tbuf), tfmt, &tmv);
                                         if (prec >= 0 && (size_t)prec < tl)
                                                 tl = (size_t)prec;
@@ -566,9 +585,8 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 sb_printf(&out, spec, strtold(arg, &endp));
                                 break;
                         default:
-                                sb_putc(&out, '%');
-                                if (conv)
-                                        sb_putc(&out, conv);
+                                /* bash prints nothing for a bad conversion */
+                                fmt_err = 1;
                                 break;
                         }
                 }
@@ -589,5 +607,5 @@ done:
                 clearerr(stdout);
                 return 1;
         }
-        return num_err ? 1 : 0;
+        return (num_err || fmt_err) ? 1 : 0;
 }
