@@ -248,17 +248,6 @@ static token make_token(lexer* lx, token_type t, size_t start, size_t end)
         return tok;
 }
 
-static int op_match(lexer* lx, const char* op)
-{
-        size_t n = strlen(op);
-        if (lx->pos + n > lx->len)
-                return 0;
-        if (memcmp(lx->input + lx->pos, op, n) != 0)
-                return 0;
-        lx->pos += n;
-        return 1;
-}
-
 token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
 {
         token_mask accept = lexer_mask | term_mask;
@@ -348,17 +337,28 @@ token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
                 };
                 int matched = 0;
                 token_type tt = TOK_NONE;
+                size_t oplen = 0;
                 if (!procsub)
                         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
-                                if (((accept >> ops[i].t) & 1u) == 0u)
+                                if ((accept & (token_mask)ops[i].t) == 0u)
                                         continue;
-                                if (op_match(lx, ops[i].op)) {
-                                        tt = ops[i].t;
-                                        matched = 1;
-                                        break;
-                                }
+                                size_t n = strlen(ops[i].op);
+                                if (lx->pos + n > lx->len)
+                                        continue;
+                                if (memcmp(lx->input + lx->pos, ops[i].op, n) != 0)
+                                        continue;
+                                tt = ops[i].t;
+                                oplen = n;
+                                matched = 1;
+                                break;
                         }
                 if (matched) {
+                        /* a terminator the caller did not ask for: report EOF
+                         * without consuming it (the caller skips it) */
+                        if ((term_mask & (token_mask)tt) &&
+                            (lexer_mask & (token_mask)tt) == 0u && (term_mask & TOK_EOF))
+                                return make_token(lx, TOK_EOF, start, start);
+                        lx->pos += oplen;
                         if (tt == TOK_DLESS || tt == TOK_DLESSDASH) {
                                 lx->expect_hd = 1;
                                 lx->expect_hd_strip = (tt == TOK_DLESSDASH);

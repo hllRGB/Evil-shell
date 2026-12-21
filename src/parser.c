@@ -40,6 +40,14 @@ static void resolve_heredocs(parser* p)
         }
 }
 
+/* the lexer reported a terminator as EOF without consuming it: skip it
+ * and read the next token */
+static void consume_terminator(parser* p, size_t len)
+{
+        p->lx.pos += len;
+        next_token(p);
+}
+
 static void advance(parser* p)
 {
         if (p->tok.type == TOK_NEWLINE)
@@ -460,14 +468,26 @@ static int null_list(const command* c)
 static command* parse_subshell(parser* p)
 {
         advance(p); /* ( */
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        p->lexer_mask &= ~(token_mask)TOK_RPAREN;
+        p->term_mask = TOK_RPAREN | TOK_EOF;
+        /* the first token was read before the masks were set, so the stop
+         * set still has to accept a leading ')' */
         stopset ss = {NULL, TOK_RPAREN};
         command* sub = parse_list(p, &ss);
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
         if (null_list(sub))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
-        if (p->tok.type != TOK_RPAREN)
+        if (p->tok.type == TOK_RPAREN) {
+                advance(p); /* the ) was already consumed */
+        } else if (p->tok.type == TOK_EOF && p->lx.pos < p->lx.len) {
+                consume_terminator(p, 1); /* ) */
+        } else {
                 perror_tok(p, &p->tok, "expected `)' but got %s", tok_name(&p->tok));
-        advance(p);
+        }
         command* c = new_cmd(p, CMD_SUBSHELL);
         c->u.group.sub = sub;
         parse_trailing_redirects(p, c);
@@ -898,6 +918,8 @@ static command* parse_function_keyword(parser* p)
                 perror_tok(p, &p->tok, "expected function name");
         command* c = new_cmd(p, CMD_FUNCTION);
         c->u.func.name = arena_strdup(p->a, p->tok.text);
+        token_mask save_lex = p->lexer_mask;
+        p->lexer_mask |= TOK_RPAREN; /* `()' of the definition */
         advance(p);
         if (p->tok.type == TOK_LPAREN) {
                 /* only `()' belongs to the definition; `( ... )' is the body */
@@ -907,6 +929,7 @@ static command* parse_function_keyword(parser* p)
                         advance(p); /* ) */
                 }
         }
+        p->lexer_mask = save_lex;
         skip_newlines(p);
         size_t bstart = p->tok.start;
         command* body = parse_command(p);
@@ -1023,6 +1046,8 @@ static command* parse_command_impl(parser* p)
                     word_is(w, "esac") || word_is(w, "}"))
                         perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
                 /* function definition: name ( ) */
+                token_mask save_lex = p->lexer_mask;
+                p->lexer_mask |= TOK_RPAREN; /* `()' of the definition */
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && strchr(w, '=') == NULL) {
                         /* only if it looks like a plain name */
@@ -1050,9 +1075,11 @@ static command* parse_command_impl(parser* p)
                                 c->u.func.body = body;
                                 c->u.func.src_text = capture_span(p, fstart, p->tok.start);
                                 c->u.func.body_text = capture_span(p, bstart, p->tok.start);
+                                p->lexer_mask = save_lex;
                                 return c;
                         }
                 }
+                p->lexer_mask = save_lex;
                 return parse_simple_command(p);
         }
         default:
@@ -1243,6 +1270,8 @@ static void append_braced_words(parser* p, word_list*** tailp, const char* text,
 
 static elem* parse_array_assign(parser* p)
 {
+        token_mask save_lex = p->lexer_mask;
+        p->lexer_mask |= TOK_RPAREN; /* the `)' of the compound assignment */
         char* name = arena_strdup(p->a, p->tok.text);
         int append = 0;
         char* eq = strchr(name, '=');
@@ -1274,6 +1303,7 @@ static elem* parse_array_assign(parser* p)
         e->u.arr.name = name;
         e->u.arr.append = append;
         e->u.arr.values = vals;
+        p->lexer_mask = save_lex;
         return e;
 }
 
@@ -1426,12 +1456,17 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         }
 
         stopset ss = {NULL, TOK_RPAREN};
+        sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
+        sp.term_mask = TOK_RPAREN | TOK_EOF;
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
                 return 0;
         }
+        /* the first token was read before the masks were set, so the stop
+         * set still has to accept a leading ')' */
         ast = parse_list(&sp, &ss);
-        if (sp.tok.type != TOK_RPAREN) {
+        if (!(sp.tok.type == TOK_RPAREN ||
+              (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
                 arena_restore(p->a, cp);
                 return 0;
         }
