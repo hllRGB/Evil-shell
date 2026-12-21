@@ -1114,4 +1114,10 @@ echo "== split: literal words are never split =="
 ( x=; IFS=' '; printf '<%s>' ${x:-a b}; echo )
 ( x=; IFS=' '; printf '<%s>' "${x:-a b}"; echo )
 
+echo "== param: replacement backslashes =="
+x=abc
+echo "${x/b/\'}" "${x/b/\\}" "${x/b/\q}" "${x/b/&}" "${x/b/\&}"
+v='\e[1m'
+echo "${x/b/$v}"
+
 echo done

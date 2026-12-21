@@ -167,11 +167,30 @@ static void perror_tok(parser* p, const token* t, const char* fmt, ...)
         if (t->type == TOK_EOF)
                 p->incomplete = 1;
         snprintf(p->error, sizeof(p->error), "line %d: %s", t->line, buf);
-        /* dump the input string that failed to parse */
+        /* show 20 characters on each side of the error position */
         if (p->input && p->len) {
-                fwrite(p->input, 1, p->len, stderr);
-                if (p->input[p->len - 1] != '\n')
-                        fputc('\n', stderr);
+                size_t at = t->start;
+                if (at > p->len)
+                        at = p->len;
+                size_t lo = at > 20 ? at - 20 : 0;
+                size_t hi = at + 20 < p->len ? at + 20 : p->len;
+                fputs("...", stderr);
+                for (size_t i = lo; i < hi; i++) {
+                        unsigned char c = (unsigned char)p->input[i];
+                        if (i == at)
+                                fputs(">>>", stderr);
+                        if (c == '\n')
+                                fputs("\\n", stderr);
+                        else if (c == '\t')
+                                fputs("\\t", stderr);
+                        else if (c < 0x20 || c == 0x7f)
+                                fprintf(stderr, "\\x%02x", c);
+                        else
+                                fputc(c, stderr);
+                }
+                if (at >= hi)
+                        fputs(">>>", stderr);
+                fputs("...\n", stderr);
         }
         longjmp(p->jb, 1);
 }
@@ -253,6 +272,8 @@ static word* new_word(parser* p, const char* text)
 #define WCF_TILDE 0x02     /* tilde expansion at word start */
 #define WCF_ASSIGN 0x04    /* tilde also after ':' and '=' */
 #define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
+#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacer */
+#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
 
 static word* compile_word(parser* p, const char* text, size_t len, int flags);
 
@@ -566,6 +587,7 @@ static command* parse_if_impl(parser* p, int top, int after_kw)
         command* cond = parse_list(p, &s1);
         if (!term_is(p, "then"))
                 perror_tok(p, &p->tok, "expected `then' but got %s", tok_name(&p->tok));
+        p->term_mask &= ~(token_mask)TOK_THEN;
         term_open(p, TOK_ELIF | TOK_ELSE | TOK_FI);
         term_consume(p); /* then */
         stopset s2 = {stop_elif, 0};
@@ -592,6 +614,7 @@ static command* parse_if_impl(parser* p, int top, int after_kw)
                 return c;
         }
         if (term_is(p, "else")) {
+                p->term_mask &= ~(token_mask)TOK_ELSE;
                 term_open(p, TOK_FI);
                 term_consume(p);
                 stopset s3 = {stop_fi, 0};
@@ -627,6 +650,7 @@ static command* parse_loop(parser* p, int until)
                            tok_name(&p->tok));
         if (!term_is(p, "do"))
                 perror_tok(p, &p->tok, "expected `do' but got %s", tok_name(&p->tok));
+        p->term_mask &= ~(token_mask)TOK_DO;
         term_open(p, TOK_DONE);
         term_consume(p); /* do */
         stopset s2 = {stop_done, 0};
@@ -1896,7 +1920,7 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                                         if (split != SIZE_MAX)
                                                 part->u.param.replword = compile_word(
                                                     p, arg + split + 1, arglen - split - 1,
-                                                    WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
+                                                    WCF_TILDE | WCF_PROCSUB | WCF_REPL);
                                 } else if (param_op_takes_word(op)) {
                                         part->u.param.argword =
                                             compile_word(p, arg, arglen, WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
@@ -2021,6 +2045,19 @@ static void compile_range(cwctx* c, const char* s, const char* end)
                         char n = s[1];
                         if (n == '\n') {
                                 s += 2;
+                                continue;
+                        }
+                        if (c->flags & WCF_REPL) {
+                                /* replacement: expanded like a word, then
+                                 * strcreplace() handles \& and \\ */
+                                if (n == '&' || n == '\\') {
+                                        cw_lit(c, "\\", 1, 0);
+                                        cw_lit(c, &n, 1, 0);
+                                } else {
+                                        cw_lit(c, &n, 1, 0);
+                                }
+                                s += 2;
+                                c->tilde_next = 0;
                                 continue;
                         }
                         if (!c->in_dq && (c->flags & WCF_PARAM_ARG) && !strchr("$`\\}", n)) {

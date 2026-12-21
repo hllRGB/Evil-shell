@@ -987,11 +987,11 @@ static void remove_suffix(shell* sh, char** sp, const char* pat, const unsigned 
 
 static void sb_put_repl(strbuf* out, const char* repl, const char* match, size_t mlen)
 {
-        /* bash expands the replacement like an unquoted word and then
-         * lets strcreplace() handle \& and \\: net effect, a backslash
-         * quotes the next character, and an unquoted & is the match. */
+        /* bash's strcreplace(): \& is a literal &, \\ a literal backslash,
+         * an unescaped & is the match. Other backslashes are literal (they
+         * may come from a variable value). */
         for (const char* p = repl; *p; p++) {
-                if (*p == '\\' && p[1]) {
+                if (*p == '\\' && (p[1] == '&' || p[1] == '\\')) {
                         sb_putc(out, p[1]);
                         p++;
                 } else if (*p == '&') {
@@ -3079,7 +3079,7 @@ static void expand_parts(expctx* e, word_part* parts)
                                  * never split */
                                 xf_putc(e->xf, lc,
                                         (parts->quoted || e->in_dq) ? 1
-                                                                   : (e->oparg ? 0 : 2));
+                                                                    : (e->oparg ? 0 : 2));
                         }
                         break;
                 case WE_PARAM:
