@@ -5,6 +5,9 @@
 # unpacked reference sources (bash, dash, coreutils)
 /ref/
 
+# local design notes
+/design/
+
 # object files
 *.o
 
