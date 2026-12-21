@@ -32,14 +32,21 @@ add_custom_target(analyze
   COMMENT "Running clang static analyzer"
   VERBATIM)
 
-# bash differential regression tests
+# bash differential regression tests: one target per test file so ninja
+# can run them in parallel (each run gets its own TMPDIR)
 file(GLOB EVIL_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/t_*.sh)
-add_custom_target(check
-  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_diff.sh $<TARGET_FILE:evil> ${EVIL_TESTS}
-  DEPENDS evil
-  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  COMMENT "Running bash differential tests"
-  VERBATIM)
+set(EVIL_CHECK_TARGETS)
+foreach(t ${EVIL_TESTS})
+  get_filename_component(name ${t} NAME)
+  add_custom_target(check_${name}
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_diff.sh $<TARGET_FILE:evil> ${t}
+    DEPENDS evil
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Running bash differential test ${name}"
+    VERBATIM)
+  list(APPEND EVIL_CHECK_TARGETS check_${name})
+endforeach()
+add_custom_target(check DEPENDS ${EVIL_CHECK_TARGETS})
 
 # bash's own test suite (needs the unpacked bash source in ref/)
 add_custom_target(check-bash
