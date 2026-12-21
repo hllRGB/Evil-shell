@@ -1,3 +1,4 @@
+// vim: set sw=8 ts=8 et:
 #ifndef SH_COMMON_H
 #define SH_COMMON_H
 
@@ -51,13 +52,13 @@
 #define always_inline
 #endif
 
-void *nonnull xmalloc(size_t n);
-void *nonnull xcalloc(size_t n, size_t sz);
-void *nonnull xrealloc(void *nullable p, size_t n);
-char *nonnull xstrdup(const char *nonnull s);
-char *nonnull xstrndup(const char *nonnull s, size_t n);
-void die(const char *nonnull fmt, ...) PRINTF_FMT(1, 2) NORETURN;
-void warnx_(const char *nonnull fmt, ...) PRINTF_FMT(1, 2);
+void* nonnull xmalloc(size_t n);
+void* nonnull xcalloc(size_t n, size_t sz);
+void* nonnull xrealloc(void* nullable p, size_t n);
+char* nonnull xstrdup(const char* nonnull s);
+char* nonnull xstrndup(const char* nonnull s, size_t n);
+void die(const char* nonnull fmt, ...) PRINTF_FMT(1, 2) NORETURN;
+void warnx_(const char* nonnull fmt, ...) PRINTF_FMT(1, 2);
 /* bash-style diagnostic prefix: "file: line N: " (or "evil: ") */
 void sh_error_prefix(void);
 

@@ -1,38 +1,39 @@
+// vim: set sw=8 ts=8 et:
 #ifndef SH_BUILTINS_H
 #define SH_BUILTINS_H
 
 #include "shell.h"
 
 typedef struct builtin {
-	const char *name;
-	int (*fn)(shell *sh, int argc, char **argv);
-	int special;
+        const char* name;
+        int (*fn)(shell* sh, int argc, char** argv);
+        int special;
 } builtin;
 
-const builtin *nullable find_builtin(const char *nonnull name);
+const builtin* nullable find_builtin(const char* nonnull name);
 /* append all enabled shopt option names (for $BASHOPTS) */
-void shopt_all(shell *nonnull sh, strvec *nonnull out);
+void shopt_all(shell* nonnull sh, strvec* nonnull out);
 /* enable bash's default shopt options (called from shell_init) */
-void shopt_init_defaults(shell *nonnull sh);
+void shopt_init_defaults(shell* nonnull sh);
 /* apply options by name (for inherited BASHOPTS/SHELLOPTS) */
-void shopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
-void setopt_set_by_name(shell *nonnull sh, const char *nonnull name, int on);
+void shopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on);
+void setopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on);
 /* enabled set -o options, alphabetical (for $SHELLOPTS) */
-void setopt_all(shell *nonnull sh, strvec *nonnull out);
+void setopt_all(shell* nonnull sh, strvec* nonnull out);
 /* state of one set -o option (unknown names are off) */
-int shell_option_on(shell *nonnull sh, const char *nonnull name);
+int shell_option_on(shell* nonnull sh, const char* nonnull name);
 /* shared [[ ]]/test unary operators -v, -o, -R; -1 for others */
-int shell_unary_special(shell *nonnull sh, const char *nonnull op,
-			const char *nonnull arg, int *nullable error);
+int shell_unary_special(shell* nonnull sh, const char* nonnull op,
+                        const char* nonnull arg, int* nullable error);
 
 /* an assignment to DIRSTACK updates the directory stack */
-void sh_dirstack_from_array(shell *nonnull sh);
+void sh_dirstack_from_array(shell* nonnull sh);
 
 /* getopts internal state, saved around function calls with local OPTIND */
 typedef struct getopts_state {
-	int pos;
-	int ind_last;
-	var *ind_var;
+        int pos;
+        int ind_last;
+        var* ind_var;
 } getopts_state;
 getopts_state sh_getopts_save(void);
 void sh_getopts_restore(getopts_state gs);

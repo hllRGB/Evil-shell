@@ -1,3 +1,4 @@
+// vim: set sw=8 ts=8 et:
 #ifndef SH_VAR_H
 #define SH_VAR_H
 
@@ -16,56 +17,56 @@
 #define V_CAPCASE 0x0400
 
 typedef struct assoc_kv {
-	char *key;
-	char *val;
+        char* key;
+        char* val;
 } assoc_kv;
 
 typedef struct var {
-	char *name;
-	char *value;	 /* scalar */
-	char **array;	 /* indexed array, NULL entries = unset */
-	size_t array_len;
-	assoc_kv *assoc; /* associative array */
-	size_t assoc_len;
-	size_t assoc_cap;
-	int attrs;
-	int assigned; /* array/assoc got a compound assignment */
-	unsigned long id; /* unique per var, guards stale pointers */
-	struct var *next;
+        char* name;
+        char* value;  /* scalar */
+        char** array; /* indexed array, NULL entries = unset */
+        size_t array_len;
+        assoc_kv* assoc; /* associative array */
+        size_t assoc_len;
+        size_t assoc_cap;
+        int attrs;
+        int assigned;     /* array/assoc got a compound assignment */
+        unsigned long id; /* unique per var, guards stale pointers */
+        struct var* next;
 } var;
 
 typedef struct var_scope {
-	var **buckets;
-	size_t nbuckets;
-	size_t count;
-	struct var_scope *parent;
+        var** buckets;
+        size_t nbuckets;
+        size_t count;
+        struct var_scope* parent;
 } var_scope;
 
-var_scope *nonnull scope_new(var_scope *nullable parent);
-void scope_free(var_scope *nullable s);
+var_scope* nonnull scope_new(var_scope* nullable parent);
+void scope_free(var_scope* nullable s);
 
-var *nullable var_find(var_scope *nullable s, const char *nonnull name); /* follows namerefs */
-var *nullable var_find_raw(var_scope *nullable s, const char *nonnull name); /* does not follow */
-var *nullable var_find_local(var_scope *nullable s, const char *nonnull name);
-var *nullable var_find_local_raw(var_scope *nullable s, const char *nonnull name);
+var* nullable var_find(var_scope* nullable s, const char* nonnull name);     /* follows namerefs */
+var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name); /* does not follow */
+var* nullable var_find_local(var_scope* nullable s, const char* nonnull name);
+var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name);
 /* resolve name[sub] through namerefs; *sub_out receives the effective
  * subscript (malloc'ed) or NULL */
-var *nullable var_resolve(var_scope *nullable s, const char *nonnull name,
-			  const char *nullable sub, char **nullable sub_out);
+var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
+                          const char* nullable sub, char** nullable sub_out);
 /* set when the last var_resolve hit a nameref whose target already had a
  * subscript while the caller supplied one too (invalid reference) */
 int var_nameref_conflict(void);
-var *nonnull var_create(var_scope *nonnull s, const char *nonnull name);
-void var_remove(var_scope *nullable s, const char *nonnull name);
+var* nonnull var_create(var_scope* nonnull s, const char* nonnull name);
+void var_remove(var_scope* nullable s, const char* nonnull name);
 
 /* find in chain; update if found, else create in global (bottom) scope */
-var *nonnull var_set(var_scope *nonnull s, const char *nonnull name);
-char *nullable var_get_str(var_scope *nullable s, const char *nonnull name);
-int var_is_set(var_scope *nullable s, const char *nonnull name);
+var* nonnull var_set(var_scope* nonnull s, const char* nonnull name);
+char* nullable var_get_str(var_scope* nullable s, const char* nonnull name);
+int var_is_set(var_scope* nullable s, const char* nonnull name);
 
-void var_array_set(var *nonnull v, size_t idx, const char *nonnull val);
-void var_assoc_set(var *nonnull v, const char *nonnull key, const char *nonnull val);
-char *nullable var_assoc_get(var *nonnull v, const char *nonnull key);
-void var_clear(var *nonnull v);
+void var_array_set(var* nonnull v, size_t idx, const char* nonnull val);
+void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val);
+char* nullable var_assoc_get(var* nonnull v, const char* nonnull key);
+void var_clear(var* nonnull v);
 
 #endif
