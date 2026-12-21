@@ -30,5 +30,7 @@ void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull inp
                     size_t len, int base_line, int extglob);
 command* nullable parse_script(parser* nonnull p);
 const char* nonnull parser_error(parser* nonnull p);
+/* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
+void ast_dump(command* nullable c, FILE* nonnull out);
 
 #endif

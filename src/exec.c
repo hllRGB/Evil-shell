@@ -3753,6 +3753,10 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
         parser_init_at(&p, a, text, strlen(text), line_base, 1);
         p.braceexpand = sh->opt_braceexpand;
         command* c = parse_script(&p);
+        if (c && getenv("EVIL_DUMP_AST")) {
+                fflush(stdout);
+                ast_dump(c, stderr);
+        }
         if (c) {
                 for (command* q = c; q && q->type == CMD_LIST; q = q->u.list.left)
                         q->top_list = 1;

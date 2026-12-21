@@ -139,10 +139,9 @@ static void a_next(ap* a)
                 if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
                         q += 2;
                         while (isxdigit((unsigned char)*q)) {
-                                v = (intmax_t)((uintmax_t)v * 16
-                                               + (uintmax_t)(isdigit((unsigned char)*q)
-                                                                     ? *q - '0'
-                                                                     : tolower((unsigned char)*q) - 'a' + 10));
+                                v = (intmax_t)((uintmax_t)v * 16 + (uintmax_t)(isdigit((unsigned char)*q)
+                                                                                   ? *q - '0'
+                                                                                   : tolower((unsigned char)*q) - 'a' + 10));
                                 q++;
                         }
                 } else if (q[0] == '0' && isdigit((unsigned char)q[1])) {
