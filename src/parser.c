@@ -880,8 +880,11 @@ static command* parse_case(parser* p)
         case_clause *head = NULL, **tail = &head;
         static const char* const stopw[] = {"esac", NULL};
         token_mask stopt = TOK_DSEMI | TOK_SEMI_AND | TOK_DSEMI_AND;
-        while (!is_word(&p->tok, "esac")) {
-                if (p->tok.type == TOK_EOF)
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        term_open(p, TOK_ESAC);
+        while (!term_is(p, "esac")) {
+                if (p->tok.type == TOK_EOF && p->tok.end == p->tok.start)
                         perror_tok(p, &p->tok, "unexpected end of file in case");
                 word_list* pats = parse_case_patterns(p);
 
@@ -906,7 +909,9 @@ static command* parse_case(parser* p)
                 *tail = cl;
                 tail = &cl->next;
         }
-        expect_word(p, "esac");
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
+        term_consume(p); /* esac */
         c->u.case_cmd.clauses = head;
         parse_trailing_redirects(p, c);
         return c;
