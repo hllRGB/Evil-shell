@@ -1505,11 +1505,11 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
                                 sh_error(sh, 1, "bad array subscript: %s", subexp);
                         free(subexp);
                         if (idx < 0)
-                                idx += (intmax_t)v->array_len;
+                                idx += var_array_max(v) + 1;
                         if (idx < 0)
                                 sh_error(sh, 1, "%s: bad array subscript", ai->name);
                         if (append) {
-                                char* old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
+                                char* old = var_array_get(v, idx);
                                 char* nv = str_concat(old, val);
                                 var_array_set(v, (size_t)idx, nv);
                                 free(nv);
@@ -1520,7 +1520,7 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
         } else if (append) {
                 if (v->attrs & V_ARRAY) {
                         /* bash appends to element 0, it does not add an element */
-                        char* old = (v->array_len && v->array[0]) ? v->array[0] : NULL;
+                        char* old = var_array_get(v, 0);
                         char* nv = str_concat(old, val);
                         var_array_set(v, 0, nv);
                         free(nv);
@@ -1603,11 +1603,7 @@ static int apply_array_item(shell* sh, array_item* ai, var_scope* scope)
                         }
                         v->assoc_len = 0;
                 } else if (v->attrs & V_ARRAY) {
-                        for (size_t i = 0; i < v->array_len; i++) {
-                                free(v->array[i]);
-                                v->array[i] = NULL;
-                        }
-                        v->array_len = 0;
+                        var_array_clear(v);
                 } else if (v->value) {
                         free(v->value);
                         v->value = NULL;
@@ -1624,7 +1620,7 @@ static int apply_array_item(shell* sh, array_item* ai, var_scope* scope)
                 if (v->attrs & V_ASSOC)
                         next = v->assoc_len;
                 else if (v->attrs & V_ARRAY)
-                        next = v->array_len;
+                        next = (size_t)(var_array_max(v) + 1);
         }
 
         if (v->attrs & V_ASSOC) {
@@ -1760,10 +1756,35 @@ static func_entry* define_function(shell* sh, const char* name, command* body, r
 typedef struct arr_save {
         char** arr;
         size_t len;
+        var_sparse* sparse;
+        var view; /* shallow view of the saved contents for iteration */
         var* v;
         const char* name;
         unsigned long id; /* v's id at push time */
 } arr_save;
+
+/* detach the current contents of V into SV, leaving V empty */
+static void arr_detach(arr_save* sv, var* v)
+{
+        sv->arr = v->array;
+        sv->len = v->array_len;
+        sv->sparse = v->sparse;
+        v->array = NULL;
+        v->array_len = 0;
+        v->sparse = NULL;
+}
+
+/* iterate the detached contents saved in SV */
+static int arr_saved_next(arr_save* sv, var_array_iter* it, intmax_t* idx, char** val)
+{
+        if (!it->v) {
+                sv->view.array = sv->arr;
+                sv->view.array_len = sv->len;
+                sv->view.sparse = sv->sparse;
+                var_array_iter_init(it, &sv->view);
+        }
+        return var_array_iter_next(it, idx, val);
+}
 
 static arr_save arr_push(shell* sh, const char* varname, const char* value)
 {
@@ -1772,19 +1793,16 @@ static arr_save arr_push(shell* sh, const char* varname, const char* value)
         if (!strcmp(varname, "FUNCNAME") && sh->funcname_disabled)
                 return sv;
         var* bsv = var_find(sh->scope, varname);
-        if (bsv && (bsv->attrs & V_ARRAY)) {
-                sv.arr = bsv->array;
-                sv.len = bsv->array_len;
-        }
-        char** na = xmalloc((sv.len + 1) * sizeof(char*));
-        na[0] = xstrdup(value ? value : "");
-        for (size_t i = 0; i < sv.len; i++)
-                na[i + 1] = sv.arr[i] ? xstrdup(sv.arr[i]) : NULL;
         if (!bsv)
                 bsv = var_set(sh->scope, varname);
         bsv->attrs |= V_ARRAY;
-        bsv->array = na;
-        bsv->array_len = sv.len + 1;
+        arr_detach(&sv, bsv);
+        var_array_set(bsv, 0, value ? value : "");
+        var_array_iter it = {0};
+        intmax_t idx;
+        char* val;
+        while (arr_saved_next(&sv, &it, &idx, &val))
+                var_array_set(bsv, (size_t)idx + 1, val);
         sv.v = bsv;
         sv.name = varname;
         sv.id = bsv->id;
@@ -1796,21 +1814,17 @@ static arr_save args_push(shell* sh, int argc, char** argv)
 {
         arr_save sv = {0};
         var* v = var_find(sh->scope, "BASH_ARGV");
-        if (v && (v->attrs & V_ARRAY)) {
-                sv.arr = v->array;
-                sv.len = v->array_len;
-        }
         if (!v)
                 v = var_set(sh->scope, "BASH_ARGV");
         v->attrs |= V_ARRAY;
-        size_t n = sv.len + (argc > 0 ? (size_t)argc : 0);
-        char** na = xmalloc((n + 1) * sizeof(char*));
+        arr_detach(&sv, v);
         for (int i = 0; i < argc; i++)
-                na[i] = xstrdup(argv[argc - 1 - i] ? argv[argc - 1 - i] : "");
-        for (size_t i = 0; i < sv.len; i++)
-                na[argc + i] = sv.arr[i] ? xstrdup(sv.arr[i]) : NULL;
-        v->array = na;
-        v->array_len = n;
+                var_array_set(v, (size_t)i, argv[argc - 1 - i] ? argv[argc - 1 - i] : "");
+        var_array_iter it = {0};
+        intmax_t idx;
+        char* val;
+        while (arr_saved_next(&sv, &it, &idx, &val))
+                var_array_set(v, (size_t)argc + (size_t)idx, val);
         sv.v = v;
         sv.name = "BASH_ARGV";
         sv.id = v->id;
@@ -1826,11 +1840,10 @@ static void arr_pop(shell* sh, arr_save* sv)
         var* cur = var_find_raw(sh->scope, sv->name);
         if (!cur || cur != sv->v || cur->id != sv->id)
                 return;
-        for (size_t i = 0; i < cur->array_len; i++)
-                free(cur->array[i]);
-        free(cur->array);
+        var_array_clear(cur);
         cur->array = sv->arr;
         cur->array_len = sv->len;
+        cur->sparse = sv->sparse;
 }
 
 /* seed the main frame of BASH_ARGC/BASH_ARGV (never popped) */
@@ -1919,8 +1932,7 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
         int save_main = sh->main_frames;
         if (sh->script_mode && sh->main_frames == 0 && !sh->funcname_disabled) {
                 var* mfv = var_set(sh->scope, "FUNCNAME");
-                size_t ml = (mfv->attrs & V_ARRAY) ? mfv->array_len : 0;
-                var_array_set(mfv, ml, "main");
+                var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
                 sh->main_frames = 1;
         }
         int st = 0;
@@ -2288,11 +2300,7 @@ static void set_pipestatus(shell* sh, const int* sts, int n)
 {
         var* v = var_set(sh->scope, "PIPESTATUS");
         if (v->attrs & V_ARRAY) {
-                for (size_t i = 0; i < v->array_len; i++) {
-                        free(v->array[i]);
-                        v->array[i] = NULL;
-                }
-                v->array_len = 0;
+                var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
                 for (size_t i = 0; i < v->assoc_len; i++) {
                         free(v->assoc[i].key);
@@ -2966,9 +2974,12 @@ void sh_coproc_reap(shell* sh, job* j)
                 return;
         var* v = var_find_raw(sh->scope, j->coproc_name);
         if (v && (v->attrs & V_ARRAY)) {
-                for (size_t i = 0; i < v->array_len; i++)
-                        if (v->array[i])
-                                close(atoi(v->array[i]));
+                var_array_iter it;
+                intmax_t ai;
+                char* av;
+                var_array_iter_init(&it, v);
+                while (var_array_iter_next(&it, &ai, &av))
+                        close(atoi(av));
                 var_clear(v);
                 v->attrs = 0;
         }

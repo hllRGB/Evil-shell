@@ -11,6 +11,300 @@ static unsigned long hash_str(const char* s)
         return h;
 }
 
+/* ---- sparse tail of indexed arrays (indices >= V_DENSE_MAX) ---- */
+
+#define SP_TOMB ((sparse_node*)(uintptr_t)1)
+
+static var_sparse* sparse_get(var* v, int create)
+{
+        if (!v->sparse && create)
+                v->sparse = xcalloc(1, sizeof(*v->sparse));
+        return v->sparse;
+}
+
+static size_t sparse_slot(sparse_node** tab, size_t cap, intmax_t idx)
+{
+        size_t i = (size_t)idx & (cap - 1);
+        while (tab[i] && tab[i] != SP_TOMB) {
+                if (tab[i]->idx == idx)
+                        return i;
+                i = (i + 1) & (cap - 1);
+        }
+        return i;
+}
+
+static void sparse_rehash(var_sparse* sp, size_t ncap)
+{
+        sparse_node** nt = xcalloc(ncap, sizeof(*nt));
+        for (size_t i = 0; i < sp->cap; i++) {
+                sparse_node* nd = sp->hash[i];
+                if (!nd || nd == SP_TOMB)
+                        continue;
+                size_t j = sparse_slot(nt, ncap, nd->idx);
+                nt[j] = nd;
+        }
+        free(sp->hash);
+        sp->hash = nt;
+        sp->cap = ncap;
+        sp->used = sp->count;
+}
+
+static sparse_node* sparse_find(var* v, intmax_t idx)
+{
+        var_sparse* sp = v->sparse;
+        if (!sp || !sp->cap)
+                return NULL;
+        sparse_node* nd = sp->hash[sparse_slot(sp->hash, sp->cap, idx)];
+        return (nd && nd != SP_TOMB) ? nd : NULL;
+}
+
+static void sparse_free(var_sparse* sp)
+{
+        if (!sp)
+                return;
+        for (size_t i = 0; i < sp->cap; i++) {
+                sparse_node* nd = sp->hash[i];
+                if (nd && nd != SP_TOMB) {
+                        free(nd->val);
+                        free(nd);
+                }
+        }
+        free(sp->hash);
+        free(sp);
+}
+
+static void sparse_recompute_max(var* v)
+{
+        var_sparse* sp = v->sparse;
+        intmax_t m = v->array_len ? (intmax_t)v->array_len - 1 : -1;
+        for (sparse_node* q = sp->pending_head; q; q = q->next)
+                if (q->idx > m)
+                        m = q->idx;
+        if (sp->main_tail && sp->main_tail->idx > m)
+                m = sp->main_tail->idx;
+        sp->max_idx = m;
+}
+
+static void sparse_insert(var* v, intmax_t idx, const char* val)
+{
+        var_sparse* sp = sparse_get(v, 1);
+        if (sp->cap == 0 || sp->used * 4 >= sp->cap * 3) {
+                size_t ncap = sp->cap ? sp->cap * 2 : 8;
+                if (sp->cap) {
+                        sparse_rehash(sp, ncap);
+                } else {
+                        sp->hash = xcalloc(ncap, sizeof(*sp->hash));
+                        sp->cap = ncap;
+                }
+        }
+        size_t i = sparse_slot(sp->hash, sp->cap, idx);
+        sparse_node* nd = sp->hash[i];
+        if (nd && nd != SP_TOMB) {
+                free(nd->val);
+                nd->val = xstrdup(val);
+                return;
+        }
+        if (!nd)
+                sp->used++;
+        nd = xcalloc(1, sizeof(*nd));
+        nd->idx = idx;
+        nd->val = xstrdup(val);
+        sp->hash[i] = nd;
+        sp->count++;
+        nd->next = sp->pending_head;
+        sp->pending_head = nd;
+        sp->dirty = 1;
+        if (idx > sp->max_idx)
+                sp->max_idx = idx;
+}
+
+static void sparse_delete(var* v, intmax_t idx)
+{
+        var_sparse* sp = v->sparse;
+        if (!sp || !sp->cap)
+                return;
+        size_t i = sparse_slot(sp->hash, sp->cap, idx);
+        sparse_node* nd = sp->hash[i];
+        if (!nd || nd == SP_TOMB)
+                return;
+        sp->hash[i] = SP_TOMB;
+        sp->count--;
+        if (sp->pending_head == nd) {
+                sp->pending_head = nd->next;
+        } else {
+                int in_pending = 0;
+                for (sparse_node* q = sp->pending_head; q; q = q->next)
+                        if (q->next == nd) {
+                                q->next = nd->next;
+                                in_pending = 1;
+                                break;
+                        }
+                if (!in_pending) {
+                        if (nd->prev)
+                                nd->prev->next = nd->next;
+                        else
+                                sp->main_head = nd->next;
+                        if (nd->next)
+                                nd->next->prev = nd->prev;
+                        else
+                                sp->main_tail = nd->prev;
+                }
+        }
+        if (idx == sp->max_idx)
+                sparse_recompute_max(v);
+        free(nd->val);
+        free(nd);
+}
+
+/* merge sort a singly linked pending list */
+static sparse_node* merge_sort_nodes(sparse_node* head)
+{
+        if (!head || !head->next)
+                return head;
+        sparse_node *slow = head, *fast = head->next;
+        while (fast && fast->next) {
+                slow = slow->next;
+                fast = fast->next->next;
+        }
+        sparse_node* b = slow->next;
+        slow->next = NULL;
+        sparse_node* a = merge_sort_nodes(head);
+        b = merge_sort_nodes(b);
+        sparse_node dummy = {0};
+        sparse_node* t = &dummy;
+        while (a && b) {
+                if (a->idx <= b->idx) {
+                        t->next = a;
+                        a = a->next;
+                } else {
+                        t->next = b;
+                        b = b->next;
+                }
+                t = t->next;
+        }
+        t->next = a ? a : b;
+        return dummy.next;
+}
+
+/* merge pending into the sorted main list (doubly linked) */
+static void sparse_flush(var* v)
+{
+        var_sparse* sp = v->sparse;
+        if (!sp || !sp->dirty)
+                return;
+        sparse_node* p = merge_sort_nodes(sp->pending_head);
+        sp->pending_head = NULL;
+        sparse_node* m = sp->main_head;
+        sparse_node *head = NULL, *tail = NULL;
+        while (m || p) {
+                sparse_node* nd;
+                if (p && (!m || p->idx < m->idx)) {
+                        nd = p;
+                        p = p->next;
+                } else {
+                        nd = m;
+                        m = m->next;
+                }
+                nd->prev = tail;
+                nd->next = NULL;
+                if (tail)
+                        tail->next = nd;
+                else
+                        head = nd;
+                tail = nd;
+        }
+        sp->main_head = head;
+        sp->main_tail = tail;
+        sp->dirty = 0;
+}
+
+char* var_array_get(var* v, intmax_t idx)
+{
+        if (idx < 0)
+                idx += var_array_max(v) + 1;
+        if (idx < 0)
+                return NULL;
+        if (idx < (intmax_t)v->array_len && idx < (intmax_t)V_DENSE_MAX)
+                return v->array[idx];
+        sparse_node* nd = sparse_find(v, idx);
+        return nd ? nd->val : NULL;
+}
+
+void var_array_unset(var* v, intmax_t idx)
+{
+        if (idx < 0)
+                idx += var_array_max(v) + 1;
+        if (idx < 0)
+                return;
+        if (idx < (intmax_t)V_DENSE_MAX) {
+                if ((size_t)idx < v->array_len) {
+                        free(v->array[idx]);
+                        v->array[idx] = NULL;
+                        while (v->array_len && !v->array[v->array_len - 1])
+                                v->array_len--;
+                }
+                return;
+        }
+        sparse_delete(v, idx);
+}
+
+void var_array_clear(var* v)
+{
+        for (size_t i = 0; i < v->array_len; i++)
+                free(v->array[i]);
+        free(v->array);
+        v->array = NULL;
+        v->array_len = 0;
+        sparse_free(v->sparse);
+        v->sparse = NULL;
+}
+
+intmax_t var_array_max(var* v)
+{
+        intmax_t m = v->array_len ? (intmax_t)v->array_len - 1 : -1;
+        if (v->sparse && v->sparse->max_idx > m)
+                m = v->sparse->max_idx;
+        return m;
+}
+
+size_t var_array_count(var* v)
+{
+        size_t n = 0;
+        for (size_t i = 0; i < v->array_len; i++)
+                if (v->array[i])
+                        n++;
+        return n + (v->sparse ? v->sparse->count : 0);
+}
+
+void var_array_iter_init(var_array_iter* it, var* v)
+{
+        it->v = v;
+        it->pos = 0;
+        sparse_flush(v);
+        it->node = v->sparse ? v->sparse->main_head : NULL;
+}
+
+int var_array_iter_next(var_array_iter* it, intmax_t* idx, char** val)
+{
+        var* v = it->v;
+        while (it->pos < v->array_len) {
+                size_t i = it->pos++;
+                if (v->array[i]) {
+                        *idx = (intmax_t)i;
+                        *val = v->array[i];
+                        return 1;
+                }
+        }
+        if (it->node) {
+                sparse_node* nd = it->node;
+                it->node = nd->next;
+                *idx = nd->idx;
+                *val = nd->val;
+                return 1;
+        }
+        return 0;
+}
+
 var_scope* scope_new(var_scope* parent)
 {
         var_scope* s = xcalloc(1, sizeof(*s));
@@ -27,6 +321,7 @@ static void var_free(var* v)
         for (size_t i = 0; i < v->array_len; i++)
                 free(v->array[i]);
         free(v->array);
+        sparse_free(v->sparse);
         for (size_t i = 0; i < v->assoc_len; i++) {
                 free(v->assoc[i].key);
                 free(v->assoc[i].val);
@@ -244,7 +539,7 @@ int var_is_set(var_scope* s, const char* name)
         if (v->attrs & V_NAMEREF)
                 return 0; /* unresolved reference */
         if (v->attrs & V_ARRAY)
-                return v->array_len > 0;
+                return var_array_count(v) > 0;
         if (v->attrs & V_ASSOC)
                 return v->assoc_len > 0;
         return v->value != NULL;
@@ -261,11 +556,17 @@ void var_array_set(var* v, size_t idx, const char* val)
                 v->value = NULL;
                 v->array = NULL;
                 v->array_len = 0;
+                sparse_free(v->sparse);
+                v->sparse = NULL;
                 if (old) {
                         v->array_len = 1;
                         v->array = xcalloc(1, sizeof(char*));
                         v->array[0] = old;
                 }
+        }
+        if (idx >= V_DENSE_MAX) {
+                sparse_insert(v, (intmax_t)idx, val);
+                return;
         }
         if (idx >= v->array_len) {
                 size_t n = idx + 1;
@@ -298,6 +599,8 @@ void var_assoc_set(var* v, const char* key, const char* val)
                 free(v->array);
                 v->array = NULL;
                 v->array_len = 0;
+                sparse_free(v->sparse);
+                v->sparse = NULL;
                 v->attrs |= V_ASSOC;
                 v->attrs &= ~V_ARRAY;
         }
@@ -326,6 +629,8 @@ void var_clear(var* v)
         free(v->array);
         v->array = NULL;
         v->array_len = 0;
+        sparse_free(v->sparse);
+        v->sparse = NULL;
         for (size_t i = 0; i < v->assoc_len; i++) {
                 free(v->assoc[i].key);
                 free(v->assoc[i].val);

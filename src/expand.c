@@ -621,7 +621,7 @@ static void assign_named(shell* sh, pref* r, const char* value)
                                 sh_error(sh, 1, "bad array subscript: %s", subexp);
                         free(subexp);
                         if (idx < 0)
-                                idx += (intmax_t)v->array_len;
+                                idx += var_array_max(v) + 1;
                         if (idx < 0)
                                 sh_error(sh, 1, "%s: bad array subscript", r->name);
                         var_array_set(v, (size_t)idx, value);
@@ -702,9 +702,12 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
                         for (size_t i = 0; i < v->assoc_len; i++)
                                 pval_push(&r, v->assoc[i].val);
                 } else if (v->attrs & V_ARRAY) {
-                        for (size_t i = 0; i < v->array_len; i++)
-                                if (v->array[i])
-                                        pval_push(&r, v->array[i]);
+                        var_array_iter it;
+                        intmax_t ai;
+                        char* av;
+                        var_array_iter_init(&it, v);
+                        while (var_array_iter_next(&it, &ai, &av))
+                                pval_push(&r, av);
                 } else if (v->value) {
                         pval_push(&r, v->value);
                 }
@@ -847,9 +850,12 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
                         for (size_t i = 0; i < v->assoc_len; i++)
                                 pval_push(&r, v->assoc[i].val);
                 } else if (v->attrs & V_ARRAY) {
-                        for (size_t i = 0; i < v->array_len; i++)
-                                if (v->array[i])
-                                        pval_push(&r, v->array[i]);
+                        var_array_iter it;
+                        intmax_t ai;
+                        char* av;
+                        var_array_iter_init(&it, v);
+                        while (var_array_iter_next(&it, &ai, &av))
+                                pval_push(&r, av);
                 } else if (v->value) {
                         pval_push(&r, v->value);
                 }
@@ -872,10 +878,9 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
                                 sh_error(sh, 1, "bad array subscript: %s", subexp);
                         free(subexp);
                         if (v->attrs & V_ARRAY) {
-                                if (idx < 0)
-                                        idx += (intmax_t)v->array_len;
-                                if (idx >= 0 && (size_t)idx < v->array_len && v->array[idx])
-                                        pval_push(&r, v->array[idx]);
+                                char* av = var_array_get(v, idx);
+                                if (av)
+                                        pval_push(&r, av);
                         } else if (idx == 0 && v->value) {
                                 pval_push(&r, v->value);
                         }
@@ -885,8 +890,9 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
         }
 
         if (v->attrs & V_ARRAY) {
-                if (v->array_len && v->array[0])
-                        pval_push(&r, v->array[0]);
+                char* av = var_array_get(v, 0);
+                if (av)
+                        pval_push(&r, av);
         } else if (v->attrs & V_ASSOC) {
                 char* val = var_assoc_get(v, "0");
                 if (val)
@@ -1329,14 +1335,16 @@ static char* param_declaration(const char* name, var* vv)
         } else if (vv->attrs & V_ARRAY) {
                 sb_printf(&b, "declare -%s %s=(", attrs, name);
                 int first = 1;
-                for (size_t i = 0; i < vv->array_len; i++) {
-                        if (!vv->array[i])
-                                continue;
+                var_array_iter it;
+                intmax_t ai;
+                char* av;
+                var_array_iter_init(&it, vv);
+                while (var_array_iter_next(&it, &ai, &av)) {
                         if (!first)
                                 sb_putc(&b, ' ');
                         first = 0;
-                        sb_printf(&b, "[%zu]=\"", i);
-                        sb_dq_escape(&b, vv->array[i]);
+                        sb_printf(&b, "[%jd]=\"", ai);
+                        sb_dq_escape(&b, av);
                         sb_putc(&b, '"');
                 }
                 sb_puts(&b, ")");
@@ -1369,14 +1377,16 @@ static char* param_kv(var* vv)
                         sb_putc(&b, '"');
                 }
         } else if (vv->attrs & V_ARRAY) {
-                for (size_t i = 0; i < vv->array_len; i++) {
-                        if (!vv->array[i])
-                                continue;
+                var_array_iter it;
+                intmax_t ai;
+                char* av;
+                var_array_iter_init(&it, vv);
+                while (var_array_iter_next(&it, &ai, &av)) {
                         if (!first)
                                 sb_putc(&b, ' ');
                         first = 0;
-                        sb_printf(&b, "%zu \"", i);
-                        sb_dq_escape(&b, vv->array[i]);
+                        sb_printf(&b, "%jd \"", ai);
+                        sb_dq_escape(&b, av);
                         sb_putc(&b, '"');
                 }
         } else if (vv->value) {
@@ -1847,12 +1857,15 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                                         for (size_t k = 0; k < v->assoc_len; k++)
                                                 pval_push(&keys, v->assoc[k].key);
                                 } else if (v->attrs & V_ARRAY) {
-                                        for (size_t k = 0; k < v->array_len; k++)
-                                                if (v->array[k]) {
-                                                        char buf[32];
-                                                        snprintf(buf, sizeof(buf), "%zu", k);
-                                                        pval_push(&keys, buf);
-                                                }
+                                        var_array_iter it;
+                                        intmax_t ai;
+                                        char* av;
+                                        var_array_iter_init(&it, v);
+                                        while (var_array_iter_next(&it, &ai, &av)) {
+                                                char buf[32];
+                                                snprintf(buf, sizeof(buf), "%jd", ai);
+                                                pval_push(&keys, buf);
+                                        }
                                 } else if (v->value) {
                                         /* scalar counts as a one-element array */
                                         pval_push(&keys, "0");
@@ -3261,7 +3274,7 @@ void assign_name_value(shell* sh, const char* nref, const char* value)
                         intmax_t idx = arith_eval(sh, se, &err);
                         free(se);
                         if (idx < 0)
-                                idx += (intmax_t)v->array_len;
+                                idx += var_array_max(v) + 1;
                         if (idx < 0)
                                 idx = 0;
                         var_array_set(v, (size_t)idx, value);

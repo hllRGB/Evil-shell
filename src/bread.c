@@ -55,11 +55,7 @@ static int set_var_str(shell* sh, const char* name, const char* val)
 
 static void clear_var_array(var* v)
 {
-        for (size_t i = 0; i < v->array_len; i++)
-                free(v->array[i]);
-        free(v->array);
-        v->array = NULL;
-        v->array_len = 0;
+        var_array_clear(v);
 }
 
 static int is_ifs_ws_char(char c)

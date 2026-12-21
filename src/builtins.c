@@ -2954,11 +2954,7 @@ int bi_mapfile(shell* sh, int argc, char** argv)
         v->assigned = 1;
         if (origin == 0) {
                 /* bash replaces the array contents */
-                for (size_t i = 0; i < v->array_len; i++)
-                        free(v->array[i]);
-                free(v->array);
-                v->array = NULL;
-                v->array_len = 0;
+                var_array_clear(v);
         }
 
         int count = 0, skipped = 0;
@@ -3203,11 +3199,7 @@ static void dirs_sync(shell* sh)
         dirs_list(sh, &l);
         var* v = var_set(sh->scope, "DIRSTACK");
         if (v->attrs & V_ARRAY) {
-                for (size_t i = 0; i < v->array_len; i++)
-                        free(v->array[i]);
-                free(v->array);
-                v->array = NULL;
-                v->array_len = 0;
+                var_array_clear(v);
         } else {
                 free(v->value);
                 v->value = NULL;
@@ -3228,9 +3220,18 @@ void sh_dirstack_from_array(shell* sh)
         for (size_t i = 0; i < g_dirstack.len; i++)
                 free(g_dirstack.v[i]);
         g_dirstack.len = 0;
-        for (size_t i = v->array_len; i-- > 1;)
-                if (v->array[i])
-                        sv_push(&g_dirstack, xstrdup(v->array[i]));
+        strvec tmp;
+        sv_init(&tmp);
+        var_array_iter it;
+        intmax_t ai;
+        char* av;
+        var_array_iter_init(&it, v);
+        while (var_array_iter_next(&it, &ai, &av))
+                if (ai > 0)
+                        sv_push(&tmp, xstrdup(av));
+        for (size_t i = tmp.len; i-- > 0;)
+                sv_push(&g_dirstack, tmp.v[i]);
+        free(tmp.v);
 }
 
 static void dirs_print(shell* sh, int mode, int long_form)
@@ -3881,9 +3882,9 @@ int bi_help(shell* sh, int argc, char** argv)
 static const char* array_elem(shell* sh, const char* name, size_t idx)
 {
         var* v = var_find(sh->scope, name);
-        if (!v || !(v->attrs & V_ARRAY) || idx >= v->array_len)
+        if (!v || !(v->attrs & V_ARRAY))
                 return NULL;
-        return v->array[idx];
+        return var_array_get(v, (intmax_t)idx);
 }
 
 int bi_caller(shell* sh, int argc, char** argv)

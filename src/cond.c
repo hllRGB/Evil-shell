@@ -293,11 +293,11 @@ int shell_unary_special(shell* sh, const char* op, const char* arg, int* error)
                                         res = !err && idx == 0 && v->value != NULL;
                                 }
                         } else if (!strcmp(sub, "@") || !strcmp(sub, "*")) {
-                                res = v->array_len > 0;
+                                res = var_array_count(v) > 0;
                         } else {
                                 int err = 0;
                                 intmax_t idx = arith_eval(sh, sub, &err);
-                                res = !err && idx >= 0 && (size_t)idx < v->array_len && v->array[idx];
+                                res = !err && var_array_get(v, idx) != NULL;
                         }
                         free(sub);
                         return res;
@@ -404,11 +404,7 @@ static void set_rematch(shell* sh, const char* subject, regmatch_t* m, size_t nm
 {
         var* v = var_set(sh->scope, "BASH_REMATCH");
         v->attrs |= V_ARRAY;
-        for (size_t i = 0; i < v->array_len; i++) {
-                free(v->array[i]);
-                v->array[i] = NULL;
-        }
-        v->array_len = 0;
+        var_array_clear(v);
         size_t count = 0;
         for (size_t i = 0; i < nm; i++)
                 if (m[i].rm_so >= 0)
@@ -429,11 +425,7 @@ static void clear_rematch(shell* sh)
         var* v = var_find(sh->scope, "BASH_REMATCH");
         if (!v)
                 return;
-        for (size_t i = 0; i < v->array_len; i++) {
-                free(v->array[i]);
-                v->array[i] = NULL;
-        }
-        v->array_len = 0;
+        var_array_clear(v);
 }
 
 static int regex_test(shell* sh, const char* subject, const char* pat, const unsigned char* q,

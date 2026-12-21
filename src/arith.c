@@ -267,11 +267,7 @@ static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_asso
                 if (idx == 0)
                         s = v->value;
         } else if (has_idx || (v->attrs & V_ARRAY)) {
-                intmax_t i = idx;
-                if (i < 0)
-                        i += (intmax_t)v->array_len;
-                if (i >= 0 && (size_t)i < v->array_len)
-                        s = v->array[i];
+                s = var_array_get(v, idx);
         } else if (v->attrs & V_ASSOC) {
                 s = var_assoc_get(v, "0");
         } else {
@@ -309,7 +305,7 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
                 /* a subscripted assignment always makes an array (bash) */
                 intmax_t i = l->idx;
                 if (i < 0)
-                        i += (intmax_t)v->array_len;
+                        i += var_array_max(v) + 1;
                 if (i < 0)
                         return; /* out of range: no write (bash: bad subscript) */
                 if (v->attrs & V_ASSOC)

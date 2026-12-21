@@ -133,17 +133,19 @@ static void print_quoted(const char* s)
 /* the =([...]=...) part of an array/assoc value, if any */
 static void print_array_value(var* v)
 {
-        if ((v->attrs & V_ARRAY) && (v->array_len || v->assigned)) {
+        if ((v->attrs & V_ARRAY) && (var_array_count(v) || v->assigned)) {
                 printf("=(");
                 int first = 1;
-                for (size_t i = 0; i < v->array_len; i++) {
-                        if (!v->array[i])
-                                continue;
+                var_array_iter it;
+                intmax_t ai;
+                char* av;
+                var_array_iter_init(&it, v);
+                while (var_array_iter_next(&it, &ai, &av)) {
                         if (!first)
                                 putchar(' ');
                         first = 0;
-                        printf("[%zu]=", i);
-                        print_quoted(v->array[i]);
+                        printf("[%jd]=", ai);
+                        print_quoted(av);
                 }
                 printf(")");
         } else if ((v->attrs & V_ASSOC) && (v->assoc_len || v->assigned)) {
@@ -280,7 +282,7 @@ static int apply_attrs(shell* sh, var* v, int set_mask, int clear_mask)
                 warnx_("%s: cannot destroy array variables in this way", v->name);
                 return 1;
         }
-        if ((set_mask & V_ASSOC) && (v->attrs & V_ARRAY) && v->array_len > 0) {
+        if ((set_mask & V_ASSOC) && (v->attrs & V_ARRAY) && var_array_count(v) > 0) {
                 warnx_("%s: cannot convert indexed to associative array", v->name);
                 return 1;
         }
@@ -393,11 +395,11 @@ static int assign_to_var(shell* sh, var* v, const char* sub, int append, const c
                                 sh_error(sh, 1, "bad array subscript: %s", subexp);
                         free(subexp);
                         if (idx < 0)
-                                idx += (intmax_t)v->array_len;
+                                idx += var_array_max(v) + 1;
                         if (idx < 0)
                                 sh_error(sh, 1, "%s: bad array subscript", v->name);
                         if (append) {
-                                char* old = ((size_t)idx < v->array_len) ? v->array[idx] : NULL;
+                                char* old = var_array_get(v, idx);
                                 if (v->attrs & V_INTEGER) {
                                         strbuf eb;
                                         sb_init(&eb);
@@ -423,7 +425,7 @@ static int assign_to_var(shell* sh, var* v, const char* sub, int append, const c
                 }
         } else if (v->attrs & V_ARRAY) {
                 if (append)
-                        var_array_set(v, v->array_len, val);
+                        var_array_set(v, (size_t)(var_array_max(v) + 1), val);
                 else
                         var_array_set(v, 0, val);
         } else if (v->attrs & V_ASSOC) {
@@ -979,11 +981,7 @@ static void unset_element(shell* sh, var* v, const char* sub)
 {
         if (!(v->attrs & V_ASSOC) && (!strcmp(sub, "@") || !strcmp(sub, "*"))) {
                 /* bash: unset a[@] empties the whole indexed array */
-                for (size_t i = 0; i < v->array_len; i++)
-                        free(v->array[i]);
-                free(v->array);
-                v->array = NULL;
-                v->array_len = 0;
+                var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
                 char* subexp = expand_to_string(sh, sub);
                 for (size_t i = 0; i < v->assoc_len; i++) {
@@ -1002,15 +1000,9 @@ static void unset_element(shell* sh, var* v, const char* sub)
                 char* subexp = expand_to_string(sh, sub);
                 intmax_t idx = arith_eval(sh, subexp, &err);
                 free(subexp);
-                if (idx < 0)
-                        idx += (intmax_t)v->array_len;
-                if (idx >= 0 && (size_t)idx < v->array_len) {
-                        free(v->array[idx]);
-                        v->array[idx] = NULL;
-                        /* bash recomputes the max index after unset */
-                        while (v->array_len && !v->array[v->array_len - 1])
-                                v->array_len--;
-                }
+                /* handles the dense prefix, the sparse tail and the
+                 * recomputed max index */
+                var_array_unset(v, idx);
         }
 }
 
