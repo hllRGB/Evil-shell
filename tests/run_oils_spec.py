@@ -40,6 +40,12 @@ def cases(path):
         yield name, "".join(code)
 
 
+def self_skips_bash(code):
+    """Cases that exit early when $SH is bash cannot be compared against it."""
+    head = "\n".join(code.splitlines()[:3])
+    return "case $SH in" in head and "bash" in head and "exit" in head
+
+
 def is_terminal_only(path):
     with open(path, errors="replace") as f:
         head = f.read(4096)
@@ -79,6 +85,9 @@ def main():
         if is_terminal_only(path):
             continue
         for name, code in cases(path):
+            if self_skips_bash(code):
+                nskip += 1
+                continue
             d1 = tempfile.mkdtemp(dir=work)
             d2 = tempfile.mkdtemp(dir=work)
             script = os.path.join(d1, "case.sh")
