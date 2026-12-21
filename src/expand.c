@@ -715,9 +715,11 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
         }
 
         if (!sub && !strcmp(name, "LINENO")) {
-                /* always dynamic: the line of the command being executed */
+                /* always dynamic: the line of the command being executed,
+                 * or the triggering line inside a trap */
+                int line = sh->trap_lineno > 0 ? sh->trap_lineno : sh->current_line;
                 char lbuf[32];
-                snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line > 0 ? sh->current_line : 0);
+                snprintf(lbuf, sizeof(lbuf), "%d", line > 0 ? line : 0);
                 pval_push(&r, lbuf);
                 return r;
         }

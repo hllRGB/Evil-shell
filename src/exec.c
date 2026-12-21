@@ -2159,8 +2159,11 @@ static void run_err_trap(shell* sh)
                 return;
         int save = sh->last_status;
         int save_ignore = sh->errexit_ignore;
+        int save_line = sh->trap_lineno;
         sh->errexit_ignore++;
+        sh->trap_lineno = sh->current_line;
         sh_exec_text(sh, action);
+        sh->trap_lineno = save_line;
         sh->errexit_ignore = save_ignore;
         sh->last_status = save;
 }

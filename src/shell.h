@@ -179,6 +179,7 @@ typedef struct shell {
         int resume_top;   /* resume after arithmetic errors at top-level commands */
         int resume_abort; /* ... and after assignment-abort errors (file units) */
         int current_line; /* line of the command being executed */
+        int trap_lineno;  /* $LINENO inside a trap: the triggering line */
         pid_t shell_pgid;
         int tty_fd;
         sh_opt_save* opt_saves;
