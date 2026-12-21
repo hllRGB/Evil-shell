@@ -87,6 +87,25 @@ static int keyword_matches(const char* text, const char* kw)
         return *text == 0 && *kw == 0;
 }
 
+/* same comparison for a span that is not NUL-terminated */
+int keyword_span_matches(const char* text, size_t len, const char* kw)
+{
+        const char* end = text + len;
+        while (text < end && *kw) {
+                if (*text == '\\' && text + 1 < end && text[1] == '\n') {
+                        text += 2;
+                        continue;
+                }
+                if (*text != *kw)
+                        return 0;
+                text++;
+                kw++;
+        }
+        while (text + 1 < end && text[0] == '\\' && text[1] == '\n')
+                text += 2;
+        return text == end && *kw == 0;
+}
+
 static const char* scan_word_end(lexer* lx, const char* p, const char* end)
 {
         while (p < end) {

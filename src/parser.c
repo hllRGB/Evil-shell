@@ -198,6 +198,34 @@ static void expect_word(parser* p, const char* w)
         advance(p);
 }
 
+/* open keywords as terminators: the lexer may report them as EOF */
+static void term_open(parser* p, token_mask kws)
+{
+        p->term_mask |= kws;
+        p->lexer_mask &= ~kws;
+}
+
+/* is the current token one of the expected terminators? (word or EOF span) */
+static int term_is(parser* p, const char* w)
+{
+        if (p->tok.type == TOK_WORD)
+                return word_is(p->tok.text, w);
+        if (p->tok.type != TOK_EOF || p->tok.end <= p->tok.start)
+                return 0;
+        return keyword_span_matches(p->input + p->tok.start, p->tok.end - p->tok.start, w);
+}
+
+/* consume the terminator and read the next token (masks already set) */
+static void term_consume(parser* p)
+{
+        if (p->tok.type == TOK_EOF && p->tok.end > p->tok.start) {
+                p->lx.pos = p->tok.end;
+                next_token(p);
+        } else {
+                advance(p);
+        }
+}
+
 /* ---------- AST constructors ---------- */
 
 static command* new_cmd(parser* p, cmd_type t)
@@ -517,35 +545,56 @@ static command* parse_group(parser* p)
         return c;
 }
 
-static command* parse_if_impl(parser* p, int top)
+static command* parse_if_impl(parser* p, int top, int after_kw)
 {
         static const char* const stop_then[] = {"then", NULL};
         static const char* const stop_elif[] = {"elif", "else", "fi", NULL};
-        advance(p); /* if */
+        static const char* const stop_fi[] = {"fi", NULL};
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        if (!after_kw)
+                advance(p); /* if / elif */
+        term_open(p, TOK_THEN);
         stopset s1 = {stop_then, 0};
         command* cond = parse_list(p, &s1);
-        expect_word(p, "then");
+        if (!term_is(p, "then"))
+                perror_tok(p, &p->tok, "expected `then' but got %s", tok_name(&p->tok));
+        term_open(p, TOK_ELIF | TOK_ELSE | TOK_FI);
+        term_consume(p); /* then */
         stopset s2 = {stop_elif, 0};
         command* then_part = parse_list(p, &s2);
         command* c = new_cmd(p, CMD_IF);
         c->u.if_cmd.cond = cond;
         c->u.if_cmd.then_part = then_part;
         c->u.if_cmd.else_part = NULL;
-        if (is_word(&p->tok, "elif")) {
+        if (term_is(p, "elif")) {
                 /* the redirects after the shared fi belong to the whole if,
                  * so only the outermost call takes them */
-                c->u.if_cmd.else_part = parse_if_impl(p, 0);
+                if (p->tok.type == TOK_EOF) {
+                        p->lexer_mask = save_lex;
+                        p->term_mask = save_term;
+                        term_consume(p);
+                        c->u.if_cmd.else_part = parse_if_impl(p, 0, 1);
+                } else {
+                        c->u.if_cmd.else_part = parse_if_impl(p, 0, 0);
+                }
                 if (top)
                         parse_trailing_redirects(p, c);
+                p->lexer_mask = save_lex;
+                p->term_mask = save_term;
                 return c;
         }
-        if (is_word(&p->tok, "else")) {
-                static const char* const stop_fi[] = {"fi", NULL};
-                advance(p);
+        if (term_is(p, "else")) {
+                term_open(p, TOK_FI);
+                term_consume(p);
                 stopset s3 = {stop_fi, 0};
                 c->u.if_cmd.else_part = parse_list(p, &s3);
         }
-        expect_word(p, "fi");
+        if (!term_is(p, "fi"))
+                perror_tok(p, &p->tok, "expected `fi' but got %s", tok_name(&p->tok));
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
+        term_consume(p); /* fi */
         if (top)
                 parse_trailing_redirects(p, c);
         return c;
@@ -553,7 +602,7 @@ static command* parse_if_impl(parser* p, int top)
 
 static command* parse_if(parser* p)
 {
-        return parse_if_impl(p, 1);
+        return parse_if_impl(p, 1, 0);
 }
 
 static command* parse_loop(parser* p, int until)

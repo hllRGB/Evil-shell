@@ -128,6 +128,8 @@ void lexer_init(lexer* nonnull lx, arena* nonnull a, const char* nonnull input, 
 token lexer_next(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask);
 /* text of a reserved-word token, NULL for other tokens */
 const char* nullable token_keyword_text(token_type t);
+/* compare a raw span against a reserved word (ignores \\<newline>) */
+int keyword_span_matches(const char* nonnull text, size_t len, const char* nonnull kw);
 /* completed heredoc bodies (in order), consumed by parser */
 char* nullable lexer_pop_heredoc(lexer* nonnull lx);
 int lexer_has_heredocs(lexer* nonnull lx);
