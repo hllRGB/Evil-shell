@@ -1500,6 +1500,8 @@ typedef struct cwctx {
         int in_dq;
         int flags;
         int tilde_next;
+        const char* wbase; /* the text being compiled */
+        size_t wlen;
 } cwctx;
 
 static void compile_range(cwctx* c, const char* s, const char* end);
@@ -1571,6 +1573,8 @@ static void sub_cache_add(parser* p, const char* at, const char* end, command* a
         sc->v[sc->n++] = (sub_parse){at, end, ast, kind};
 }
 
+/* linear scan: fine for normal input. Deep nesting makes this O(n^2);
+ * switch to a pointer hash if that ever shows up in profiles. */
 static int sub_cache_find(parser* p, const char* at, unsigned kind, command** ast,
                           const char** end)
 {
@@ -1639,6 +1643,7 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
                                 size_t* close_out, command** ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
@@ -1648,11 +1653,13 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
         stopset ss = {stopw, 0};
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
                 return 0;
         }
         command* ast = parse_list(&sp, &ss);
         if (!is_word(&sp.tok, "}")) {
                 arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
                 return 0;
         }
         *close_out = inner_off + sp.tok.start;
@@ -1690,12 +1697,22 @@ static size_t parser_scan_funsub(void* owner, size_t start)
 {
         parser* p = owner;
         arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* ast = NULL;
         size_t inner = (start + 2 < p->len && p->input[start + 2] == '|') ? 3 : 2;
         int ok = parse_sub_ast_funsub(p, p->input + start, p->len - start, inner, &close, &ast);
-        arena_restore(p->a, cp);
-        return ok ? start + close + 1 : 0;
+        if (!ok) {
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return 0;
+        }
+        if (!p->subs) {
+                arena_restore(p->a, cp);
+                return start + close + 1;
+        }
+        sub_cache_add(p, p->input + start, p->input + start + close + 1, ast, 3);
+        return start + close + 1;
 }
 
 static int param_op_takes_word(const char* op)
@@ -1709,6 +1726,22 @@ static int param_op_takes_word(const char* op)
         if (strchr("-=?+", op[0]))
                 return 1;
         return 0;
+}
+
+/* absolute input position of S, when the compiled text is byte-identical
+ * to the token text (brace expansion may have copied it) */
+static const char* sub_abs(cwctx* c, const char* s)
+{
+        parser* p = c->p;
+        const char* toktext = p->tok.text;
+        if (!toktext || !c->wbase)
+                return NULL;
+        size_t tl = strlen(toktext);
+        if (c->wlen != tl || memcmp(c->wbase, toktext, tl) != 0)
+                return NULL;
+        if (s < c->wbase || s > c->wbase + c->wlen)
+                return NULL;
+        return p->input + p->tok.start + (size_t)(s - c->wbase);
 }
 
 static const char* compile_dollar(cwctx* c, const char* s, const char* end)
@@ -1747,10 +1780,8 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                 size_t close = 0;
                 command* ast = NULL;
                 /* reuse the AST from the boundary scan when possible */
-                const char* toktext = c->p->tok.text;
-                if (toktext && s >= toktext && s <= toktext + strlen(toktext)) {
-                        const char* at =
-                            c->p->input + c->p->tok.start + (size_t)(s - toktext);
+                const char* at = sub_abs(c, s);
+                if (at) {
                         const char* cend = NULL;
                         if (sub_cache_find(c->p, at, 0, &ast, &cend)) {
                                 word_part* part = cw_emit(c, WE_CMDSUB);
@@ -1776,6 +1807,18 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                 size_t inner = s[2] == '|' ? 3 : 2;
                 size_t close = 0;
                 command* ast = NULL;
+                /* reuse the AST from the boundary scan when possible */
+                const char* at = sub_abs(c, s);
+                if (at) {
+                        const char* cend = NULL;
+                        if (sub_cache_find(p, at, 3, &ast, &cend)) {
+                                word_part* part = cw_emit(c, WE_CMDSUB);
+                                part->u.cmdsub.ast = ast;
+                                if (s[2] == '|')
+                                        part->nofork = 1;
+                                return s + (size_t)(cend - at);
+                        }
+                }
                 if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast)) {
                         word_part* part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = ast;
@@ -1942,9 +1985,8 @@ static const char* compile_procsub(cwctx* c, const char* s, const char* end)
         size_t close = 0;
         command* ast = NULL;
         /* reuse the AST from the boundary scan when possible */
-        const char* toktext = c->p->tok.text;
-        if (toktext && s >= toktext && s <= toktext + strlen(toktext)) {
-                const char* at = c->p->input + c->p->tok.start + (size_t)(s - toktext);
+        const char* at = sub_abs(c, s);
+        if (at) {
                 const char* cend = NULL;
                 if (sub_cache_find(c->p, at, dir ? 2 : 1, &ast, &cend)) {
                         word_part* part = cw_emit(c, WE_PROCSUB);
@@ -2076,6 +2118,8 @@ static word* compile_word(parser* p, const char* text, size_t len, int flags)
             .in_dq = 0,
             .flags = flags,
             .tilde_next = (flags & WCF_TILDE) ? 1 : 0,
+            .wbase = text,
+            .wlen = len,
         };
         sb_init(&c.lit);
         compile_range(&c, text, text + len);
