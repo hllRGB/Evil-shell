@@ -1316,6 +1316,16 @@ static elem* parse_array_assign(parser* p)
 
 static command* parse_simple_command(parser* p)
 {
+        /* termchar model: separators are not accepted tokens, so the lexer
+         * returns an empty WORD whose *end is the terminator */
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        p->lexer_mask = TOK_WORD | TOK_IO_NUMBER | TOK_NEWLINE | TOK_LPAREN |
+                        TOK_LESS | TOK_GREAT | TOK_DLESS | TOK_DGREAT |
+                        TOK_LESSAND | TOK_GREATAND | TOK_LESSGREAT |
+                        TOK_DLESSDASH | TOK_TLESS | TOK_CLOBBER |
+                        TOK_AMP_GREAT | TOK_AMP_DGREAT;
+        p->term_mask = 0;
         elem *head = NULL, **tail = &head;
         int have_cmd = 0;
         for (;;) {
@@ -1331,6 +1341,13 @@ static command* parse_simple_command(parser* p)
                 }
                 if (p->tok.type == TOK_WORD) {
                         token cur = p->tok;
+                        if (cur.start == cur.end) {
+                                /* empty WORD: *end is the terminator */
+                                if (p->input[cur.end] == '(')
+                                        perror_tok(p, &p->tok,
+                                                   "syntax error near unexpected token `('");
+                                break;
+                        }
                         token pk = peek_token(p);
                         size_t curlen = strlen(cur.text);
                         if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}' &&
@@ -1376,6 +1393,10 @@ static command* parse_simple_command(parser* p)
                 }
                 break;
         }
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
+        if (p->tok.type == TOK_WORD && p->tok.start == p->tok.end)
+                next_token(p); /* re-read the terminator with the caller's masks */
         if (!head)
                 perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
         command* c = new_cmd(p, CMD_SIMPLE);

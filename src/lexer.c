@@ -426,6 +426,12 @@ token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
                 const char* we = scan_word_end(lx, wp, lx->input + lx->len);
                 size_t wlen = (size_t)(we - wp);
                 if (wlen == 0) {
+                        if (lexer_mask & TOK_WORD) {
+                                /* empty WORD: *end is the terminator */
+                                token tok = make_token(lx, TOK_WORD, start, start);
+                                tok.text = arena_strndup(lx->a, "", 0);
+                                return tok;
+                        }
                         /* stray byte we don't understand: consume it */
                         lx->pos++;
                         continue;
