@@ -8,12 +8,6 @@
 #include "param.h"
 #include "pattern.h"
 
-#include <dirent.h>
-#include <glob.h>
-#include <pwd.h>
-#include <wchar.h>
-#include <wctype.h>
-
 /* ================= xfields ================= */
 
 typedef struct xfield {

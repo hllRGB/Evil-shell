@@ -6,9 +6,6 @@
 #include "expand.h"
 #include "pattern.h"
 
-#include <regex.h>
-#include <sys/stat.h>
-
 typedef struct cctx {
         shell* sh;
         const char* p;

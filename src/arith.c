@@ -286,7 +286,7 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
         if (!l->v && l->name) {
                 char nbuf[256];
                 size_t n = l->name_len < sizeof(nbuf) - 1 ? l->name_len
-                                                         : sizeof(nbuf) - 1;
+                                                          : sizeof(nbuf) - 1;
                 memcpy(nbuf, l->name, n);
                 nbuf[n] = 0;
                 l->v = var_set(a->sh->scope, nbuf);
@@ -336,12 +336,12 @@ static aval a_primary(ap* a)
                 char sub[512];
                 int has_sub = a->t.sub != NULL;
                 size_t nl = a->t.name_len < sizeof(name) - 1 ? a->t.name_len
-                                                            : sizeof(name) - 1;
+                                                             : sizeof(name) - 1;
                 memcpy(name, a->t.name, nl);
                 name[nl] = 0;
                 if (has_sub) {
                         size_t sl = a->t.sub_len < sizeof(sub) - 1 ? a->t.sub_len
-                                                                  : sizeof(sub) - 1;
+                                                                   : sizeof(sub) - 1;
                         memcpy(sub, a->t.sub, sl);
                         sub[sl] = 0;
                 } else {
@@ -462,19 +462,32 @@ static int binop_prec(const char* op)
         if (c1 == '=' && strchr("+-*/%&^|", c0))
                 return 0; /* += -= ... are assignments, not binary ops */
         switch (c0) {
-        case '|': return c1 == '|' ? 1 : 3;
-        case '&': return c1 == '&' ? 2 : 5;
-        case '^': return 4;
-        case '=': return c1 == '=' ? 6 : 0;
-        case '!': return c1 == '=' ? 6 : 0;
-        case '<': return c1 == '<' ? 8 : 7;
-        case '>': return c1 == '>' ? 8 : 7;
-        case '+': return 9;
-        case '-': return 9;
-        case '*': return c1 == '*' ? 11 : 10;
-        case '/': return 10;
-        case '%': return 10;
-        default: return 0;
+        case '|':
+                return c1 == '|' ? 1 : 3;
+        case '&':
+                return c1 == '&' ? 2 : 5;
+        case '^':
+                return 4;
+        case '=':
+                return c1 == '=' ? 6 : 0;
+        case '!':
+                return c1 == '=' ? 6 : 0;
+        case '<':
+                return c1 == '<' ? 8 : 7;
+        case '>':
+                return c1 == '>' ? 8 : 7;
+        case '+':
+                return 9;
+        case '-':
+                return 9;
+        case '*':
+                return c1 == '*' ? 11 : 10;
+        case '/':
+                return 10;
+        case '%':
+                return 10;
+        default:
+                return 0;
         }
 }
 
@@ -523,8 +536,10 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                 if (l == INTMAX_MIN && r == -1)
                         return 0; /* bash: INTMAX_MIN % -1 == 0 */
                 return l % r;
-        case '+': return l + r;
-        case '-': return l - r;
+        case '+':
+                return l + r;
+        case '-':
+                return l - r;
         case '<':
                 if (c1 == '<')
                         return (intmax_t)((uintmax_t)l << r);
@@ -533,12 +548,18 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                 if (c1 == '>')
                         return l >> r;
                 return c1 == '=' ? l >= r : l > r;
-        case '=': return l == r;
-        case '!': return l != r;
-        case '&': return c1 == '&' ? (l && r) : (l & r);
-        case '^': return l ^ r;
-        case '|': return c1 == '|' ? (l || r) : (l | r);
-        default: return 0;
+        case '=':
+                return l == r;
+        case '!':
+                return l != r;
+        case '&':
+                return c1 == '&' ? (l && r) : (l & r);
+        case '^':
+                return l ^ r;
+        case '|':
+                return c1 == '|' ? (l || r) : (l | r);
+        default:
+                return 0;
         }
 }
 
@@ -547,12 +568,12 @@ static aval a_unary(ap* a)
         if (a_is_op(a, "!")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){ .val = !v.val };
+                return (aval){.val = !v.val};
         }
         if (a_is_op(a, "~")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){ .val = ~v.val };
+                return (aval){.val = ~v.val};
         }
         if (a_is_op(a, "+")) {
                 a_next(a);
@@ -561,7 +582,7 @@ static aval a_unary(ap* a)
         if (a_is_op(a, "-")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){ .val = -v.val };
+                return (aval){.val = -v.val};
         }
         if (a_is_op(a, "++") || a_is_op(a, "--")) {
                 int inc = a->t.op[0] == '+';
@@ -571,7 +592,7 @@ static aval a_unary(ap* a)
                         a->err = 1;
                 intmax_t nv = v.val + (inc ? 1 : -1);
                 assign_lval(a, &v, nv);
-                return (aval){ .val = nv };
+                return (aval){.val = nv};
         }
         return a_postfix(a);
 }
@@ -598,7 +619,7 @@ static aval a_binary(ap* a, int min_prec)
                         } else {
                                 aval r = a_binary(a, prec + 1);
                                 l.val = c0 == '&' ? (l.val && r.val)
-                                                 : (l.val || r.val);
+                                                  : (l.val || r.val);
                         }
                 } else {
                         aval r = a_binary(a, prec + (right ? 0 : 1));
@@ -608,7 +629,6 @@ static aval a_binary(ap* a, int min_prec)
         }
         return l;
 }
-
 
 static aval a_ternary(ap* a)
 {

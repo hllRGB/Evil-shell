@@ -4,8 +4,6 @@
 #include "brace.h"
 #include "param.h"
 
-#include <stdarg.h>
-
 typedef struct stopset {
         const char* const* words; /* NULL-terminated, may be NULL */
         const token_type* toks;   /* TOK_EOF-terminated, may be NULL */

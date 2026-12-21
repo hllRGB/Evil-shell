@@ -4,9 +4,6 @@
 #include "expand.h"
 #include "var.h"
 
-#include <inttypes.h>
-#include <wchar.h>
-
 static void utf8_put(strbuf* out, unsigned long v)
 {
         if (v < 0x80) {

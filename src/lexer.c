@@ -15,9 +15,21 @@ static int is_meta(char c)
 
 /* bytes that end the ordinary fast path of a word */
 static const unsigned char word_stop[256] = {
-        [' '] = 1,  ['\t'] = 1, ['\n'] = 1, [';'] = 1, ['&'] = 1,  ['|'] = 1,
-        ['('] = 1,  [')'] = 1,  ['<'] = 1,  ['>'] = 1, ['\\'] = 1, ['\''] = 1,
-        ['"'] = 1,  ['`'] = 1,  ['$'] = 1,
+    [' '] = 1,
+    ['\t'] = 1,
+    ['\n'] = 1,
+    [';'] = 1,
+    ['&'] = 1,
+    ['|'] = 1,
+    ['('] = 1,
+    [')'] = 1,
+    ['<'] = 1,
+    ['>'] = 1,
+    ['\\'] = 1,
+    ['\''] = 1,
+    ['"'] = 1,
+    ['`'] = 1,
+    ['$'] = 1,
 };
 
 static const char* scan_word_end(lexer* lx, const char* p, const char* end)

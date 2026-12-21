@@ -8,11 +8,6 @@
 #include "parser.h"
 #include "pattern.h"
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-
 static shell* g_sig_shell;
 
 shell* sh_current(void)
