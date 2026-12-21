@@ -211,14 +211,24 @@ static void cmd_render(strbuf* b, command* c)
                 }
                 break;
         case CMD_LIST:
-                cmd_render(b, c->u.list.left);
-                sb_puts(b, c->u.list.conn == CONN_AMP ? " & " : "; ");
-                cmd_render(b, c->u.list.right);
+                for (size_t i = 0; i < c->u.list.n; i++) {
+                        if (i)
+                                sb_puts(b, c->u.list.conns[i - 1] == CONN_AMP
+                                               ? " & "
+                                           : c->u.list.conns[i - 1] == CONN_NEWLINE
+                                               ? "\n"
+                                               : "; ");
+                        cmd_render(b, c->u.list.cmds[i]);
+                }
+                if (c->u.list.n && c->u.list.conns[c->u.list.n - 1] == CONN_AMP)
+                        sb_puts(b, " &");
                 break;
         case CMD_ANDOR:
-                cmd_render(b, c->u.andor.left);
-                sb_puts(b, c->u.andor.op == ANDOR_AND ? " && " : " || ");
-                cmd_render(b, c->u.andor.right);
+                for (size_t i = 0; i < c->u.andor.n; i++) {
+                        if (i)
+                                sb_puts(b, c->u.andor.ops[i - 1] == ANDOR_AND ? " && " : " || ");
+                        cmd_render(b, c->u.andor.cmds[i]);
+                }
                 break;
         case CMD_SUBSHELL:
                 sb_puts(b, "( ");
@@ -2270,20 +2280,6 @@ static int exec_async(shell* sh, command* c)
         return 0;
 }
 
-/* `a; b & c': only b is backgrounded; earlier list elements run normally */
-static int exec_bg_last(shell* sh, command* c)
-{
-        if (c && c->type == CMD_LIST && c->u.list.right) {
-                if (c->u.list.conn == CONN_AMP) {
-                        exec_bg_last(sh, c->u.list.left);
-                        return exec_async(sh, c->u.list.right);
-                }
-                exec_command(sh, c->u.list.left);
-                return exec_bg_last(sh, c->u.list.right);
-        }
-        return exec_async(sh, c);
-}
-
 /* ================= pipelines ================= */
 
 /* PIPESTATUS=(status of each pipeline element) */
@@ -3275,36 +3271,42 @@ static int exec_node_inner(shell* sh, command* c)
         case CMD_PIPELINE:
                 return exec_pipeline(sh, c);
         case CMD_ANDOR: {
-                int st;
-                sh->errexit_ignore++;
-                st = exec_catching_arith(sh, c->u.andor.left);
-                sh->errexit_ignore--;
-                if (c->u.andor.op == ANDOR_AND) {
-                        if (st == 0)
-                                st = exec_command(sh, c->u.andor.right);
-                } else {
-                        if (st != 0)
-                                st = exec_command(sh, c->u.andor.right);
+                int st = 0;
+                int skip = 0;
+                size_t n = c->u.andor.n;
+                for (size_t i = 0; i < n; i++) {
+                        if (!skip) {
+                                if (i + 1 < n) {
+                                        /* tested context: errexit is suppressed */
+                                        sh->errexit_ignore++;
+                                        st = exec_catching_arith(sh, c->u.andor.cmds[i]);
+                                        sh->errexit_ignore--;
+                                } else {
+                                        st = exec_command(sh, c->u.andor.cmds[i]);
+                                }
+                        }
+                        skip = 0;
+                        if (i + 1 < n) {
+                                if (c->u.andor.ops[i] == ANDOR_AND && st != 0)
+                                        skip = 1;
+                                else if (c->u.andor.ops[i] == ANDOR_OR && st == 0)
+                                        skip = 1;
+                        }
                 }
                 return st;
         }
         case CMD_LIST: {
-                int st;
-                if (c->u.list.conn == CONN_AMP) {
-                        st = exec_bg_last(sh, c->u.list.left);
-                        if (c->u.list.right)
-                                st = exec_command(sh, c->u.list.right);
-                        return st;
+                int st = 0;
+                for (size_t i = 0; i < c->u.list.n; i++) {
+                        if (c->u.list.conns[i] == CONN_AMP) {
+                                st = exec_async(sh, c->u.list.cmds[i]);
+                                continue;
+                        }
+                        if (c->top_list && sh->resume_top)
+                                st = exec_list_resume(sh, c->u.list.cmds[i]);
+                        else
+                                st = exec_command(sh, c->u.list.cmds[i]);
                 }
-                if (c->top_list && sh->resume_top) {
-                        st = exec_list_resume(sh, c->u.list.left);
-                        if (c->u.list.right)
-                                st = exec_command(sh, c->u.list.right);
-                        return st;
-                }
-                st = exec_command(sh, c->u.list.left);
-                if (c->u.list.right)
-                        st = exec_command(sh, c->u.list.right);
                 return st;
         }
         case CMD_SUBSHELL: {
@@ -3723,12 +3725,8 @@ static int exec_onecmd(shell* sh, command* c)
 {
         if (!c)
                 return 0;
-        if (c->type == CMD_LIST && c->u.list.conn != CONN_AMP) {
-                int st = exec_onecmd(sh, c->u.list.left);
-                if (sh->opt_onecmd)
-                        return st;
-                return exec_onecmd(sh, c->u.list.right);
-        }
+        if (c->type == CMD_LIST && c->u.list.n > 0 && c->u.list.conns[0] != CONN_AMP)
+                return exec_onecmd(sh, c->u.list.cmds[0]);
         return exec_command(sh, c);
 }
 
@@ -3771,10 +3769,8 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                 fflush(stdout);
                 ast_dump(c, stderr);
         }
-        if (c) {
-                for (command* q = c; q && q->type == CMD_LIST; q = q->u.list.left)
-                        q->top_list = 1;
-        }
+        if (c && c->type == CMD_LIST)
+                c->top_list = 1;
         int st = 0;
         if (!c) {
                 if (p.error[0]) {

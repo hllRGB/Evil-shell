@@ -254,21 +254,25 @@ static command* new_pipeline(parser* p, command** cmds, int n, unsigned char* am
         return c;
 }
 
-static command* new_andor(parser* p, command* l, command* r, andor_type op)
+static command* new_andor(parser* p, command** cmds, andor_type* ops, size_t n)
 {
         command* c = new_cmd(p, CMD_ANDOR);
-        c->u.andor.left = l;
-        c->u.andor.right = r;
-        c->u.andor.op = op;
+        c->u.andor.cmds = arena_alloc(p->a, n * sizeof(*cmds));
+        memcpy(c->u.andor.cmds, cmds, n * sizeof(*cmds));
+        c->u.andor.ops = arena_alloc(p->a, (n - 1) * sizeof(*ops));
+        memcpy(c->u.andor.ops, ops, (n - 1) * sizeof(*ops));
+        c->u.andor.n = n;
         return c;
 }
 
-static command* new_list(parser* p, command* l, command* r, conn_type conn)
+static command* new_list(parser* p, command** cmds, conn_type* conns, size_t n)
 {
         command* c = new_cmd(p, CMD_LIST);
-        c->u.list.left = l;
-        c->u.list.right = r;
-        c->u.list.conn = conn;
+        c->u.list.cmds = arena_alloc(p->a, n * sizeof(*cmds));
+        memcpy(c->u.list.cmds, cmds, n * sizeof(*cmds));
+        c->u.list.conns = arena_alloc(p->a, n * sizeof(*conns));
+        memcpy(c->u.list.conns, conns, n * sizeof(*conns));
+        c->u.list.n = n;
         return c;
 }
 
@@ -1113,15 +1117,27 @@ static command* parse_pipeline(parser* p)
 
 static command* parse_and_or(parser* p)
 {
-        command* left = parse_pipeline(p);
-        while (p->tok.type == TOK_AND_AND || p->tok.type == TOK_OR_OR) {
-                andor_type op = p->tok.type == TOK_AND_AND ? ANDOR_AND : ANDOR_OR;
+        command** cmds = NULL;
+        andor_type* ops = NULL;
+        size_t n = 0, cap = 0;
+        for (;;) {
+                command* c = parse_pipeline(p);
+                if (n == cap) {
+                        cap = cap ? cap * 2 : 8;
+                        cmds = xrealloc(cmds, cap * sizeof(*cmds));
+                        ops = xrealloc(ops, cap * sizeof(*ops));
+                }
+                cmds[n++] = c;
+                if (p->tok.type != TOK_AND_AND && p->tok.type != TOK_OR_OR)
+                        break;
+                ops[n - 1] = p->tok.type == TOK_AND_AND ? ANDOR_AND : ANDOR_OR;
                 advance(p);
                 skip_newlines(p);
-                command* right = parse_pipeline(p);
-                left = new_andor(p, left, right, op);
         }
-        return left;
+        command* r = n == 1 ? cmds[0] : new_andor(p, cmds, ops, n);
+        free(cmds);
+        free(ops);
+        return r;
 }
 
 static command* parse_list(parser* p, const stopset* stop)
@@ -1129,36 +1145,45 @@ static command* parse_list(parser* p, const stopset* stop)
         skip_newlines(p);
         if (at_stop(p, stop))
                 return NULL;
-        command* left = parse_and_or(p);
+        command** cmds = NULL;
+        conn_type* conns = NULL;
+        size_t n = 0, cap = 0;
         for (;;) {
+                command* c = parse_and_or(p);
+                if (n == cap) {
+                        cap = cap ? cap * 2 : 8;
+                        cmds = xrealloc(cmds, cap * sizeof(*cmds));
+                        conns = xrealloc(conns, cap * sizeof(*conns));
+                }
+                cmds[n] = c;
+                conn_type conn = CONN_SEMI;
                 if (p->tok.type == TOK_SEMI) {
+                        conn = CONN_SEMI;
                         advance(p);
-                        skip_newlines(p);
-                        if (at_stop(p, stop))
-                                break;
-                        command* right = parse_and_or(p);
-                        left = new_list(p, left, right, CONN_SEMI);
                 } else if (p->tok.type == TOK_AMP) {
+                        conn = CONN_AMP;
                         advance(p);
-                        skip_newlines(p);
-                        if (at_stop(p, stop)) {
-                                left = new_list(p, left, NULL, CONN_AMP);
-                                break;
-                        }
-                        command* right = parse_and_or(p);
-                        left = new_list(p, left, right, CONN_AMP);
                 } else if (p->tok.type == TOK_NEWLINE) {
+                        conn = CONN_NEWLINE;
                         advance(p);
-                        skip_newlines(p);
-                        if (at_stop(p, stop))
-                                break;
-                        command* right = parse_and_or(p);
-                        left = new_list(p, left, right, CONN_NEWLINE);
                 } else {
+                        conns[n++] = CONN_SEMI;
                         break;
                 }
+                conns[n++] = conn;
+                skip_newlines(p);
+                if (at_stop(p, stop))
+                        break;
         }
-        return left;
+        command* r;
+        if (n == 1 && conns[0] != CONN_AMP) {
+                r = cmds[0];
+        } else {
+                r = new_list(p, cmds, conns, n);
+        }
+        free(cmds);
+        free(conns);
+        return r;
 }
 
 /* ---------- simple command ---------- */

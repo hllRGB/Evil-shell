@@ -171,14 +171,14 @@ struct command {
                         int negate;
                 } pipeline;
                 struct {
-                        command* left;
-                        command* right;
-                        andor_type op;
+                        command** cmds;
+                        andor_type* ops; /* n-1 operators */
+                        size_t n;
                 } andor;
                 struct {
-                        command* left;
-                        command* right;
-                        conn_type conn;
+                        command** cmds;
+                        conn_type* conns; /* n connectors (the last may be &) */
+                        size_t n;
                 } list;
                 struct {
                         command* sub;

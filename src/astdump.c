@@ -172,14 +172,24 @@ static void dump_cmd(FILE* o, command* c, int d)
                 }
                 break;
         case CMD_ANDOR:
-                fprintf(o, "(andor %s\n", c->u.andor.op == ANDOR_AND ? "&&" : "||");
-                dump_body(o, c->u.andor.left, d + 1);
-                dump_body(o, c->u.andor.right, d + 1);
+                fprintf(o, "(andor n=%zu\n", c->u.andor.n);
+                for (size_t i = 0; i < c->u.andor.n; i++) {
+                        dump_cmd(o, c->u.andor.cmds[i], d + 1);
+                        if (i + 1 < c->u.andor.n) {
+                                ind(o, d + 1);
+                                fputs(c->u.andor.ops[i] == ANDOR_AND ? "&&\n" : "||\n", o);
+                        }
+                }
                 break;
         case CMD_LIST:
-                fprintf(o, "(list conn=%s\n", conn_name(c->u.list.conn));
-                dump_body(o, c->u.list.left, d + 1);
-                dump_body(o, c->u.list.right, d + 1);
+                fprintf(o, "(list n=%zu\n", c->u.list.n);
+                for (size_t i = 0; i < c->u.list.n; i++) {
+                        dump_cmd(o, c->u.list.cmds[i], d + 1);
+                        if (c->u.list.conns[i] != CONN_SEMI || i + 1 == c->u.list.n) {
+                                ind(o, d + 1);
+                                fprintf(o, "%s\n", conn_name(c->u.list.conns[i]));
+                        }
+                }
                 break;
         case CMD_SUBSHELL:
                 fputs("(subshell\n", o);
