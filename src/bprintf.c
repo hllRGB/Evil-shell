@@ -408,6 +408,12 @@ int bi_printf(shell* sh, int argc, char** argv)
                                         } else {
                                                 tval = time(NULL);
                                         }
+                                        /* the shell variable wins over the
+                                         * environment, exported or not */
+                                        const char* tz = var_get_str(sh->scope, "TZ");
+                                        if (tz)
+                                                setenv("TZ", tz, 1);
+                                        tzset();
                                         struct tm tmv;
                                         localtime_r(&tval, &tmv);
                                         char tbuf[512];
@@ -416,8 +422,8 @@ int bi_printf(shell* sh, int argc, char** argv)
                                                 tl = (size_t)prec;
                                         if (tl) {
                                                 if (width > 0)
-                                                        sb_printf(&out, "%*s",
-                                                                  left ? -width : width, tbuf);
+                                                        sb_printf(&out, left ? "%-*.*s" : "%*.*s",
+                                                                  width, (int)tl, tbuf);
                                                 else
                                                         sb_putn(&out, tbuf, tl);
                                         }
