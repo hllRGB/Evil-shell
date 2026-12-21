@@ -9,9 +9,10 @@ typedef struct atok {
                AT_NAME,
                AT_OP } type;
         intmax_t num;
-        char name[256];
-        char sub[512];
-        int has_sub;
+        const char* name; /* span into the expression text */
+        size_t name_len;
+        const char* sub; /* NULL = no subscript */
+        size_t sub_len;
         char op[4];
 } atok;
 
@@ -32,7 +33,8 @@ typedef struct aval {
         char* key;
         int has_idx;
         intmax_t idx;
-        char name[128]; /* pending lvalue name when v is unset */
+        const char* name; /* pending lvalue name when v is unset */
+        size_t name_len;
 } aval;
 
 static intmax_t a_comma(ap* a);
@@ -59,9 +61,10 @@ static void a_next(ap* a)
 {
         while (*a->p == ' ' || *a->p == '\t' || *a->p == '\n')
                 a->p++;
-        a->t.has_sub = 0;
-        a->t.sub[0] = 0;
-        a->t.name[0] = 0;
+        a->t.name = NULL;
+        a->t.name_len = 0;
+        a->t.sub = NULL;
+        a->t.sub_len = 0;
         a->t.op[0] = 0;
 
         char c = *a->p;
@@ -75,10 +78,11 @@ static void a_next(ap* a)
                 a->p++;
                 if (*a->p == '{') {
                         const char* q = a->p + 1;
-                        size_t k = 0;
-                        while (*q && *q != '}' && k < sizeof(a->t.name) - 1)
-                                a->t.name[k++] = *q++;
-                        a->t.name[k] = 0;
+                        const char* ns = q;
+                        while (*q && *q != '}')
+                                q++;
+                        a->t.name = ns;
+                        a->t.name_len = (size_t)(q - ns);
                         if (*q == '}')
                                 q++;
                         a->p = q;
@@ -160,13 +164,11 @@ static void a_next(ap* a)
         }
 
         if (isalpha((unsigned char)c) || c == '_') {
-                size_t k = 0;
-                while (isalnum((unsigned char)*a->p) || *a->p == '_') {
-                        if (k < sizeof(a->t.name) - 1)
-                                a->t.name[k++] = *a->p;
+                const char* ns = a->p;
+                while (isalnum((unsigned char)*a->p) || *a->p == '_')
                         a->p++;
-                }
-                a->t.name[k] = 0;
+                a->t.name = ns;
+                a->t.name_len = (size_t)(a->p - ns);
                 if (*a->p == '[') {
                         const char* start = a->p + 1;
                         const char* q = start;
@@ -193,12 +195,8 @@ static void a_next(ap* a)
                                 }
                                 q++;
                         }
-                        size_t n = (size_t)(q - start);
-                        if (n >= sizeof(a->t.sub))
-                                n = sizeof(a->t.sub) - 1;
-                        memcpy(a->t.sub, start, n);
-                        a->t.sub[n] = 0;
-                        a->t.has_sub = 1;
+                        a->t.sub = start;
+                        a->t.sub_len = (size_t)(q - start);
                         if (*q == ']')
                                 q++;
                         a->p = q;
@@ -285,8 +283,14 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
 {
         if (a->noeval)
                 return;
-        if (!l->v && l->name[0])
-                l->v = var_set(a->sh->scope, l->name);
+        if (!l->v && l->name) {
+                char nbuf[256];
+                size_t n = l->name_len < sizeof(nbuf) - 1 ? l->name_len
+                                                         : sizeof(nbuf) - 1;
+                memcpy(nbuf, l->name, n);
+                nbuf[n] = 0;
+                l->v = var_set(a->sh->scope, nbuf);
+        }
         var* v = l->v;
         if (!v)
                 return;
@@ -330,9 +334,21 @@ static aval a_primary(ap* a)
         if (a->t.type == AT_NAME) {
                 char name[256];
                 char sub[512];
-                int has_sub = a->t.has_sub;
-                snprintf(name, sizeof(name), "%s", a->t.name);
-                snprintf(sub, sizeof(sub), "%s", a->t.sub);
+                int has_sub = a->t.sub != NULL;
+                size_t nl = a->t.name_len < sizeof(name) - 1 ? a->t.name_len
+                                                            : sizeof(name) - 1;
+                memcpy(name, a->t.name, nl);
+                name[nl] = 0;
+                if (has_sub) {
+                        size_t sl = a->t.sub_len < sizeof(sub) - 1 ? a->t.sub_len
+                                                                  : sizeof(sub) - 1;
+                        memcpy(sub, a->t.sub, sl);
+                        sub[sl] = 0;
+                } else {
+                        sub[0] = 0;
+                }
+                const char* name_span = a->t.name;
+                size_t name_span_len = a->t.name_len;
                 a_next(a);
                 var* v = var_find(a->sh->scope, name);
                 if (has_sub) {
@@ -355,7 +371,8 @@ static aval a_primary(ap* a)
                         if (!v) {
                                 /* do not create on plain reference; only on assignment */
                                 r.lval = 1;
-                                snprintf(r.name, sizeof(r.name), "%s", name);
+                                r.name = name_span;
+                                r.name_len = name_span_len;
                                 r.val = 0;
                                 return r;
                         }
@@ -396,7 +413,8 @@ static aval a_primary(ap* a)
                         }
                         /* unset variable: plain reference is 0 and does not create it */
                         r.lval = 1;
-                        snprintf(r.name, sizeof(r.name), "%s", name);
+                        r.name = name_span;
+                        r.name_len = name_span_len;
                         r.val = 0;
                         return r;
                 }

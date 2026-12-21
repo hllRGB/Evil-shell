@@ -55,10 +55,16 @@ var* var_find_local_raw(var_scope* s, const char* name)
 {
         if (!s)
                 return NULL;
-        unsigned long h = hash_str(name) % s->nbuckets;
+        unsigned long hh = hash_str(name);
+        if (s->cache && s->cache_hash == hh && strcmp(s->cache->name, name) == 0)
+                return s->cache;
+        unsigned long h = hh % s->nbuckets;
         for (var* v = s->buckets[h]; v; v = v->next)
-                if (strcmp(v->name, name) == 0)
+                if (strcmp(v->name, name) == 0) {
+                        s->cache = v;
+                        s->cache_hash = hh;
                         return v;
+                }
         return NULL;
 }
 
@@ -206,6 +212,8 @@ void var_remove(var_scope* s, const char* name)
                 if (strcmp((*pp)->name, name) == 0) {
                         var* v = *pp;
                         *pp = v->next;
+                        if (s->cache == v)
+                                s->cache = NULL;
                         var_free(v);
                         s->count--;
                         return;
