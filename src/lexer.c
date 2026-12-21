@@ -259,8 +259,9 @@ static int op_match(lexer* lx, const char* op)
         return 1;
 }
 
-token lexer_next(lexer* lx)
+token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
 {
+        token_mask accept = lexer_mask | term_mask;
         for (;;) {
                 /* skip blanks, line continuations, comments */
                 for (;;) {
@@ -349,6 +350,8 @@ token lexer_next(lexer* lx)
                 token_type tt = TOK_NONE;
                 if (!procsub)
                         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+                                if (((accept >> ops[i].t) & 1u) == 0u)
+                                        continue;
                                 if (op_match(lx, ops[i].op)) {
                                         tt = ops[i].t;
                                         matched = 1;

@@ -15,14 +15,14 @@ static void next_token(parser* p)
                 p->tok = p->peeked;
                 p->have_peek = 0;
         } else {
-                p->tok = lexer_next(&p->lx);
+                p->tok = lexer_next(&p->lx, p->lexer_mask, p->term_mask);
         }
 }
 
 static token peek_token(parser* p)
 {
         if (!p->have_peek) {
-                p->peeked = lexer_next(&p->lx);
+                p->peeked = lexer_next(&p->lx, p->lexer_mask, p->term_mask);
                 p->have_peek = 1;
         }
         return p->peeked;
@@ -1856,6 +1856,8 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->len = len;
         p->braceexpand = 1;
         p->nest_max = 5000;
+        p->lexer_mask = TOK_ALL;
+        p->term_mask = TOK_ALL;
         lexer_init(&p->lx, a, input, len);
         if (base_line > 1)
                 p->lx.line = base_line; /* line numbers inherit from the caller */

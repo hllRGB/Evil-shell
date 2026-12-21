@@ -40,6 +40,9 @@ typedef enum {
 /* a set of tokens, built by OR-ing token_type values */
 typedef uint64_t token_mask;
 
+/* every token allowed (the default until a construct narrows it) */
+#define TOK_ALL (~(token_mask)0)
+
 typedef struct token {
         token_type type;
         char* text; /* WORD / IO_NUMBER raw text (arena) */
@@ -86,7 +89,9 @@ typedef struct lexer {
 } lexer;
 
 void lexer_init(lexer* nonnull lx, arena* nonnull a, const char* nonnull input, size_t len);
-token lexer_next(lexer* nonnull lx);
+/* lexer_mask: tokens the caller accepts; term_mask: tokens that end the
+ * current construct. A token only needs to be in their union. */
+token lexer_next(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask);
 /* completed heredoc bodies (in order), consumed by parser */
 char* nullable lexer_pop_heredoc(lexer* nonnull lx);
 int lexer_has_heredocs(lexer* nonnull lx);
