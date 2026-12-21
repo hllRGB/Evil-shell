@@ -21,11 +21,11 @@ test:
 	cmake --build --preset release
 	cmake --preset asan -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset asan
-	@set +e; \
+	@/usr/bin/time -v sh -c 'set +e; \
 	cmake --build --preset release --target check & p1=$$!; \
 	cmake --build --preset asan --target check & p2=$$!; \
 	wait $$p1; s1=$$?; wait $$p2; s2=$$?; \
-	[ $$s1 -eq 0 ] && [ $$s2 -eq 0 ]
+	[ $$s1 -eq 0 ] && [ $$s2 -eq 0 ]'
 	cmake --preset dev
 	cmake --build --preset dev --target scan-build
 
