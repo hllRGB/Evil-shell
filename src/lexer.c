@@ -201,7 +201,30 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                 } else if (c == '\'') {
                         p = scan_skip_sq(p, end);
                 } else if (c == '"') {
-                        p = scan_skip_dq(p, end);
+                        const char* q = scan_skip_dq(p, end);
+                        /* register command substitutions inside the quotes:
+                         * the dq scanner finds the end without the hook */
+                        for (const char* t = p + 1; t + 1 < q;) {
+                                if (*t == '\\') {
+                                        t += 2;
+                                        continue;
+                                }
+                                if (*t == '$' && t[1] == '(' &&
+                                    !(t + 2 < q && t[2] == '(') && lx->scan_cmdsub) {
+                                        size_t start = (size_t)(t - lx->input);
+                                        size_t r = lx->scan_cmdsub(lx->owner, start);
+                                        if (r > start && r <= lx->len) {
+                                                t = lx->input + r;
+                                                continue;
+                                        }
+                                }
+                                if (*t == '`') {
+                                        t = scan_skip_bt(t, q);
+                                        continue;
+                                }
+                                t++;
+                        }
+                        p = q;
                 } else if (c == '`') {
                         p = scan_skip_bt(p, end);
                 } else if (c == '$') {
