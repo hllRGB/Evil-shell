@@ -67,10 +67,10 @@ static void xf_putc(xfields* x, int c, int quoted)
         xfield* f = &x->v[x->len - 1];
         xf_grow(f, 1);
         f->s[f->len] = (char)c;
-        f->q[f->len] = (unsigned char)(quoted ? 1 : 0);
+        f->q[f->len] = (unsigned char)quoted;
         f->len++;
         f->s[f->len] = '\0'; /* keep it NUL-terminated */
-        if (quoted)
+        if (quoted == 1)
                 f->has_quoted = 1;
 }
 
@@ -105,7 +105,7 @@ static void xf_putn(xfields* x, const char* s, const unsigned char* q, size_t n)
         f->len += n;
         f->s[f->len] = '\0';
         for (size_t i = 0; i < n; i++)
-                if (q[i]) {
+                if (q[i] == 1) {
                         f->has_quoted = 1;
                         break;
                 }
@@ -538,6 +538,7 @@ typedef struct expctx {
         int assign_mode;
         int no_procsub;
         int force_dq; /* every part is treated as quoted (inside "${...}") */
+        int oparg;    /* expanding a ${x:-word} operand: literals may split */
 } expctx;
 
 static void register_procsub_fd(shell* sh, int fd)
@@ -986,9 +987,12 @@ static void remove_suffix(shell* sh, char** sp, const char* pat, const unsigned 
 
 static void sb_put_repl(strbuf* out, const char* repl, const char* match, size_t mlen)
 {
+        /* bash expands the replacement like an unquoted word and then
+         * lets strcreplace() handle \& and \\: net effect, a backslash
+         * quotes the next character, and an unquoted & is the match. */
         for (const char* p = repl; *p; p++) {
-                if (*p == '\\' && p[1] == '&') {
-                        sb_putc(out, '&');
+                if (*p == '\\' && p[1]) {
+                        sb_putc(out, p[1]);
                         p++;
                 } else if (*p == '&') {
                         sb_putn(out, match, mlen);
@@ -1510,7 +1514,9 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                                 /* splice the word into the field stream, keeping
                                  * its field structure and quote provenance */
                                 int save_fdq = e->force_dq;
+                                int save_oparg = e->oparg;
                                 e->force_dq = e->in_dq || e->force_dq;
+                                e->oparg = 1;
                                 if (argword) {
                                         expand_parts(e, argword->parts);
                                         if (argword->explicit_empty)
@@ -1520,6 +1526,7 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                                         expand_text(&sub, inner + i, inner + n);
                                 }
                                 e->force_dq = save_fdq;
+                                e->oparg = save_oparg;
                                 pval_free(v);
                                 *at = *star = 0;
                                 *emitted = 1;
@@ -2416,7 +2423,9 @@ static void expand_text(expctx* e, const char* p, const char* end)
                                 continue;
                         }
                 }
-                xf_putc(e->xf, c, e->in_dq);
+                /* 2 = literal source text: glob-active but never split */
+                xf_putc(e->xf, c,
+                        (e->in_dq || e->force_dq) ? 1 : (e->oparg ? 0 : 2));
                 if (e->assign_mode && (c == ':' || c == '='))
                         e->tilde_next = 1;
                 else
@@ -2444,7 +2453,7 @@ static void split_one(shell* sh, xfield* f, xfields* out)
         /* no unquoted separator: the field itself is the result (move it) */
         size_t sep = len;
         for (size_t i = 0; i < len; i++) {
-                if (!f->q[i] && s[i] && strchr(ifs, s[i])) {
+                if (f->q[i] == 0 && s[i] && strchr(ifs, s[i])) {
                         sep = i;
                         break;
                 }
@@ -2494,7 +2503,7 @@ static void split_one(shell* sh, xfield* f, xfields* out)
 static int has_glob_chars(xfield* f)
 {
         for (size_t i = 0; i < f->len; i++) {
-                if (f->q[i])
+                if (f->q[i] == 1)
                         continue;
                 if (f->s[i] == '*' || f->s[i] == '?' || f->s[i] == '[')
                         return 1;
@@ -2513,7 +2522,7 @@ static char* make_glob_pattern(xfield* f)
         sb_init(&b);
         for (size_t i = 0; i < f->len; i++) {
                 char c = f->s[i];
-                if (f->q[i]) {
+                if (f->q[i] == 1) {
                         if (c == '\\' || c == '*' || c == '?' || c == '[' || c == ']')
                                 sb_putc(&b, '\\');
                         sb_putc(&b, c);
@@ -2532,7 +2541,8 @@ static int cmp_str(const void* a, const void* b)
 static int field_has_extglob(const xfield* f)
 {
         for (size_t i = 0; i + 1 < f->len; i++)
-                if (!f->q[i] && strchr("?*+@!", f->s[i]) && !f->q[i + 1] && f->s[i + 1] == '(')
+                if (f->q[i] != 1 && strchr("?*+@!", f->s[i]) && f->q[i + 1] != 1 &&
+                    f->s[i + 1] == '(')
                         return 1;
         return 0;
 }
@@ -2860,6 +2870,11 @@ static void glob_field(shell* sh, xfield* f, strvec* out)
         }
         if ((sh->shopt_extglob && field_has_extglob(f)) || sh->shopt_nocaseglob ||
             sh->shopt_globstar) {
+                /* the walker only knows 0/1: literal source text is
+                 * glob-active, i.e. unquoted */
+                for (size_t i = 0; i < f->len; i++)
+                        if (f->q[i] == 2)
+                                f->q[i] = 0;
                 strvec res;
                 sv_init(&res);
                 glob_walk(sh, f->s, f->q, "", &res, 0);
@@ -3058,8 +3073,14 @@ static void expand_parts(expctx* e, word_part* parts)
                 e->in_dq = (parts->quoted || e->force_dq) ? 1 : 0;
                 switch (parts->type) {
                 case WE_LITERAL:
-                        for (size_t i = 0; i < parts->u.lit.len; i++)
-                                xf_putc(e->xf, parts->u.lit.text[i], parts->quoted);
+                        for (size_t i = 0; i < parts->u.lit.len; i++) {
+                                char lc = parts->u.lit.text[i];
+                                /* 2 = literal source text: glob-active but
+                                 * never split */
+                                xf_putc(e->xf, lc,
+                                        (parts->quoted || e->in_dq) ? 1
+                                                                   : (e->oparg ? 0 : 2));
+                        }
                         break;
                 case WE_PARAM:
                         expand_param_part(e, parts);
@@ -3212,7 +3233,7 @@ static char* pattern_from_xfields(xfields* xf, unsigned char** qmask)
                 }
                 for (size_t j = 0; j < xf->v[i].len; j++) {
                         sb_putc(&b, xf->v[i].s[j]);
-                        q[k++] = xf->v[i].q[j];
+                        q[k++] = xf->v[i].q[j] == 1;
                 }
         }
         q[k] = 0;

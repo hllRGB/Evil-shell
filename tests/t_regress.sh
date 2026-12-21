@@ -1109,4 +1109,9 @@ echo "== glob: empty field with glob options =="
 ( shopt -s nocaseglob; x=; echo "[$x]" )
 ( shopt -s extglob; x=; echo "[$x]" )
 
+echo "== split: literal words are never split =="
+( IFS='.-'; printf '<%s>' /tmp/some.file-name; echo )
+( x=; IFS=' '; printf '<%s>' ${x:-a b}; echo )
+( x=; IFS=' '; printf '<%s>' "${x:-a b}"; echo )
+
 echo done
