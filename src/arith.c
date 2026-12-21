@@ -99,7 +99,7 @@ static void a_next(ap* a)
                 const char* r = q;
                 intmax_t base = 0;
                 while (isdigit((unsigned char)*r))
-                        base = base * 10 + (*r++ - '0');
+                        base = (intmax_t)((uintmax_t)base * 10 + (uintmax_t)(*r++ - '0'));
                 if (*r == '#' && r > q) {
                         /* validate the base like bash (C integer constant) */
                         char bbuf[32];
@@ -125,7 +125,7 @@ static void a_next(ap* a)
                                         a->err = 1;
                                         break;
                                 }
-                                v = v * base + d;
+                                v = (intmax_t)((uintmax_t)v * (uintmax_t)base + (uintmax_t)d);
                                 any = 1;
                                 r++;
                         }
@@ -139,8 +139,10 @@ static void a_next(ap* a)
                 if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
                         q += 2;
                         while (isxdigit((unsigned char)*q)) {
-                                v = v * 16 + (isdigit((unsigned char)*q) ? *q - '0'
-                                                                         : tolower((unsigned char)*q) - 'a' + 10);
+                                v = (intmax_t)((uintmax_t)v * 16
+                                               + (uintmax_t)(isdigit((unsigned char)*q)
+                                                                     ? *q - '0'
+                                                                     : tolower((unsigned char)*q) - 'a' + 10));
                                 q++;
                         }
                 } else if (q[0] == '0' && isdigit((unsigned char)q[1])) {
@@ -148,12 +150,12 @@ static void a_next(ap* a)
                         while (isdigit((unsigned char)*q)) {
                                 if (*q > '7')
                                         a->err = 1;
-                                v = v * 8 + (*q - '0');
+                                v = (intmax_t)((uintmax_t)v * 8 + (uintmax_t)(*q - '0'));
                                 q++;
                         }
                 } else {
                         while (isdigit((unsigned char)*q)) {
-                                v = v * 10 + (*q - '0');
+                                v = (intmax_t)((uintmax_t)v * 10 + (uintmax_t)(*q - '0'));
                                 q++;
                         }
                 }
@@ -498,8 +500,8 @@ static intmax_t ipow(intmax_t b, intmax_t e)
         intmax_t r = 1;
         while (e) {
                 if (e & 1)
-                        r *= b;
-                b *= b;
+                        r = (intmax_t)((uintmax_t)r * (uintmax_t)b);
+                b = (intmax_t)((uintmax_t)b * (uintmax_t)b);
                 e >>= 1;
         }
         return r;
@@ -517,7 +519,7 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                         }
                         return ipow(l, r);
                 }
-                return l * r;
+                return (intmax_t)((uintmax_t)l * (uintmax_t)r);
         case '/':
                 if (r == 0) {
                         if (!a->err && !a->noeval)
@@ -537,9 +539,9 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                         return 0; /* bash: INTMAX_MIN % -1 == 0 */
                 return l % r;
         case '+':
-                return l + r;
+                return (intmax_t)((uintmax_t)l + (uintmax_t)r);
         case '-':
-                return l - r;
+                return (intmax_t)((uintmax_t)l - (uintmax_t)r);
         case '<':
                 if (c1 == '<')
                         return (intmax_t)((uintmax_t)l << r);
@@ -582,7 +584,7 @@ static aval a_unary(ap* a)
         if (a_is_op(a, "-")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){.val = -v.val};
+                return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val)};
         }
         if (a_is_op(a, "++") || a_is_op(a, "--")) {
                 int inc = a->t.op[0] == '+';
