@@ -709,12 +709,13 @@ static void exec_command_vector(shell* sh, char** argv, char** envp)
                         sb_printf(&b, "%s/%s", dir, cmd);
                         execve(b.s, argv, envp);
                         int ee = errno;
-                        sb_free(&b);
                         if (ee == ENOEXEC) {
                                 e = ee;
                                 enoexec = xstrdup(b.s);
+                                sb_free(&b);
                                 break;
                         }
+                        sb_free(&b);
                         if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
                                 e = ee;
                 }

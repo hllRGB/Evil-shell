@@ -1083,4 +1083,17 @@ declare -n r=x; test -R r; echo "R-r=$?"; test -R x; echo "R-x=$?"
 unset -n r
 test -t abc; echo "t=$?"
 
+echo "== exec: ENOEXEC fallback keeps the path =="
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_en
+printf 'echo ran\n' > ${TMPDIR:-/tmp}/evil_regress_en/noshebang
+chmod +x ${TMPDIR:-/tmp}/evil_regress_en/noshebang
+( PATH=${TMPDIR:-/tmp}/evil_regress_en:$PATH; noshebang; echo "st=$?" )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_en
+
+echo "== parse: array subscript with blanks is one word =="
+a[5 + 1]=x
+echo "${a[6]-unset}"
+a[5 / 1]=y
+echo "${a[5]-unset}"
+
 echo done

@@ -106,11 +106,71 @@ int keyword_span_matches(const char* text, size_t len, const char* kw)
         return text == end && *kw == 0;
 }
 
+/* is an assignment word acceptable after T? (subset of bash's rule) */
+static int assign_ok_after(token_type t)
+{
+        switch (t) {
+        case TOK_NONE:
+        case TOK_NEWLINE:
+        case TOK_SEMI:
+        case TOK_AMP:
+        case TOK_AND_AND:
+        case TOK_OR_OR:
+        case TOK_PIPE:
+        case TOK_PIPE_AMP:
+        case TOK_LPAREN:
+        case TOK_LBRACE:
+                return 1;
+        default:
+                return 0;
+        }
+}
+
 static const char* scan_word_end(lexer* lx, const char* p, const char* end)
 {
+        const char* wstart = p;
         while (p < end) {
                 unsigned char c = (unsigned char)*p;
                 if (!word_stop[c]) {
+                        if (c == '[' && assign_ok_after(lx->last_tok)) {
+                                /* name[sub]=: the subscript may contain blanks */
+                                int ident = p > wstart &&
+                                            (isalpha((unsigned char)*wstart) || *wstart == '_');
+                                for (const char* t = wstart; ident && t < p; t++)
+                                        if (!(isalnum((unsigned char)*t) || *t == '_'))
+                                                ident = 0;
+                                if (ident) {
+                                        const char* q = p + 1;
+                                        int depth = 1;
+                                        while (q < end && depth > 0) {
+                                                char d = *q;
+                                                if (d == '\\' && q + 1 < end) {
+                                                        q += 2;
+                                                        continue;
+                                                }
+                                                if (d == '\'') {
+                                                        q = scan_skip_sq(q, end);
+                                                        continue;
+                                                }
+                                                if (d == '"') {
+                                                        q = scan_skip_dq(q, end);
+                                                        continue;
+                                                }
+                                                if (d == '[')
+                                                        depth++;
+                                                else if (d == ']')
+                                                        depth--;
+                                                if (depth > 0)
+                                                        q++;
+                                        }
+                                        if (depth == 0 && q + 1 < end &&
+                                            (q[1] == '=' || (q[1] == '+' && q + 2 < end &&
+                                                             q[2] == '='))) {
+                                                p = q + 1;
+                                                continue;
+                                        }
+                                }
+                        }
                         if (lx->extglob && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
                             p + 1 < end && p[1] == '(') {
                                 /* extglob pattern: no '#' comment handling inside */
@@ -322,7 +382,7 @@ static token make_token(lexer* lx, token_type t, size_t start, size_t end)
         return tok;
 }
 
-token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
+static token lexer_next_impl(lexer* lx, token_mask lexer_mask, token_mask term_mask)
 {
         token_mask accept = lexer_mask | term_mask;
         for (;;) {
@@ -495,4 +555,11 @@ token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
                 }
                 return tok;
         }
+}
+
+token lexer_next(lexer* lx, token_mask lexer_mask, token_mask term_mask)
+{
+        token t = lexer_next_impl(lx, lexer_mask, term_mask);
+        lx->last_tok = t.type;
+        return t;
 }
