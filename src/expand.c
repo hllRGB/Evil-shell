@@ -2415,6 +2415,23 @@ static void split_one(shell* sh, xfield* f, xfields* out)
         int ifsp = 0;
         int emitted = 0;
 
+        /* no unquoted separator: the field itself is the result (move it) */
+        size_t sep = len;
+        for (size_t i = 0; i < len; i++) {
+                if (!f->q[i] && s[i] && strchr(ifs, s[i])) {
+                        sep = i;
+                        break;
+                }
+        }
+        if (sep == len) {
+                if (len == 0 && !f->has_quoted)
+                        return;
+                xf_new_field(out);
+                out->v[out->len - 1] = *f;
+                memset(f, 0, sizeof(*f));
+                return;
+        }
+
         for (size_t i = 0; i < len; i++) {
                 if (f->q[i] || !s[i] || !strchr(ifs, s[i]))
                         continue;
@@ -2795,17 +2812,27 @@ static void finish_fields(shell* sh, xfields* xf, int flags, strvec* out)
                 for (size_t i = 0; i < xf->len; i++)
                         split_one(sh, &xf->v[i], &split);
         } else {
+                int any = 0;
                 for (size_t i = 0; i < xf->len; i++) {
                         xfield* f = &xf->v[i];
                         if (f->len == 0 && !f->has_quoted)
                                 continue;
-                        xf_new_field(&split);
-                        xf_putn(&split, f->s, f->q, f->len);
-                        if (f->has_quoted)
-                                xf_mark_quoted(&split);
+                        any = 1;
+                        if (flags & XF_GLOB) {
+                                glob_field(sh, f, out);
+                        } else {
+                                sv_push_owned(out, field_literal(f));
+                        }
                 }
-                if (split.len == 0)
-                        xf_new_field(&split);
+                if (!any) {
+                        if (flags & XF_GLOB) {
+                                xfield empty = {0};
+                                glob_field(sh, &empty, out);
+                        } else {
+                                sv_push(out, xstrdup(""));
+                        }
+                }
+                return;
         }
         for (size_t i = 0; i < split.len; i++) {
                 if (flags & XF_GLOB)
