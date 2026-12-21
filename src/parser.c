@@ -6,7 +6,7 @@
 
 typedef struct stopset {
         const char* const* words; /* NULL-terminated, may be NULL */
-        const token_type* toks;   /* TOK_EOF-terminated, may be NULL */
+        const token_type* toks;   /* TOK_NONE-terminated, may be NULL */
 } stopset;
 
 static void next_token(parser* p)
@@ -80,6 +80,8 @@ static const char* tok_name(const token* t)
 {
         static char buf[160];
         switch (t->type) {
+        case TOK_NONE:
+                return "none";
         case TOK_EOF:
                 return "end of file";
         case TOK_NEWLINE:
@@ -170,7 +172,7 @@ static int at_stop(parser* p, const stopset* s)
                         if (is_word(&p->tok, *w))
                                 return 1;
         if (s->toks)
-                for (const token_type* t = s->toks; *t != TOK_EOF; t++)
+                for (const token_type* t = s->toks; *t != TOK_NONE; t++)
                         if (p->tok.type == *t)
                                 return 1;
         return 0;
@@ -459,7 +461,7 @@ static int null_list(const command* c)
 
 static command* parse_subshell(parser* p)
 {
-        static const token_type stop[] = {TOK_RPAREN, TOK_EOF};
+        static const token_type stop[] = {TOK_RPAREN, TOK_NONE};
         advance(p); /* ( */
         stopset ss = {NULL, stop};
         command* sub = parse_list(p, &ss);
@@ -773,7 +775,7 @@ static command* parse_case(parser* p)
 
         case_clause *head = NULL, **tail = &head;
         static const char* const stopw[] = {"esac", NULL};
-        static const token_type stopt[] = {TOK_DSEMI, TOK_SEMI_AND, TOK_DSEMI_AND, TOK_EOF};
+        static const token_type stopt[] = {TOK_DSEMI, TOK_SEMI_AND, TOK_DSEMI_AND, TOK_NONE};
         while (!is_word(&p->tok, "esac")) {
                 if (p->tok.type == TOK_EOF)
                         perror_tok(p, &p->tok, "unexpected end of file in case");
@@ -1426,7 +1428,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 return 1;
         }
 
-        static const token_type stop[] = {TOK_RPAREN, TOK_EOF};
+        static const token_type stop[] = {TOK_RPAREN, TOK_NONE};
         stopset ss = {NULL, stop};
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);

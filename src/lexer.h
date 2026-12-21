@@ -4,34 +4,37 @@
 
 #include "util.h"
 
+/* one bit per token: masks are plain ORs of these values.
+ * TOK_NONE is the only zero value and the terminator of token arrays. */
 typedef enum {
-        TOK_EOF = 0,
-        TOK_NEWLINE,
-        TOK_WORD,
-        TOK_IO_NUMBER,
-        TOK_SEMI,     /* ; */
-        TOK_AMP,      /* & */
-        TOK_AND_AND,  /* && */
-        TOK_OR_OR,    /* || */
-        TOK_PIPE,     /* | */
-        TOK_PIPE_AMP, /* |& */
-        TOK_LPAREN,
-        TOK_RPAREN,
-        TOK_LESS,       /* < */
-        TOK_GREAT,      /* > */
-        TOK_DLESS,      /* << */
-        TOK_DGREAT,     /* >> */
-        TOK_LESSAND,    /* <& */
-        TOK_GREATAND,   /* >& */
-        TOK_LESSGREAT,  /* <> */
-        TOK_DLESSDASH,  /* <<- */
-        TOK_TLESS,      /* <<< */
-        TOK_CLOBBER,    /* >| */
-        TOK_AMP_GREAT,  /* &> */
-        TOK_AMP_DGREAT, /* &>> */
-        TOK_DSEMI,      /* ;; */
-        TOK_SEMI_AND,   /* ;& */
-        TOK_DSEMI_AND,  /* ;;& */
+        TOK_NONE = 0,
+        TOK_EOF = 1u << 0,
+        TOK_NEWLINE = 1u << 1,
+        TOK_WORD = 1u << 2,
+        TOK_IO_NUMBER = 1u << 3,
+        TOK_SEMI = 1u << 4,     /* ; */
+        TOK_AMP = 1u << 5,      /* & */
+        TOK_AND_AND = 1u << 6,  /* && */
+        TOK_OR_OR = 1u << 7,    /* || */
+        TOK_PIPE = 1u << 8,     /* | */
+        TOK_PIPE_AMP = 1u << 9, /* |& */
+        TOK_LPAREN = 1u << 10,
+        TOK_RPAREN = 1u << 11,
+        TOK_LESS = 1u << 12,       /* < */
+        TOK_GREAT = 1u << 13,      /* > */
+        TOK_DLESS = 1u << 14,      /* << */
+        TOK_DGREAT = 1u << 15,     /* >> */
+        TOK_LESSAND = 1u << 16,    /* <& */
+        TOK_GREATAND = 1u << 17,   /* >& */
+        TOK_LESSGREAT = 1u << 18,  /* <> */
+        TOK_DLESSDASH = 1u << 19,  /* <<- */
+        TOK_TLESS = 1u << 20,      /* <<< */
+        TOK_CLOBBER = 1u << 21,    /* >| */
+        TOK_AMP_GREAT = 1u << 22,  /* &> */
+        TOK_AMP_DGREAT = 1u << 23, /* &>> */
+        TOK_DSEMI = 1u << 24,      /* ;; */
+        TOK_SEMI_AND = 1u << 25,   /* ;& */
+        TOK_DSEMI_AND = 1u << 26,  /* ;;& */
 } token_type;
 
 typedef struct token {

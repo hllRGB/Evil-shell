@@ -346,7 +346,7 @@ token lexer_next(lexer* lx)
                     {")", TOK_RPAREN},
                 };
                 int matched = 0;
-                token_type tt = TOK_EOF;
+                token_type tt = TOK_NONE;
                 if (!procsub)
                         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
                                 if (op_match(lx, ops[i].op)) {
