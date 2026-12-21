@@ -377,7 +377,8 @@ static void reset_subshell(shell* sh)
         /* trapped signals are reset in subshells, but stay visible to
          * `trap -p'; ignored signals stay ignored */
         for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].action && sh->traps[i].action[0])
+                if (sh->traps[i].action && sh->traps[i].action[0] &&
+                    !(sh->traps[i].sig == TRAP_ERR && sh->opt_errtrace))
                         sh->traps[i].reset = 1;
         /* the job list stays visible (`jobs' in a subshell lists it, like
          * bash), but those processes are not children: waitpid fails */
@@ -3786,10 +3787,12 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
         /* always accept extglob syntax: the option may be enabled later in
          * the same input (bash parses incrementally), and expansion still
          * honors the runtime setting */
-        parser_init_at(&p, a, text, strlen(text), line_base, 1);
+        sub_cache subs = {0};
+        parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
         p.nest_max = nest_limit(sh);
         p.braceexpand = sh->opt_braceexpand;
         command* c = parse_script(&p);
+        free(subs.v); /* only needed while parsing/compiling */
         if (c && getenv("EVIL_DUMP_AST")) {
                 fflush(stdout);
                 ast_dump(c, stderr);

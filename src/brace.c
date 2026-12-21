@@ -744,7 +744,9 @@ char** brace_expand(arena* a, const char* text, size_t len, size_t* n_out)
 
         if (!memchr(text, '{', len)) {
                 char** out = br_alloc(&ctx, sizeof(char*));
-                out[0] = arena_strndup(a, text, len);
+                /* no brace: keep the caller's pointer (no copy, and it
+                 * preserves identities for the sub-parse cache) */
+                out[0] = (char*)text;
                 *n_out = 1;
                 return out;
         }

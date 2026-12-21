@@ -1545,6 +1545,47 @@ static word_part* cw_emit(cwctx* c, we_type t)
         return part;
 }
 
+/* ---- sub-parse cache (shared by nested parsers) ---- */
+
+static size_t sub_cache_mark(parser* p)
+{
+        return p->subs ? p->subs->n : 0;
+}
+
+static void sub_cache_rewind(parser* p, size_t n)
+{
+        if (p->subs)
+                p->subs->n = n;
+}
+
+static void sub_cache_add(parser* p, const char* at, const char* end, command* ast,
+                          unsigned kind)
+{
+        sub_cache* sc = p->subs;
+        if (!sc)
+                return;
+        if (sc->n == sc->cap) {
+                sc->cap = sc->cap ? sc->cap * 2 : 8;
+                sc->v = xrealloc(sc->v, sc->cap * sizeof(*sc->v));
+        }
+        sc->v[sc->n++] = (sub_parse){at, end, ast, kind};
+}
+
+static int sub_cache_find(parser* p, const char* at, unsigned kind, command** ast,
+                          const char** end)
+{
+        sub_cache* sc = p->subs;
+        if (!sc)
+                return 0;
+        for (size_t i = 0; i < sc->n; i++)
+                if (sc->v[i].at == at && sc->v[i].kind == kind) {
+                        *ast = sc->v[i].ast;
+                        *end = sc->v[i].end;
+                        return 1;
+                }
+        return 0;
+}
+
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real
  * parser. On failure the arena is rewound to the checkpoint, so the caller
  * can fall back to raw text. */
@@ -1552,8 +1593,10 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                          size_t* close_out, int script_mode, command** ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
         parser sp;
-        parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
+        parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
+                       p->subs);
         sp.braceexpand = p->braceexpand;
         command* ast = NULL;
 
@@ -1561,6 +1604,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 ast = parse_script(&sp);
                 if (!ast && sp.error[0]) {
                         arena_restore(p->a, cp);
+                        sub_cache_rewind(p, cache_n);
                         return 0;
                 }
                 *close_out = len;
@@ -1573,6 +1617,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         sp.term_mask = TOK_RPAREN | TOK_EOF;
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
                 return 0;
         }
         /* the first token was read before the masks were set, so the stop
@@ -1581,6 +1626,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         if (!(sp.tok.type == TOK_RPAREN ||
               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
                 arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
                 return 0;
         }
         *close_out = inner_off + sp.tok.start;
@@ -1594,7 +1640,8 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
 {
         arena_checkpoint cp = arena_save(p->a);
         parser sp;
-        parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob);
+        parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
+                       p->subs);
         sp.braceexpand = p->braceexpand;
         sp.lx.funsub_mode = 1;
         static const char* const stopw[] = {"}", NULL};
@@ -1619,11 +1666,23 @@ static size_t parser_scan_cmdsub(void* owner, size_t start)
 {
         parser* p = owner;
         arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* ast = NULL;
         int ok = parse_sub_ast(p, p->input + start, p->len - start, 2, &close, 0, &ast);
-        arena_restore(p->a, cp);
-        return ok ? start + close + 1 : 0;
+        if (!ok) {
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return 0;
+        }
+        if (!p->subs) {
+                /* no shared cache: keep the throw-away behavior */
+                arena_restore(p->a, cp);
+                return start + close + 1;
+        }
+        unsigned kind = p->input[start] == '$' ? 0 : (p->input[start] == '<' ? 1 : 2);
+        sub_cache_add(p, p->input + start, p->input + start + close + 1, ast, kind);
+        return start + close + 1;
 }
 
 /* lexer hook: same for the ${ command; } form */
@@ -1687,6 +1746,19 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                 }
                 size_t close = 0;
                 command* ast = NULL;
+                /* reuse the AST from the boundary scan when possible */
+                const char* toktext = c->p->tok.text;
+                if (toktext && s >= toktext && s <= toktext + strlen(toktext)) {
+                        const char* at =
+                            c->p->input + c->p->tok.start + (size_t)(s - toktext);
+                        const char* cend = NULL;
+                        if (sub_cache_find(c->p, at, 0, &ast, &cend)) {
+                                word_part* part = cw_emit(c, WE_CMDSUB);
+                                part->u.cmdsub.ast = ast;
+                                /* map back into this text (it can be a copy) */
+                                return s + (size_t)(cend - at);
+                        }
+                }
                 if (parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
                         word_part* part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = ast;
@@ -1869,6 +1941,18 @@ static const char* compile_procsub(cwctx* c, const char* s, const char* end)
         int dir = *s == '>' ? 1 : 0;
         size_t close = 0;
         command* ast = NULL;
+        /* reuse the AST from the boundary scan when possible */
+        const char* toktext = c->p->tok.text;
+        if (toktext && s >= toktext && s <= toktext + strlen(toktext)) {
+                const char* at = c->p->input + c->p->tok.start + (size_t)(s - toktext);
+                const char* cend = NULL;
+                if (sub_cache_find(c->p, at, dir ? 2 : 1, &ast, &cend)) {
+                        word_part* part = cw_emit(c, WE_PROCSUB);
+                        part->u.procsub.direction = dir;
+                        part->u.procsub.ast = ast;
+                        return s + (size_t)(cend - at);
+                }
+        }
         if (parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
                 word_part* part = cw_emit(c, WE_PROCSUB);
                 part->u.procsub.direction = dir;
@@ -2004,16 +2088,17 @@ static word* compile_word(parser* p, const char* text, size_t len, int flags)
 
 void parser_init(parser* p, arena* a, const char* input, size_t len)
 {
-        parser_init_at(p, a, input, len, 1, 0);
+        parser_init_at(p, a, input, len, 1, 0, NULL);
 }
 
 void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base_line,
-                    int extglob)
+                    int extglob, sub_cache* subs)
 {
         memset(p, 0, sizeof(*p));
         p->a = a;
         p->input = input;
         p->len = len;
+        p->subs = subs; /* before the first token is read */
         p->braceexpand = 1;
         p->nest_max = 5000;
         p->lexer_mask = TOK_DEFAULT;
