@@ -878,7 +878,8 @@ static int declare_core(shell* sh, int argc, char** argv, int local_mode, int ex
                         status = 1;
                         continue;
                 }
-                if ((set_mask & V_NAMEREF) && v->value) {
+                /* bash ignores the other flags when -p has names */
+                if (!print_mode && (set_mask & V_NAMEREF) && v->value) {
                         if (!valid_ref_target(v->value)) {
                                 warnx_("declare: `%s': invalid variable name for name reference", v->value);
                                 status = 1;
@@ -896,7 +897,7 @@ static int declare_core(shell* sh, int argc, char** argv, int local_mode, int ex
                 int sm = set_mask;
                 if (readonly_mode)
                         sm &= ~(V_ARRAY | V_ASSOC); /* bash only marks readonly */
-                if (apply_attrs(sh, v, sm, clear_mask))
+                if (!print_mode && apply_attrs(sh, v, sm, clear_mask))
                         status = 1;
                 if (print_mode)
                         print_decl(v);
