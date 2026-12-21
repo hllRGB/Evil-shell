@@ -248,9 +248,12 @@ static void spec_put(char* spec, int* n, char c)
 }
 
 /* bash printf: an argument beginning with ' or " evaluates to the
- * numeric value of the following character */
-static intmax_t printf_num_arg(const char* arg)
+ * numeric value of the following character. Trailing garbage sets *err
+ * (the value is still used), like bash. */
+static intmax_t printf_num_arg(const char* arg, int* err, int uns)
 {
+        if ((arg[0] == '\'' || arg[0] == '"') && !arg[1])
+                return 0; /* lone quote: zero code point */
         if ((arg[0] == '\'' || arg[0] == '"') && arg[1]) {
                 mbstate_t st;
                 memset(&st, 0, sizeof(st));
@@ -260,7 +263,16 @@ static intmax_t printf_num_arg(const char* arg)
                         return (unsigned char)arg[1];
                 return (intmax_t)wc;
         }
-        return strtoimax(arg, NULL, 0);
+        char* end = NULL;
+        errno = 0;
+        intmax_t v = uns ? (intmax_t)strtoumax(arg, &end, 0) : strtoimax(arg, &end, 0);
+        if (end == arg) {
+                *err = 1;
+                return 0;
+        }
+        if (errno == ERANGE || (end && *end))
+                *err = 1;
+        return v;
 }
 
 int bi_printf(shell* sh, int argc, char** argv)
@@ -270,6 +282,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                 return 2;
         }
         int argi = 1;
+        int num_err = 0;
         const char* varname = NULL;
         while (argi < argc) {
                 const char* a = argv[argi];
@@ -484,21 +497,29 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 q_backslash(&out, arg);
                                 break;
                         case 'd':
-                        case 'i':
+                        case 'i': {
+                                int nerr = 0;
+                                intmax_t nv = printf_num_arg(arg, &nerr, 0);
+                                num_err |= nerr;
                                 spec[n++] = 'j';
                                 spec[n++] = 'd';
                                 spec[n] = 0;
-                                sb_printf(&out, spec, printf_num_arg(arg));
+                                sb_printf(&out, spec, nv);
                                 break;
+                        }
                         case 'u':
                         case 'o':
                         case 'x':
-                        case 'X':
+                        case 'X': {
+                                int nerr = 0;
+                                intmax_t nv = printf_num_arg(arg, &nerr, 1);
+                                num_err |= nerr;
                                 spec[n++] = 'j';
                                 spec[n++] = conv;
                                 spec[n] = 0;
-                                sb_printf(&out, spec, (uintmax_t)printf_num_arg(arg));
+                                sb_printf(&out, spec, (uintmax_t)nv);
                                 break;
+                        }
                         case 'c':
                         case 'C':
                                 /* bash prints the first byte for %C too */
@@ -568,5 +589,5 @@ done:
                 clearerr(stdout);
                 return 1;
         }
-        return 0;
+        return num_err ? 1 : 0;
 }
