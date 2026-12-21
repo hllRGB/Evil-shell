@@ -3565,8 +3565,14 @@ static int exec_simple(shell* sh, command* c)
                         sh->scope = temp->parent;
                         scope_free(temp);
                 }
-                free(sh->last_arg);
-                sh->last_arg = xstrdup(words.v[words.len - 1]);
+        }
+        /* $_ is the last argument, or empty for an assignment-only command */
+        free(sh->last_arg);
+        sh->last_arg = xstrdup(words.len ? words.v[words.len - 1] : "");
+        {
+                var* uv = var_set(sh->scope, "_");
+                free(uv->value);
+                uv->value = xstrdup(sh->last_arg);
         }
         sv_free(&words);
         free_assigns(assigns);
