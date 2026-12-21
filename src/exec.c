@@ -4026,6 +4026,9 @@ void shell_init(shell* sh, char** envp)
             {"PPID", NULL},
             {"BASH_SUBSHELL", "0"},
             {"OPTIND", "1"},
+            {"OSTYPE", "linux-gnu"},
+            {"HOSTTYPE", "x86_64"},
+            {"MACHTYPE", "x86_64-pc-linux-gnu"},
         };
         for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
                 if (!var_find(sh->globals, defs[i].name)) {
@@ -4033,6 +4036,22 @@ void shell_init(shell* sh, char** envp)
                         v->value = xstrdup(defs[i].val ? defs[i].val : "");
                 }
         }
+        {
+                var* v = var_find(sh->globals, "PPID");
+                if (v) {
+                        char buf[32];
+                        snprintf(buf, sizeof(buf), "%d", getppid());
+                        free(v->value);
+                        v->value = xstrdup(buf);
+                }
+        }
+        if (!var_find(sh->globals, "HOSTNAME")) {
+                char h[256] = "";
+                gethostname(h, sizeof(h) - 1);
+                var* v = var_create(sh->globals, "HOSTNAME");
+                v->value = xstrdup(h);
+        }
+
         /* keep an inherited logical PWD when it names the current directory */
         const char* env_pwd = var_get_str(sh->globals, "PWD");
         struct stat pst, cst;
