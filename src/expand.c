@@ -2512,11 +2512,94 @@ static int field_has_extglob(const xfield* f)
 static void glob_walk(shell* sh, const char* pat, const unsigned char* q,
                       const char* dir, strvec* out, int depth);
 
+/* GLOBIGNORE: colon-separated pattern list. Setting it (even to an empty
+ * value) also turns on dot matching, like bash. */
+static int globignore_set(shell* sh)
+{
+        return var_find(sh->scope, "GLOBIGNORE") != NULL;
+}
+
+static int globignore_match(shell* sh, const char* name, const char* gi)
+{
+        int flags = FNM_PATHNAME;
+#ifdef FNM_EXTMATCH
+        flags |= FNM_EXTMATCH;
+#endif
+#ifdef FNM_CASEFOLD
+        if (sh->shopt_nocaseglob)
+                flags |= FNM_CASEFOLD;
+#endif
+        while (*gi) {
+                const char* p = gi;
+                int depth = 0, bracket = 0;
+                while (*p) {
+                        if (*p == '\\' && p[1]) {
+                                p += 2;
+                                continue;
+                        }
+                        if (*p == '[') {
+                                bracket = 1;
+                        } else if (*p == ']') {
+                                bracket = 0;
+                        } else if (!bracket && !depth && *p == ':') {
+                                break;
+                        } else if (!bracket && depth == 0 &&
+                                   (*p == '@' || *p == '?' || *p == '*' || *p == '+' ||
+                                    *p == '!') &&
+                                   p[1] == '(') {
+                                depth++;
+                        } else if (!bracket && *p == ')' && depth) {
+                                depth--;
+                        }
+                        p++;
+                }
+                if (p > gi) {
+                        char* pat = xstrndup(gi, (size_t)(p - gi));
+                        int m = fnmatch(pat, name, flags) == 0;
+                        free(pat);
+                        if (m)
+                                return 1;
+                }
+                if (!*p)
+                        break;
+                gi = p + 1;
+        }
+        return 0;
+}
+
+/* 0 = drop this match */
+static int globignore_ok(shell* sh, const char* name, const char* gi)
+{
+        const char* slash = strrchr(name, '/');
+        const char* base = (slash && slash[1]) ? slash + 1 : name;
+        if (base[0] == '.' && (base[1] == 0 || (base[1] == '.' && base[2] == 0)))
+                return 0;
+        return !globignore_match(sh, name, gi);
+}
+
+/* drop ignored matches in out[from..] */
+static void globignore_filter(shell* sh, strvec* out, size_t from)
+{
+        const char* gi = var_get_str(sh->scope, "GLOBIGNORE");
+        if (!gi || !*gi)
+                return;
+        size_t w = from;
+        for (size_t i = from; i < out->len; i++) {
+                if (globignore_ok(sh, out->v[i], gi))
+                        out->v[w++] = out->v[i];
+                else
+                        free(out->v[i]);
+        }
+        out->len = w;
+        if (out->v)
+                out->v[w] = NULL;
+}
+
 static int glob_dir_entry_ok(shell* sh, const char* nm)
 {
         if (!strcmp(nm, ".") || !strcmp(nm, ".."))
                 return 0;
-        if (nm[0] == '.' && !sh->shopt_dotglob)
+        if (nm[0] == '.' && !sh->shopt_dotglob && !globignore_set(sh))
                 return 0;
         return 1;
 }
@@ -2668,7 +2751,8 @@ static void glob_walk(shell* sh, const char* pat, const unsigned char* q, const 
                                      (strchr("?*+@!", comp[0]) && strchr(comp, '.')));
                         if (!allow)
                                 continue;
-                } else if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob) {
+                } else if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob &&
+                           !globignore_set(sh)) {
                         continue;
                 }
                 /* nocaseglob only affects components with pattern magic:
@@ -2745,12 +2829,15 @@ static void glob_field(shell* sh, xfield* f, strvec* out)
                 strvec res;
                 sv_init(&res);
                 glob_walk(sh, f->s, f->q, "", &res, 0);
+                if (res.len)
+                        qsort(res.v, res.len, sizeof(char*), cmp_str);
+                globignore_filter(sh, &res, 0);
                 if (res.len == 0) {
                         char* lit = field_literal(f);
                         glob_failed(sh, lit, f, out);
                         free(lit);
+                        free(res.v);
                 } else {
-                        qsort(res.v, res.len, sizeof(char*), cmp_str);
                         for (size_t i = 0; i < res.len; i++)
                                 sv_push_owned(out, res.v[i]);
                         free(res.v);
@@ -2765,10 +2852,11 @@ static void glob_field(shell* sh, xfield* f, strvec* out)
         glob_t g;
         memset(&g, 0, sizeof(g));
         int flags = 0;
-        if (sh->shopt_dotglob)
+        if (sh->shopt_dotglob || globignore_set(sh))
                 flags |= GLOB_PERIOD;
         int r = glob(pat, flags, NULL, &g);
-        size_t kept = 0;
+        strvec res;
+        sv_init(&res);
         if (r == 0) {
                 for (size_t i = 0; i < g.gl_pathc; i++) {
                         const char* p = g.gl_pathv[i];
@@ -2782,21 +2870,22 @@ static void glob_field(shell* sh, xfield* f, strvec* out)
                                 if (l >= 3 && !strcmp(p + l - 3, "/.."))
                                         continue;
                         }
-                        sv_push(out, xstrdup(p));
-                        kept++;
+                        sv_push(&res, xstrdup(p));
                 }
                 globfree(&g);
         }
-        if (r != 0 || kept == 0) {
+        globignore_filter(sh, &res, 0);
+        if (r != 0 || res.len == 0) {
                 if (r == 0 || r == GLOB_NOMATCH) {
                         glob_failed(sh, pat, f, out);
-                        if (r == 0)
-                                globfree(&g);
                 } else {
                         sv_push_owned(out, field_literal(f));
-                        globfree(&g);
                 }
+        } else {
+                for (size_t i = 0; i < res.len; i++)
+                        sv_push_owned(out, res.v[i]);
         }
+        free(res.v);
         free(pat);
 }
 

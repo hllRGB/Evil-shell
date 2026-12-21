@@ -1096,4 +1096,12 @@ echo "${a[6]-unset}"
 a[5 / 1]=y
 echo "${a[5]-unset}"
 
+echo "== glob: GLOBIGNORE =="
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_gi
+touch ${TMPDIR:-/tmp}/evil_regress_gi/{one.md,one.txt,two.txt,.env}
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE='*.txt'; echo *.* )
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE='*'; echo * )
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE=''; echo *.* | sort )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_gi
+
 echo done
