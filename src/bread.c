@@ -4,11 +4,6 @@
 #include "exec.h"
 #include "expand.h"
 
-#include <fcntl.h>
-#include <poll.h>
-#include <termios.h>
-#include <wchar.h>
-
 static int read_one(shell* sh, int fd, char* c, int timeout_ms)
 {
         for (;;) {

@@ -4,8 +4,6 @@
 #include "expand.h"
 #include "parser.h"
 
-#include <locale.h>
-
 #if defined(HAVE_READLINE)
 #include <readline/history.h>
 #include <readline/readline.h>

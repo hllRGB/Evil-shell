@@ -3,9 +3,6 @@
 
 #include "arith.h"
 
-#include <inttypes.h>
-#include <sys/stat.h>
-
 static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
 {
         struct stat st;

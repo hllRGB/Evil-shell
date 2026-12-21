@@ -1,9 +1,6 @@
 // vim: set sw=8 ts=8 et:
 #include "pattern.h"
 
-#include <wchar.h>
-#include <wctype.h>
-
 typedef struct pat {
         const char* s;
         const unsigned char* q;

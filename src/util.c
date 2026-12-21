@@ -4,9 +4,6 @@
 #include "exec.h"
 #include "shell.h"
 
-#include <wchar.h>
-#include <wctype.h>
-
 char* xstrdup(const char* s)
 {
         char* p = strdup(s);

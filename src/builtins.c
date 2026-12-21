@@ -6,15 +6,6 @@
 #include "expand.h"
 #include "help_docs.h" /* generated from bash's builtins .def files */
 
-#include <fcntl.h>
-#include <fnmatch.h>
-#include <glob.h>
-#include <pwd.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/times.h>
-
 /* ================= helpers ================= */
 
 static void set_var_value(shell* sh, const char* name, const char* value)
