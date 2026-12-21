@@ -1153,6 +1153,7 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
 static int top_level_colon(const char* s, size_t n, size_t from)
 {
         int depth = 0;
+        int ternary = 0;
         size_t i = from;
         while (i < n) {
                 char c = s[i];
@@ -1174,8 +1175,13 @@ static int top_level_colon(const char* s, size_t n, size_t from)
                         depth++;
                 } else if (c == ']') {
                         depth--;
+                } else if (c == '?' && depth == 0) {
+                        ternary++;
                 } else if (c == ':' && depth == 0) {
-                        return (int)i;
+                        if (ternary > 0)
+                                ternary--; /* the colon of a ?: pair */
+                        else
+                                return (int)i;
                 }
                 i++;
         }

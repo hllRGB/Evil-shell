@@ -2638,10 +2638,14 @@ static int exec_for(shell* sh, command* c)
                         free(tmp);
                 }
                 for (;;) {
-                        if (c->u.for_cmd.arith_cond && *c->u.for_cmd.arith_cond) {
+                        if (c->u.for_cmd.arith_cond) {
                                 int err2 = 0;
                                 tmp = expand_to_string(sh, c->u.for_cmd.arith_cond);
-                                intmax_t cv = arith_eval(sh, tmp, &err2);
+                                const char* q = tmp;
+                                while (*q == ' ' || *q == '\t' || *q == '\n')
+                                        q++;
+                                /* an empty condition is true (bash) */
+                                intmax_t cv = *q ? arith_eval(sh, tmp, &err2) : 1;
                                 if (err2)
                                         warnx_("%s: arithmetic syntax error", tmp);
                                 free(tmp);
