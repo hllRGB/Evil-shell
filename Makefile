@@ -2,18 +2,22 @@
 
 CLANG := $(shell command -v clang)
 
-.PHONY: dev release san test test-san test-leak scan format clean oils
+.PHONY: dev release staticrelease san test test-san test-leak scan format clean oils
 
 dev:
 	cmake --preset dev
 	cmake --build --preset dev
 
 release:
-	cmake --preset release
+	cmake --preset release -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset release
 
+staticrelease:
+	cmake --preset static -DCMAKE_C_COMPILER=$(CLANG)
+	cmake --build --preset static
+
 san:
-	cmake --preset asan
+	cmake --preset asan -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset asan
 
 test:

@@ -34,11 +34,21 @@
         "CMAKE_C_FLAGS": "-std=gnu23 -O3 -flto=full -march=native -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld -flto=full"
       }
+    },
+    {
+      "name": "static",
+      "inherits": "release",
+      "displayName": "static release (no readline)",
+      "binaryDir": "${sourceDir}/build/static",
+      "cacheVariables": {
+        "EVIL_STATIC": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "asan", "configurePreset": "asan" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "static", "configurePreset": "static" }
   ]
 }
