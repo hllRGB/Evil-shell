@@ -863,6 +863,8 @@ static int* set_option_ptr(shell* sh, const char* name)
                 return &sh->opt_hashall;
         if (!strcmp(name, "functrace"))
                 return &sh->opt_functrace;
+        if (!strcmp(name, "errtrace"))
+                return &sh->opt_errtrace;
         return NULL;
 }
 

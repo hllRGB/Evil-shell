@@ -89,7 +89,8 @@ static void c_next(cctx* c)
                 return;
         }
         if (ch == '!' && (c->p + 1 >= c->end || c->p[1] == ' ' || c->p[1] == '\t' ||
-                          c->p[1] == '\n' || c->p[1] == ')')) {
+                          c->p[1] == '\n' || c->p[1] == ')' ||
+                          (c->p[1] == '(' && !c->sh->shopt_extglob))) {
                 c->p++;
                 c->te = c->p;
                 c->type = CT_BANG;
@@ -135,6 +136,12 @@ static void c_next(cctx* c)
                                 continue;
                         }
                         break;
+                }
+                if (!regex && x == '(' && c->p > c->ts && strchr("@+!*?", c->p[-1]) &&
+                    c->sh->shopt_extglob) {
+                        /* extglob group is part of the word */
+                        c->p = scan_skip_group(c->p + 1, c->end, '(', ')');
+                        continue;
                 }
                 if (!regex && (x == '(' || x == ')' || x == '<' || x == '>'))
                         break;
