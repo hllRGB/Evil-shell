@@ -3180,6 +3180,93 @@ int exec_command(shell* sh, command* c)
         return st;
 }
 
+/* run the left side of a top-level list, resuming after arithmetic or
+ * assignment-abort errors (bash file/source semantics) */
+static int exec_list_resume(shell* sh, command* left)
+{
+        int st;
+        exn_frame f;
+        f.prev = sh->exn;
+        f.redir_depth = g_save_n;
+        sh->exn = &f;
+        if (setjmp(f.jb) == 0) {
+                st = exec_command(sh, left);
+        } else {
+                unwind_redirects(f.redir_depth);
+                sh->exn = f.prev;
+                if (!((sh->exn_kind == EXN_ARITH && sh->resume_top) ||
+                      (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
+                        rethrow(sh);
+                st = sh->exn_code;
+                sh->last_status = st;
+        }
+        sh->exn = f.prev;
+        return st;
+}
+
+static int exec_arith_cmd(shell* sh, command* c)
+{
+        if (sh->opt_xtrace) {
+                fflush(stdout);
+                fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
+        }
+        int pmark = procsub_mark(sh);
+        redir_save sv = {0};
+        int saved = 0;
+        if (c->redirs) {
+                if (apply_redirects(sh, c->redirs, &sv) < 0) {
+                        restore_fds(&sv);
+                        procsub_close(sh, pmark);
+                        return 1;
+                }
+                save_stack_push(&sv);
+                saved = 1;
+        }
+        char* exp = expand_to_string(sh, c->u.arith.text);
+        int err = 0;
+        intmax_t v = arith_eval(sh, exp, &err);
+        if (err == 3)
+                warnx_("attempted assignment to non-variable: %s", exp);
+        else if (err && err != 4) /* 4: already reported (readonly) */
+                warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+        free(exp);
+        if (saved)
+                save_stack_restore(&sv);
+        procsub_close(sh, pmark);
+        if (err)
+                return 1; /* (( )) errors are not fatal (bash) */
+        return v == 0 ? 1 : 0;
+}
+
+static int exec_cond_cmd(shell* sh, command* c)
+{
+        if (sh->opt_xtrace) {
+                fflush(stdout);
+                fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
+        }
+        int pmark = procsub_mark(sh);
+        redir_save sv = {0};
+        int saved = 0;
+        if (c->redirs) {
+                if (apply_redirects(sh, c->redirs, &sv) < 0) {
+                        restore_fds(&sv);
+                        procsub_close(sh, pmark);
+                        return 1;
+                }
+                save_stack_push(&sv);
+                saved = 1;
+        }
+        int r = cond_eval(sh, c->u.cond.text);
+        if (saved)
+                save_stack_restore(&sv);
+        procsub_close(sh, pmark);
+        if (r == -2)
+                sh_error(sh, 2, "syntax error in conditional expression");
+        if (r == 2)
+                return 2;
+        return r ? 0 : 1;
+}
+
 static int exec_node_inner(shell* sh, command* c)
 {
         switch (c->type) {
@@ -3210,25 +3297,7 @@ static int exec_node_inner(shell* sh, command* c)
                         return st;
                 }
                 if (c->top_list && sh->resume_top) {
-                        /* bash aborts the current input unit on arithmetic
-                         * errors; for file-like input the unit is one
-                         * top-level command, then reading continues */
-                        exn_frame f;
-                        f.prev = sh->exn;
-                        f.redir_depth = g_save_n;
-                        sh->exn = &f;
-                        if (setjmp(f.jb) == 0) {
-                                st = exec_command(sh, c->u.list.left);
-                        } else {
-                                unwind_redirects(f.redir_depth);
-                                sh->exn = f.prev;
-                                if (!((sh->exn_kind == EXN_ARITH && sh->resume_top) ||
-                                      (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
-                                        rethrow(sh);
-                                st = sh->exn_code;
-                                sh->last_status = st;
-                        }
-                        sh->exn = f.prev;
+                        st = exec_list_resume(sh, c->u.list.left);
                         if (c->u.list.right)
                                 st = exec_command(sh, c->u.list.right);
                         return st;
@@ -3281,65 +3350,10 @@ static int exec_node_inner(shell* sh, command* c)
                 define_function(sh, c->u.func.name, c->u.func.body, c->redirs,
                                 c->u.func.src_text, c->u.func.body_text);
                 return 0;
-        case CMD_ARITH: {
-                if (sh->opt_xtrace) {
-                        fflush(stdout);
-                        fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
-                }
-                int pmark = procsub_mark(sh);
-                redir_save sv = {0};
-                int saved = 0;
-                if (c->redirs) {
-                        if (apply_redirects(sh, c->redirs, &sv) < 0) {
-                                restore_fds(&sv);
-                                procsub_close(sh, pmark);
-                                return 1;
-                        }
-                        save_stack_push(&sv);
-                        saved = 1;
-                }
-                char* exp = expand_to_string(sh, c->u.arith.text);
-                int err = 0;
-                intmax_t v = arith_eval(sh, exp, &err);
-                if (err == 3)
-                        warnx_("attempted assignment to non-variable: %s", exp);
-                else if (err && err != 4) /* 4: already reported (readonly) */
-                        warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
-                free(exp);
-                if (saved)
-                        save_stack_restore(&sv);
-                procsub_close(sh, pmark);
-                if (err)
-                        return 1; /* (( )) errors are not fatal (bash) */
-                return v == 0 ? 1 : 0;
-        }
-        case CMD_COND: {
-                if (sh->opt_xtrace) {
-                        fflush(stdout);
-                        fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
-                }
-                int pmark = procsub_mark(sh);
-                redir_save sv = {0};
-                int saved = 0;
-                if (c->redirs) {
-                        if (apply_redirects(sh, c->redirs, &sv) < 0) {
-                                restore_fds(&sv);
-                                procsub_close(sh, pmark);
-                                return 1;
-                        }
-                        save_stack_push(&sv);
-                        saved = 1;
-                }
-                int r = cond_eval(sh, c->u.cond.text);
-                if (saved)
-                        save_stack_restore(&sv);
-                procsub_close(sh, pmark);
-                if (r == -2)
-                        sh_error(sh, 2, "syntax error in conditional expression");
-                if (r == 2)
-                        return 2;
-                return r ? 0 : 1;
-        }
+        case CMD_ARITH:
+                return exec_arith_cmd(sh, c);
+        case CMD_COND:
+                return exec_cond_cmd(sh, c);
         case CMD_NEGATE: {
                 sh->errexit_ignore++;
                 int st = exec_command(sh, c->u.negate.cmd);
