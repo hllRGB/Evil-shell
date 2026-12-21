@@ -2123,6 +2123,16 @@ static const char* expand_dollar(expctx* e, const char* p, const char* end)
         }
         char n = p[1];
 
+        if (n == '[') {
+                /* $[expr]: the old arithmetic expansion syntax */
+                const char* close = scan_skip_group(p + 2, end, '[', ']');
+                if (close == end && end[-1] != ']') {
+                        xf_putc(e->xf, '$', e->in_dq);
+                        return p + 1;
+                }
+                expand_arith_part(e, p + 2, (size_t)(close - p - 3));
+                return close;
+        }
         if (n == '(') {
                 if (p + 2 < end && p[2] == '(') {
                         const char* close = scan_dparen_end(p + 3, end);

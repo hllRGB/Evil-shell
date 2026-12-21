@@ -82,6 +82,8 @@ const char* scan_skip_dollar(const char* p, const char* end)
                 return scan_skip_group(p + 2, end, '(', ')');
         if (n == '{')
                 return scan_skip_group(p + 2, end, '{', '}');
+        if (n == '[')
+                return scan_skip_group(p + 2, end, '[', ']');
         if (n == '\'')
                 return ansi_c_end(p + 1, end);
         if (n == '"')

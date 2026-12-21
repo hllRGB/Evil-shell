@@ -1661,6 +1661,18 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
         }
         char n = s[1];
 
+        if (n == '[') {
+                /* $[expr]: the old arithmetic expansion syntax */
+                const char* close = scan_skip_group(s + 2, end, '[', ']');
+                if (close == end && end[-1] != ']') {
+                        cw_lit(c, "$", 1, c->in_dq);
+                        return s + 1;
+                }
+                word_part* part = cw_emit(c, WE_ARITH);
+                part->u.arith.len = (size_t)(close - s - 3);
+                part->u.arith.text = arena_strndup(p->a, s + 2, part->u.arith.len);
+                return close;
+        }
         if (n == '(') {
                 if (s + 2 < end && s[2] == '(') {
                         const char* close = scan_dparen_end(s + 3, end);
