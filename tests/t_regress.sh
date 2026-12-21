@@ -1104,4 +1104,9 @@ touch ${TMPDIR:-/tmp}/evil_regress_gi/{one.md,one.txt,two.txt,.env}
 ( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE=''; echo *.* | sort )
 rm -rf ${TMPDIR:-/tmp}/evil_regress_gi
 
+echo "== glob: empty field with glob options =="
+( shopt -s globstar; x=; echo "[$x]" )
+( shopt -s nocaseglob; x=; echo "[$x]" )
+( shopt -s extglob; x=; echo "[$x]" )
+
 echo done

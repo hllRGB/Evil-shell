@@ -2737,7 +2737,7 @@ static void globstar_dirs(shell* sh, const char* dir, strvec* out, int depth)
 static void glob_walk(shell* sh, const char* pat, const unsigned char* q, const char* dir,
                       strvec* out, int depth)
 {
-        if (depth > 32)
+        if (!pat || depth > 32)
                 return;
         const char* slash = strchr(pat, '/');
         size_t clen = slash ? (size_t)(slash - pat) : strlen(pat);
@@ -2850,6 +2850,11 @@ static void glob_failed(shell* sh, const char* pat, xfield* f, strvec* out)
 static void glob_field(shell* sh, xfield* f, strvec* out)
 {
         if (sh->opt_noglob) {
+                sv_push_owned(out, field_literal(f));
+                return;
+        }
+        if (f->len == 0) {
+                /* an empty field is not a pattern (e.g. "$empty") */
                 sv_push_owned(out, field_literal(f));
                 return;
         }
