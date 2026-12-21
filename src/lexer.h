@@ -37,6 +37,9 @@ typedef enum {
         TOK_DSEMI_AND = 1u << 26,  /* ;;& */
 } token_type;
 
+/* a set of tokens, built by OR-ing token_type values */
+typedef uint64_t token_mask;
+
 typedef struct token {
         token_type type;
         char* text; /* WORD / IO_NUMBER raw text (arena) */

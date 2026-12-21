@@ -6,7 +6,7 @@
 
 typedef struct stopset {
         const char* const* words; /* NULL-terminated, may be NULL */
-        const token_type* toks;   /* TOK_NONE-terminated, may be NULL */
+        token_mask toks;          /* 0 = none */
 } stopset;
 
 static void next_token(parser* p)
@@ -171,10 +171,8 @@ static int at_stop(parser* p, const stopset* s)
                 for (const char* const* w = s->words; *w; w++)
                         if (is_word(&p->tok, *w))
                                 return 1;
-        if (s->toks)
-                for (const token_type* t = s->toks; *t != TOK_NONE; t++)
-                        if (p->tok.type == *t)
-                                return 1;
+        if (s->toks & (token_mask)p->tok.type)
+                return 1;
         return 0;
 }
 
@@ -461,9 +459,8 @@ static int null_list(const command* c)
 
 static command* parse_subshell(parser* p)
 {
-        static const token_type stop[] = {TOK_RPAREN, TOK_NONE};
         advance(p); /* ( */
-        stopset ss = {NULL, stop};
+        stopset ss = {NULL, TOK_RPAREN};
         command* sub = parse_list(p, &ss);
         if (null_list(sub))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
@@ -481,7 +478,7 @@ static command* parse_group(parser* p)
 {
         static const char* const stopw[] = {"}", NULL};
         advance(p); /* { */
-        stopset ss = {stopw, NULL};
+        stopset ss = {stopw, 0};
         command* sub = parse_list(p, &ss);
         if (null_list(sub))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
@@ -498,10 +495,10 @@ static command* parse_if_impl(parser* p, int top)
         static const char* const stop_then[] = {"then", NULL};
         static const char* const stop_elif[] = {"elif", "else", "fi", NULL};
         advance(p); /* if */
-        stopset s1 = {stop_then, NULL};
+        stopset s1 = {stop_then, 0};
         command* cond = parse_list(p, &s1);
         expect_word(p, "then");
-        stopset s2 = {stop_elif, NULL};
+        stopset s2 = {stop_elif, 0};
         command* then_part = parse_list(p, &s2);
         command* c = new_cmd(p, CMD_IF);
         c->u.if_cmd.cond = cond;
@@ -518,7 +515,7 @@ static command* parse_if_impl(parser* p, int top)
         if (is_word(&p->tok, "else")) {
                 static const char* const stop_fi[] = {"fi", NULL};
                 advance(p);
-                stopset s3 = {stop_fi, NULL};
+                stopset s3 = {stop_fi, 0};
                 c->u.if_cmd.else_part = parse_list(p, &s3);
         }
         expect_word(p, "fi");
@@ -537,13 +534,13 @@ static command* parse_loop(parser* p, int until)
         static const char* const stop_do[] = {"do", NULL};
         static const char* const stop_done[] = {"done", NULL};
         advance(p); /* while/until */
-        stopset s1 = {stop_do, NULL};
+        stopset s1 = {stop_do, 0};
         command* cond = parse_list(p, &s1);
         if (null_list(cond))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
         expect_word(p, "do");
-        stopset s2 = {stop_done, NULL};
+        stopset s2 = {stop_done, 0};
         command* body = parse_list(p, &s2);
         if (null_list(body))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
@@ -575,14 +572,14 @@ static command* parse_loop_body(parser* p)
         static const char* const stop_brace[] = {"}", NULL};
         if (is_word(&p->tok, "do")) {
                 advance(p);
-                stopset ss = {stop_done, NULL};
+                stopset ss = {stop_done, 0};
                 command* body = parse_list(p, &ss);
                 expect_word(p, "done");
                 return body;
         }
         if (is_word(&p->tok, "{")) {
                 advance(p);
-                stopset ss = {stop_brace, NULL};
+                stopset ss = {stop_brace, 0};
                 command* body = parse_list(p, &ss);
                 expect_word(p, "}");
                 return body;
@@ -775,7 +772,7 @@ static command* parse_case(parser* p)
 
         case_clause *head = NULL, **tail = &head;
         static const char* const stopw[] = {"esac", NULL};
-        static const token_type stopt[] = {TOK_DSEMI, TOK_SEMI_AND, TOK_DSEMI_AND, TOK_NONE};
+        token_mask stopt = TOK_DSEMI | TOK_SEMI_AND | TOK_DSEMI_AND;
         while (!is_word(&p->tok, "esac")) {
                 if (p->tok.type == TOK_EOF)
                         perror_tok(p, &p->tok, "unexpected end of file in case");
@@ -1428,8 +1425,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 return 1;
         }
 
-        static const token_type stop[] = {TOK_RPAREN, TOK_NONE};
-        stopset ss = {NULL, stop};
+        stopset ss = {NULL, TOK_RPAREN};
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
                 return 0;
@@ -1454,7 +1450,7 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
         sp.braceexpand = p->braceexpand;
         sp.lx.funsub_mode = 1;
         static const char* const stopw[] = {"}", NULL};
-        stopset ss = {stopw, NULL};
+        stopset ss = {stopw, 0};
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
                 return 0;
