@@ -13,14 +13,25 @@ static int is_meta(char c)
                c == '|' || c == '(' || c == ')' || c == '<' || c == '>';
 }
 
+/* bytes that end the ordinary fast path of a word */
+static const unsigned char word_stop[256] = {
+        [' '] = 1,  ['\t'] = 1, ['\n'] = 1, [';'] = 1, ['&'] = 1,  ['|'] = 1,
+        ['('] = 1,  [')'] = 1,  ['<'] = 1,  ['>'] = 1, ['\\'] = 1, ['\''] = 1,
+        ['"'] = 1,  ['`'] = 1,  ['$'] = 1,
+};
+
 static const char* scan_word_end(lexer* lx, const char* p, const char* end)
 {
         while (p < end) {
-                char c = *p;
-                if (lx->extglob && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
-                    p + 1 < end && p[1] == '(') {
-                        /* extglob pattern: no '#' comment handling inside */
-                        p = scan_skip_group_ex(p + 2, end, '(', ')', 0);
+                unsigned char c = (unsigned char)*p;
+                if (!word_stop[c]) {
+                        if (lx->extglob && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
+                            p + 1 < end && p[1] == '(') {
+                                /* extglob pattern: no '#' comment handling inside */
+                                p = scan_skip_group_ex(p + 2, end, '(', ')', 0);
+                                continue;
+                        }
+                        p++;
                         continue;
                 }
                 if ((c == '<' || c == '>') && p + 1 < end && p[1] == '(') {

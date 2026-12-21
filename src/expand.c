@@ -1106,9 +1106,6 @@ static char* attr_letters(var* v)
 
 static void append_pval(expctx* e, pval* v, int at, int star)
 {
-        shell* sh = e->sh;
-        const char* ifs = shell_ifs(sh);
-        char isep[2] = {ifs[0], 0};
         if (at) {
                 if (v->n == 0)
                         return;
@@ -1122,6 +1119,8 @@ static void append_pval(expctx* e, pval* v, int at, int star)
                 return;
         }
         if (star) {
+                const char* ifs = shell_ifs(e->sh);
+                char isep[2] = {ifs[0], 0};
                 char* j = join_vals(v->v, v->n, isep);
                 xf_puts(e->xf, j, e->in_dq);
                 if (e->in_dq)
@@ -2402,11 +2401,6 @@ static void expand_text(expctx* e, const char* p, const char* end)
 
 /* ================= splitting / globbing ================= */
 
-static int ifs_has(shell* sh, char c)
-{
-        return strchr(shell_ifs(sh), c) != NULL;
-}
-
 static int ifs_is_ws(char c)
 {
         return c == ' ' || c == '\t' || c == '\n';
@@ -2416,12 +2410,13 @@ static void split_one(shell* sh, xfield* f, xfields* out)
 {
         const char* s = f->s;
         size_t len = f->len;
+        const char* ifs = shell_ifs(sh);
         size_t start = 0;
         int ifsp = 0;
         int emitted = 0;
 
         for (size_t i = 0; i < len; i++) {
-                if (f->q[i] || !ifs_has(sh, s[i]))
+                if (f->q[i] || !s[i] || !strchr(ifs, s[i]))
                         continue;
                 char c = s[i];
                 if (ifs_is_ws(c)) {
