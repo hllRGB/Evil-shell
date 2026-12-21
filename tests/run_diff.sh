@@ -17,12 +17,17 @@ for t in "$@"; do
 	ee=$(mktemp)
 	TMPDIR=$tmp bash "$t" > "$bo" 2> "$be"
 	bs=$?
-	# the arena keeps memory on purpose (leaks are not test failures);
-	# keep the inherited core limit so ulimit -c matches bash
-	ASAN_OPTIONS=detect_leaks=0:disable_coredump=0 TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
+	# default: no leak reports (the arena keeps memory on purpose) and the
+	# inherited core limit, so ulimit -c matches bash. The caller can
+	# override for a leak-checking run.
+	asan_opts=${EVIL_ASAN_OPTIONS:-detect_leaks=0:disable_coredump=0}
+	ASAN_OPTIONS=$asan_opts TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
 	es=$?
 	if diff -q "$bo" "$eo" > /dev/null && [ "$bs" = "$es" ]; then
 		echo "PASS $name"
+		if grep -q 'Sanitizer' "$ee"; then
+			grep -E 'SUMMARY|runtime error' "$ee" | head -3
+		fi
 	else
 		echo "FAIL $name (status bash=$bs evil=$es)"
 		diff -u "$bo" "$eo" | head -20
