@@ -1,61 +1,62 @@
+// vim: set sw=8 ts=8 et:
 #ifndef SH_EXEC_H
 #define SH_EXEC_H
 
 #include "shell.h"
 
-void shell_init(shell *nonnull sh, char **nullable envp);
-int exec_command(shell *nonnull sh, command *nullable c);
-int sh_exec_text(shell *nonnull sh, const char *nonnull text);
-int sh_run_argv(shell *nonnull sh, int argc, char **nullable argv, int bypass_functions);
-int sh_run_builtin_argv(shell *nonnull sh, int argc, char **nullable argv);
-char *nonnull sh_cmd_substitute(shell *nonnull sh, const char *nonnull text);
-int sh_source(shell *nonnull sh, const char *nonnull path, int argc, char **nullable argv);
-void sh_run_exit_trap(shell *nonnull sh);
-void sh_run_pending_traps(shell *nonnull sh);
-void sh_set_trap(shell *nonnull sh, int sig, const char *nullable action);
-const char *nullable sh_get_trap(shell *nonnull sh, int sig);
-int sh_trap_set_depth(shell *nonnull sh, int sig);
-int sh_is_special_builtin(const char *nonnull name);
-func_entry *nullable sh_find_function(shell *nonnull sh, const char *nonnull name);
-int sh_unset_function(shell *nonnull sh, const char *nonnull name);
-void sh_print_func_def(func_entry *nonnull f);
+void shell_init(shell* nonnull sh, char** nullable envp);
+int exec_command(shell* nonnull sh, command* nullable c);
+int sh_exec_text(shell* nonnull sh, const char* nonnull text);
+int sh_run_argv(shell* nonnull sh, int argc, char** nullable argv, int bypass_functions);
+int sh_run_builtin_argv(shell* nonnull sh, int argc, char** nullable argv);
+char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);
+int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char** nullable argv);
+void sh_run_exit_trap(shell* nonnull sh);
+void sh_run_pending_traps(shell* nonnull sh);
+void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
+const char* nullable sh_get_trap(shell* nonnull sh, int sig);
+int sh_trap_set_depth(shell* nonnull sh, int sig);
+int sh_is_special_builtin(const char* nonnull name);
+func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name);
+int sh_unset_function(shell* nonnull sh, const char* nonnull name);
+void sh_print_func_def(func_entry* nonnull f);
 /* command hash table (the hash builtin) */
-char *nullable sh_hash_get(shell *nonnull sh, const char *nonnull name, int bump);
-void sh_hash_insert(shell *nonnull sh, const char *nonnull name,
-		    const char *nonnull path);
-int sh_hash_remove(shell *nonnull sh, const char *nonnull name);
-void sh_hash_clear(shell *nonnull sh);
-hashed_cmd *nullable sh_hash_list(shell *nonnull sh);
+char* nullable sh_hash_get(shell* nonnull sh, const char* nonnull name, int bump);
+void sh_hash_insert(shell* nonnull sh, const char* nonnull name,
+                    const char* nonnull path);
+int sh_hash_remove(shell* nonnull sh, const char* nonnull name);
+void sh_hash_clear(shell* nonnull sh);
+hashed_cmd* nullable sh_hash_list(shell* nonnull sh);
 /* find name in PATH and add it to the hash; 0 on success */
-int sh_hash_path(shell *nonnull sh, const char *nonnull name);
-int sh_parse_and_exec(shell *nonnull sh, const char *nonnull text, int interactive_mode);
+int sh_hash_path(shell* nonnull sh, const char* nonnull name);
+int sh_parse_and_exec(shell* nonnull sh, const char* nonnull text, int interactive_mode);
 /* top-level entry: reuses the shell's persistent arena (flush after use).
  * resume_top_level: continue at the next top-level command after an
  * arithmetic error (bash file/source semantics). */
-int sh_exec_text_reuse(shell *nonnull sh, const char *nonnull text, int resume_top_level);
+int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_top_level);
 /* eval entry: arithmetic errors abort the eval text but not the caller */
-int sh_exec_text_eval(shell *nonnull sh, const char *nonnull text);
-int sh_exec_replace(shell *nonnull sh, int argc, char **nullable argv,
-		    int clear_env, const char *nullable exe);
+int sh_exec_text_eval(shell* nonnull sh, const char* nonnull text);
+int sh_exec_replace(shell* nonnull sh, int argc, char** nullable argv,
+                    int clear_env, const char* nullable exe);
 /* the shell instance owning this process (NULL before initialization) */
-shell *nullable sh_current(void);
+shell* nullable sh_current(void);
 /* seed the main frame of BASH_ARGC/BASH_ARGV (after arguments are set) */
-void sh_args_init(shell *nonnull sh);
+void sh_args_init(shell* nonnull sh);
 /* a coprocess was reaped: close fds and unset NAME/NAME_PID */
-void sh_coproc_reap(shell *nonnull sh, job *nonnull j);
+void sh_coproc_reap(shell* nonnull sh, job* nonnull j);
 /* %N job lookup: N counts from the oldest job */
-job *nullable sh_job_by_number(shell *nonnull sh, int n);
+job* nullable sh_job_by_number(shell* nonnull sh, int n);
 /* full job spec: %N, %+, %-, %%, %?str, %str */
-job *nullable sh_job_by_spec(shell *nonnull sh, const char *nonnull spec);
-void sh_throw(shell *nonnull sh, int kind, int code, int count) NORETURN;
+job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec);
+void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
 int sh_redirect_depth(void);
 void sh_unwind_redirects(int depth);
-int sh_job_bg(shell *nonnull sh, job *nonnull j);
-int sh_job_fg(shell *nonnull sh, job *nonnull j);
+int sh_job_bg(shell* nonnull sh, job* nonnull j);
+int sh_job_fg(shell* nonnull sh, job* nonnull j);
 /* render a command AST back to text (used by declare -f and jobs) */
-char *nonnull sh_command_to_text(command *nullable c);
+char* nonnull sh_command_to_text(command* nullable c);
 /* `local -': save/restore shell options around a function */
-void sh_save_options(shell *nonnull sh);
-void sh_restore_options(shell *nonnull sh);
+void sh_save_options(shell* nonnull sh);
+void sh_restore_options(shell* nonnull sh);
 
 #endif
