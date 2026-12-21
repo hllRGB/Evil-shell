@@ -1893,6 +1893,7 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int pmark = procsub_mark(sh);
         redir_save fsv = {0};
@@ -1941,6 +1942,7 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
                 st = exec_command(sh, fn->body);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 fsaved = 0;
                 if (sh->exn_kind == EXN_RETURN) {
                         st = sh->exn_code;
@@ -2451,12 +2453,14 @@ static int exec_catching_arith(shell* sh, command* c)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int st;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, c);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 sh->exn = f.prev;
                 if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
                         rethrow(sh);
@@ -2473,6 +2477,7 @@ static int exec_cond(shell* sh, command* c)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int save_ei = sh->errexit_ignore++;
         int st = 0;
@@ -2506,6 +2511,7 @@ static int run_loop_body(shell* sh, command* body, int* st, int catch_arith)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int save_ei = sh->errexit_ignore;
         if (catch_arith)
@@ -2516,6 +2522,7 @@ static int run_loop_body(shell* sh, command* body, int* st, int catch_arith)
                                   : exec_command(sh, body);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 sh->errexit_ignore = save_ei;
                 if (sh->exn_kind == EXN_BREAK) {
                         /* break N with fewer than N loops breaks out of all of
@@ -3161,14 +3168,21 @@ int exec_command(shell* sh, command* c)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
+                if (sh->exec_depth > sh->nest_max)
+                        sh_error(sh, 1, "maximum nesting level (%d) exceeded", sh->nest_max);
+                sh->exec_depth++;
                 st = exec_node_inner(sh, c);
+                sh->exec_depth--;
         } else if (sh->exn_kind == EXN_CMDERR) {
+                sh->exec_depth = f.exec_depth;
                 unwind_redirects(f.redir_depth);
                 st = sh->exn_code;
         } else {
+                sh->exec_depth = f.exec_depth;
                 sh->exn = f.prev;
                 rethrow(sh);
         }
@@ -3210,11 +3224,13 @@ static int exec_list_resume(shell* sh, command* left)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, left);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 sh->exn = f.prev;
                 if (!((sh->exn_kind == EXN_ARITH && sh->resume_top) ||
                       (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
@@ -3796,6 +3812,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
         sub_cache subs = {0};
         parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
         p.nest_max = nest_limit(sh);
+        sh->nest_max = p.nest_max;
         p.braceexpand = sh->opt_braceexpand;
         command* c = parse_script(&p);
         free(subs.v); /* only needed while parsing/compiling */
@@ -3854,12 +3871,14 @@ int sh_exec_text_eval(shell* sh, const char* text)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 st = exec_text_core_arena(sh, text, NULL, 1, sh->current_line);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 sh->exn = f.prev;
                 if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
                         rethrow(sh);
@@ -3918,12 +3937,14 @@ int sh_source(shell* sh, const char* path, int argc, char** argv)
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 st = exec_text_core_arena(sh, text, NULL, 2, 1);
         } else {
                 unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
                 if (sh->exn_kind == EXN_RETURN) {
                         st = sh->exn_code;
                 } else {
@@ -3974,6 +3995,7 @@ void shell_init(shell* sh, char** envp)
         sh->globals = scope_new(NULL);
         sh->scope = sh->globals;
         sh->argv0 = xstrdup("evil");
+        sh->nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
         sh->cmdsub = cmd_substitute;

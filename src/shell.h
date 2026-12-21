@@ -20,6 +20,7 @@ typedef struct exn_frame {
         jmp_buf jb;
         struct exn_frame* prev;
         int redir_depth; /* active redirect saves to unwind on catch */
+        int exec_depth;  /* exec nesting at frame entry */
 } exn_frame;
 
 typedef struct func_entry {
@@ -113,6 +114,8 @@ typedef struct shell {
         int exn_kind;
         int exn_code;
         int exn_count;
+        int exec_depth; /* current exec nesting */
+        int nest_max;   /* EVIL_NEST_MAX */
 
         func_entry* functions;
         job* jobs;
