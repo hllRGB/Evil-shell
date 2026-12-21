@@ -532,13 +532,20 @@ static command* parse_subshell(parser* p)
 static command* parse_group(parser* p)
 {
         static const char* const stopw[] = {"}", NULL};
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
         advance(p); /* { */
+        term_open(p, TOK_RBRACE);
         stopset ss = {stopw, 0};
         command* sub = parse_list(p, &ss);
         if (null_list(sub))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
-        expect_word(p, "}");
+        if (!term_is(p, "}"))
+                perror_tok(p, &p->tok, "expected `}' but got %s", tok_name(&p->tok));
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
+        term_consume(p); /* } */
         command* c = new_cmd(p, CMD_GROUP);
         c->u.group.sub = sub;
         parse_trailing_redirects(p, c);
@@ -609,19 +616,29 @@ static command* parse_loop(parser* p, int until)
 {
         static const char* const stop_do[] = {"do", NULL};
         static const char* const stop_done[] = {"done", NULL};
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
         advance(p); /* while/until */
+        term_open(p, TOK_DO);
         stopset s1 = {stop_do, 0};
         command* cond = parse_list(p, &s1);
         if (null_list(cond))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
-        expect_word(p, "do");
+        if (!term_is(p, "do"))
+                perror_tok(p, &p->tok, "expected `do' but got %s", tok_name(&p->tok));
+        term_open(p, TOK_DONE);
+        term_consume(p); /* do */
         stopset s2 = {stop_done, 0};
         command* body = parse_list(p, &s2);
         if (null_list(body))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
-        expect_word(p, "done");
+        if (!term_is(p, "done"))
+                perror_tok(p, &p->tok, "expected `done' but got %s", tok_name(&p->tok));
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
+        term_consume(p); /* done */
         command* c = new_cmd(p, until ? CMD_UNTIL : CMD_WHILE);
         c->u.loop.cond = cond;
         c->u.loop.body = body;
@@ -646,18 +663,32 @@ static command* parse_loop_body(parser* p)
         skip_newlines(p);
         static const char* const stop_done[] = {"done", NULL};
         static const char* const stop_brace[] = {"}", NULL};
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
         if (is_word(&p->tok, "do")) {
                 advance(p);
+                term_open(p, TOK_DONE);
                 stopset ss = {stop_done, 0};
                 command* body = parse_list(p, &ss);
-                expect_word(p, "done");
+                if (!term_is(p, "done"))
+                        perror_tok(p, &p->tok, "expected `done' but got %s",
+                                   tok_name(&p->tok));
+                p->lexer_mask = save_lex;
+                p->term_mask = save_term;
+                term_consume(p); /* done */
                 return body;
         }
         if (is_word(&p->tok, "{")) {
                 advance(p);
+                term_open(p, TOK_RBRACE);
                 stopset ss = {stop_brace, 0};
                 command* body = parse_list(p, &ss);
-                expect_word(p, "}");
+                if (!term_is(p, "}"))
+                        perror_tok(p, &p->tok, "expected `}' but got %s",
+                                   tok_name(&p->tok));
+                p->lexer_mask = save_lex;
+                p->term_mask = save_term;
+                term_consume(p); /* } */
                 return body;
         }
         perror_tok(p, &p->tok, "expected `do' or `{' but got %s", tok_name(&p->tok));
