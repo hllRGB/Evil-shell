@@ -17,6 +17,7 @@
 /* ================= xfields ================= */
 
 typedef struct xfield {
+        char* buf; /* s and q share one allocation: s = buf, q = buf + cap */
         char* s;
         unsigned char* q;
         size_t len;
@@ -53,11 +54,15 @@ static void xf_grow(xfield* f, size_t need)
 {
         if (f->len + need + 1 <= f->cap)
                 return;
+        size_t old_cap = f->cap;
         size_t nc = f->cap ? f->cap : 32;
         while (nc < f->len + need + 1)
                 nc *= 2;
-        f->s = xrealloc(f->s, nc);
-        f->q = xrealloc(f->q, nc);
+        f->buf = xrealloc(f->buf, nc * 2);
+        f->s = f->buf;
+        f->q = (unsigned char*)f->buf + nc;
+        if (old_cap && f->len)
+                memmove(f->q, f->buf + old_cap, f->len);
         f->cap = nc;
 }
 
@@ -126,10 +131,8 @@ static void xf_break(xfields* x)
 
 static void xf_free(xfields* x)
 {
-        for (size_t i = 0; i < x->len; i++) {
-                free(x->v[i].s);
-                free(x->v[i].q);
-        }
+        for (size_t i = 0; i < x->len; i++)
+                free(x->v[i].buf);
         free(x->v);
         xfs_init(x);
 }

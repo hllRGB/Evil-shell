@@ -40,6 +40,9 @@ typedef struct var_scope {
         size_t nbuckets;
         size_t count;
         struct var_scope* parent;
+        /* one-entry lookup cache (invalidated on removal) */
+        var* cache;
+        unsigned long cache_hash;
 } var_scope;
 
 var_scope* nonnull scope_new(var_scope* nullable parent);
