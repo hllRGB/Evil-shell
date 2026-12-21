@@ -2,7 +2,7 @@
 
 CLANG := $(shell command -v clang)
 
-.PHONY: dev release san test test-san test-leak scan format clean
+.PHONY: dev release san test test-san test-leak scan format clean oils
 
 dev:
 	cmake --preset dev
@@ -44,6 +44,12 @@ test-leak:
 scan:
 	cmake --preset dev
 	cmake --build --preset dev --target scan-build
+
+# oils spec suite (report only), needs OILS_DIR (default /mnt/data/git/oils)
+oils:
+	cmake --preset release -DCMAKE_C_COMPILER=$(CLANG)
+	cmake --build --preset release
+	cmake --build --preset release --target check-oils
 
 format:
 	cmake --preset dev

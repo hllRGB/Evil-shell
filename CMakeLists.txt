@@ -56,6 +56,18 @@ add_custom_target(check-bash
   COMMENT "Running bash's own test suite against evil"
   VERBATIM)
 
+# oils spec suite (differential against bash, report only)
+set(OILS_DIR "/mnt/data/git/oils" CACHE PATH "oils source tree")
+find_program(PYTHON3_EXECUTABLE python3)
+if(PYTHON3_EXECUTABLE AND EXISTS ${OILS_DIR}/spec)
+  add_custom_target(check-oils
+    COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_oils_spec.py $<TARGET_FILE:evil> ${OILS_DIR}
+    DEPENDS evil
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Running the oils spec suite against evil"
+    VERBATIM)
+endif()
+
 # clang-format over the sources (help_docs.h is generated: leave it alone)
 find_program(CLANG_FORMAT_EXECUTABLE clang-format)
 file(GLOB EVIL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
