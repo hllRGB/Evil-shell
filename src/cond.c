@@ -19,6 +19,7 @@ typedef struct cctx {
         int regex_next;
         int pattern_next;
         int extglob;      /* parse-time shopt extglob */
+        int cond_mode;    /* a bare ]] token ends the expression */
         int error;        /* regex error: [[ ]] returns 2 */
         int syntax_error; /* malformed [[ ]] expression: fatal */
 } cctx;
@@ -146,9 +147,7 @@ static void c_next(cctx* c)
                 }
                 if (!regex && (x == '(' || x == ')' || x == '<' || x == '>'))
                         break;
-                if (!regex && x == '&' && c->p + 1 < c->end && c->p[1] == '&')
-                        break;
-                if (!regex && x == '|' && c->p + 1 < c->end && c->p[1] == '|')
+                if (!regex && (x == '&' || x == '|' || x == ';'))
                         break;
                 if (regex && x == '(')
                         pdepth++;
@@ -159,6 +158,12 @@ static void c_next(cctx* c)
         c->te = c->p;
         c->type = CT_WORD;
         size_t wl = (size_t)(c->te - c->ts);
+        if (regex && pdepth > 0)
+                c->syntax_error = 1; /* unclosed ( ) in a regexp */
+        if (c->cond_mode && wl == 2 && c->ts[0] == ']' && c->ts[1] == ']') {
+                c->type = CT_END;
+                return;
+        }
         if (wl == 2 && !strncmp(c->ts, "=~", 2))
                 c->regex_next = 1;
         else if ((wl == 2 && (!strncmp(c->ts, "==", 2) || !strncmp(c->ts, "!=", 2))) ||
@@ -818,19 +823,26 @@ static cond_node* cp_or(cctx* c, arena* a)
         return cn_chain(a, COND_OR, &nv);
 }
 
-cond_node* cond_parse(arena* a, const char* text, int extglob)
+cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
+                      const char** next, const char** err)
 {
         cctx c;
         memset(&c, 0, sizeof(c));
         c.extglob = extglob;
-        c.p = text;
-        c.end = text + strlen(text);
+        c.cond_mode = 1;
+        c.p = start;
+        c.end = end;
         c_next(&c);
-        if (c.type == CT_END)
+        if (c.type == CT_END) {
+                *err = c.ts;
                 return NULL;
+        }
         cond_node* n = cp_or(&c, a);
-        if (!n || c.syntax_error || c.type != CT_END)
+        if (!n || c.syntax_error || c.type != CT_END) {
+                *err = c.ts ? c.ts : c.p;
                 return NULL;
+        }
+        *next = c.p; /* just past the closing ]] */
         return n;
 }
 

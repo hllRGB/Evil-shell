@@ -993,58 +993,31 @@ static command* parse_case(parser* p)
 
 static command* parse_cond(parser* p)
 {
-        /* current tok is WORD "[[" */
+        /* current tok is COND_START; the cond sub-parser reads the raw
+         * input directly and stops at the matching ]] */
         size_t start = p->tok.end;
-        advance(p);
-        while (!(p->tok.type == TOK_WORD && strcmp(p->tok.text, "]]") == 0)) {
-                if (p->tok.type == TOK_EOF)
-                        perror_tok(p, &p->tok, "unexpected end of file in [[ ]]");
-                advance(p);
+        const char* next = NULL;
+        const char* err = NULL;
+        cond_node* expr = cond_parse(p->a, p->input + start, p->input + p->len,
+                                     p->lx.extglob, &next, &err);
+        if (!expr) {
+                size_t at = err ? (size_t)(err - p->input) : start;
+                token t = p->tok;
+                t.start = t.end = at;
+                for (size_t i = start; i < at && i < p->len; i++)
+                        if (p->input[i] == '\n')
+                                t.line++;
+                if (at >= p->len)
+                        t.type = TOK_EOF;
+                perror_tok(p, &t, "syntax error in conditional expression");
         }
-        size_t end = p->tok.start;
-        size_t k = start;
-        while (k < end && (p->input[k] == ' ' || p->input[k] == '\t' ||
-                           p->input[k] == '\n'))
-                k++;
-        if (k == end) /* empty [[ ]] is a syntax error (bash) */
-                perror_tok(p, &p->tok, "syntax error near unexpected token %s",
-                           tok_name(&p->tok));
-        /* the lexer skipped comments, but the raw span still has them */
-        strbuf clean;
-        sb_init(&clean);
-        {
-                const char* s = p->input + start;
-                size_t len = end - start;
-                int in_sq = 0, in_dq = 0;
-                for (size_t i = 0; i < len; i++) {
-                        char ch = s[i];
-                        if (!in_sq && !in_dq && ch == '\\' && i + 1 < len) {
-                                sb_putc(&clean, ch);
-                                sb_putc(&clean, s[++i]);
-                                continue;
-                        }
-                        if (!in_dq && ch == '\'')
-                                in_sq = !in_sq;
-                        else if (!in_sq && ch == '"')
-                                in_dq = !in_dq;
-                        if (!in_sq && !in_dq && ch == '#' &&
-                            (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t' ||
-                             s[i - 1] == '\n')) {
-                                while (i < len && s[i] != '\n')
-                                        i++;
-                                if (i < len)
-                                        sb_putc(&clean, '\n');
-                                continue;
-                        }
-                        sb_putc(&clean, ch);
-                }
-        }
-        char* cond_text = sb_finish(&clean);
+        size_t end = (size_t)(next - p->input) - 2; /* before the closing ]] */
         command* c = new_cmd(p, CMD_COND);
-        c->u.cond.text = arena_strdup(p->a, cond_text);
-        c->u.cond.expr = cond_parse(p->a, c->u.cond.text, p->lx.extglob);
-        free(cond_text);
-        advance(p);
+        c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
+        c->u.cond.expr = expr;
+        p->have_peek = 0;
+        p->lx.pos = (size_t)(next - p->input);
+        next_token(p);
         parse_trailing_redirects(p, c);
         return c;
 }
