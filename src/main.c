@@ -222,6 +222,99 @@ static int repl(shell* sh)
         return status;
 }
 
+/* Line reader for the shell's own input. A pipe cannot be seeked back, so
+ * it is read one byte at a time (like bash) and child commands / `read'
+ * see everything after the current command. A seekable input is buffered
+ * and rewound to its logical position before a command runs. */
+typedef struct stream_reader {
+        int fd;
+        int seekable;
+        char buf[4096];
+        size_t pos, len;
+} stream_reader;
+
+static int sr_fill(stream_reader* r)
+{
+        size_t want = r->seekable ? sizeof(r->buf) : 1;
+        for (;;) {
+                ssize_t n = read(r->fd, r->buf, want);
+                if (n < 0 && errno == EINTR)
+                        continue;
+                if (n <= 0) {
+                        r->pos = r->len = 0;
+                        return 0;
+                }
+                r->pos = 0;
+                r->len = (size_t)n;
+                return 1;
+        }
+}
+
+/* append one line to OUT; -1 at EOF */
+static ssize_t sr_getline(stream_reader* r, strbuf* out)
+{
+        size_t got = 0;
+        for (;;) {
+                if (r->pos == r->len && !sr_fill(r))
+                        break;
+                char c = r->buf[r->pos++];
+                sb_putc(out, c);
+                got++;
+                if (c == '\n')
+                        break;
+        }
+        return got ? (ssize_t)got : -1;
+}
+
+/* give the unconsumed bytes back to the fd before running a command */
+static void sr_sync(stream_reader* r)
+{
+        if (r->pos < r->len && r->seekable)
+                lseek(r->fd, -(off_t)(r->len - r->pos), SEEK_CUR);
+        r->pos = r->len = 0;
+}
+
+/* Non-interactive stdin: parse and run one command at a time. */
+static int run_stream(shell* sh, int fd)
+{
+        stream_reader rd = {.fd = fd, .seekable = lseek(fd, 0, SEEK_CUR) >= 0};
+        strbuf pending;
+        sb_init(&pending);
+        int status = 0;
+        for (;;) {
+                ssize_t n = sr_getline(&rd, &pending);
+                if (n < 0)
+                        break;
+
+                /* completeness check with a scratch parser */
+                arena a;
+                arena_init(&a);
+                parser p;
+                parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                p.braceexpand = sh->opt_braceexpand;
+                command* c = parse_script(&p);
+                int incomplete = (!c && p.incomplete);
+                arena_destroy(&a);
+                if (incomplete)
+                        continue;
+                sr_sync(&rd);
+                status = run_top(sh, pending.s, 1);
+                sb_free(&pending);
+                sb_init(&pending);
+                if (sh->exn_kind == EXN_EXIT) {
+                        sh->exn_kind = EXN_NONE;
+                        break;
+                }
+        }
+        /* an unterminated construct at EOF still has to report */
+        if (pending.len) {
+                sr_sync(&rd);
+                status = run_top(sh, pending.s, 1);
+        }
+        sb_free(&pending);
+        return status;
+}
+
 static int file_readable(const char* p)
 {
         return p && *p && access(p, R_OK) == 0;
@@ -492,10 +585,8 @@ int main(int argc, char** argv)
         } else if (interactive) {
                 status = repl(&sh);
         } else {
-                char* text = read_fd_all(0);
                 sh.mode_s = 1;
-                status = run_top(&sh, text, 1);
-                free(text);
+                status = run_stream(&sh, 0);
         }
 
         /* EXIT trap */

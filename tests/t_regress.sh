@@ -1127,6 +1127,17 @@ echo "== keywords in word positions =="
 ( case x in if) echo pat;; (while) echo p2;; esac )
 ( function f_kw { echo fn; }; f_kw )
 
+echo "== stdin script shares the stream =="
+"$BASH" <<'EOF'
+read x
+echo "read=$x"
+cat
+EOF
+"$BASH" <<'EOF'
+cat
+data
+EOF
+
 echo "== parse: unterminated words =="
 ( eval 'echo `' ); echo "st=$?"
 ( eval 'echo $(' ); echo "st=$?"
