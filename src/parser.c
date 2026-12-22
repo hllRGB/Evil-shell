@@ -1623,8 +1623,46 @@ static size_t sub_cache_mark(parser* p)
 
 static void sub_cache_rewind(parser* p, size_t n)
 {
-        if (p->subs)
-                p->subs->n = n;
+        if (!p->subs)
+                return;
+        if (n < p->subs->n && p->subs->hash) {
+                /* stale indices would shadow the new entries */
+                free(p->subs->hash);
+                p->subs->hash = NULL;
+                p->subs->hcap = 0;
+        }
+        p->subs->n = n;
+}
+
+/* slot of (AT, KIND): the existing entry or the first empty one */
+static size_t sub_hash_slot(const sub_cache* sc, const char* at, unsigned kind)
+{
+        uintptr_t h = (uintptr_t)at ^ ((uintptr_t)kind * 0x9e3779b97f4a7c15ull);
+        h ^= h >> 33;
+        h *= 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+        size_t i = (size_t)h & (sc->hcap - 1);
+        while (sc->hash[i]) {
+                size_t e = sc->hash[i] - 1;
+                if (sc->v[e].at == at && sc->v[e].kind == kind)
+                        return i;
+                i = (i + 1) & (sc->hcap - 1);
+        }
+        return i;
+}
+
+static void sub_hash_rebuild(sub_cache* sc)
+{
+        size_t ncap = 16;
+        while (ncap < sc->n * 2)
+                ncap *= 2;
+        free(sc->hash);
+        sc->hash = xcalloc(ncap, sizeof(*sc->hash));
+        sc->hcap = ncap;
+        for (size_t i = 0; i < sc->n; i++) {
+                size_t j = sub_hash_slot(sc, sc->v[i].at, sc->v[i].kind);
+                sc->hash[j] = i + 1;
+        }
 }
 
 static void sub_cache_add(parser* p, const char* at, const char* end, command* ast,
@@ -1638,6 +1676,12 @@ static void sub_cache_add(parser* p, const char* at, const char* end, command* a
                 sc->v = xrealloc(sc->v, sc->cap * sizeof(*sc->v));
         }
         sc->v[sc->n++] = (sub_parse){at, end, ast, kind};
+        if (sc->hcap == 0 || sc->n * 2 >= sc->hcap) {
+                sub_hash_rebuild(sc);
+        } else {
+                size_t i = sub_hash_slot(sc, at, kind);
+                sc->hash[i] = sc->n; /* point at the newest entry */
+        }
 }
 
 /* linear scan: fine for normal input. Deep nesting makes this O(n^2);
@@ -1646,15 +1690,15 @@ static int sub_cache_find(parser* p, const char* at, unsigned kind, command** as
                           const char** end)
 {
         sub_cache* sc = p->subs;
-        if (!sc)
+        if (!sc || !sc->hcap)
                 return 0;
-        for (size_t i = 0; i < sc->n; i++)
-                if (sc->v[i].at == at && sc->v[i].kind == kind) {
-                        *ast = sc->v[i].ast;
-                        *end = sc->v[i].end;
-                        return 1;
-                }
-        return 0;
+        size_t i = sub_hash_slot(sc, at, kind);
+        if (!sc->hash[i])
+                return 0;
+        size_t e = sc->hash[i] - 1;
+        *ast = sc->v[e].ast;
+        *end = sc->v[e].end;
+        return 1;
 }
 
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real

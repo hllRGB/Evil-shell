@@ -3880,6 +3880,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                                 c = parse_one(&q);
                         size_t used = (size_t)q.tok.start;
                         free(subs.v); /* only needed while parsing/compiling */
+                        free(subs.hash);
                         if (!c) {
                                 if (q.error[0]) {
                                         warnx_("%s", parser_error(&q));

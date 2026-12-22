@@ -19,6 +19,8 @@ typedef struct sub_cache {
         sub_parse* v;
         size_t n;
         size_t cap;
+        size_t* hash; /* index+1, open addressing */
+        size_t hcap;
 } sub_cache;
 
 typedef struct parser {
