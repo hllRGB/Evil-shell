@@ -94,16 +94,16 @@ typedef struct cond_node {
                         struct cond_node* kid;
                 } not_;
                 struct {
-                        char* text; /* raw operand, quotes preserved */
+                        struct word* w; /* compiled operand */
                 } word;
                 struct {
                         char* op;
-                        char* arg;
+                        struct word* arg;
                 } unary;
                 struct {
-                        char* lhs;
+                        struct word* lhs;
                         char* op;
-                        char* rhs;
+                        struct word* rhs;
                 } binary;
         } u;
 } cond_node;

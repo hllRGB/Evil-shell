@@ -916,6 +916,12 @@ static command* parse_case(parser* p)
         return c;
 }
 
+/* cond operand -> word IR (no brace expansion, has tilde/procsub) */
+static word* cond_compile_operand(void* owner, const char* s, size_t n)
+{
+        return compile_word((parser*)owner, s, n, WCF_PROCSUB | WCF_TILDE);
+}
+
 static command* parse_cond(parser* p)
 {
         /* current tok is COND_START; the cond sub-parser reads the raw
@@ -924,7 +930,7 @@ static command* parse_cond(parser* p)
         const char* next = NULL;
         const char* err = NULL;
         cond_node* expr = cond_parse(p->a, p->input + start, p->input + p->len,
-                                     p->lx.extglob, &next, &err);
+                                     p->lx.extglob, cond_compile_operand, p, &next, &err);
         if (!expr) {
                 size_t at = err ? (size_t)(err - p->input) : start;
                 token t = p->tok;

@@ -17,8 +17,10 @@ typedef struct cctx {
         int nl; /* a newline was skipped before the current token */
         int regex_next;
         int pattern_next;
-        int extglob;      /* parse-time shopt extglob */
-        int cond_mode;    /* a bare ]] token ends the expression */
+        int extglob;          /* parse-time shopt extglob */
+        int cond_mode;        /* a bare ]] token ends the expression */
+        cond_word_fn compile; /* raw operand -> word IR */
+        void* owner;
         int error;        /* regex error: [[ ]] returns 2 */
         int syntax_error; /* malformed [[ ]] expression: fatal */
 } cctx;
@@ -161,40 +163,6 @@ static void c_next(cctx* c)
                 c->syntax_error = 1; /* unclosed ( ) in a regexp */
         if (c->cond_mode && wl == 2 && c->ts[0] == ']' && c->ts[1] == ']')
                 c->type = CT_END;
-}
-
-static char* expand_operand(shell* sh, const char* s, const char* e)
-{
-        char* raw = xstrndup(s, (size_t)(e - s));
-        strvec v;
-        sv_init(&v);
-        expand_word(sh, raw, XF_TILDE, &v);
-        /* several fields (e.g. $@ or an array) are joined with spaces */
-        strbuf b;
-        sb_init(&b);
-        for (size_t i = 0; i < v.len; i++) {
-                if (i)
-                        sb_putc(&b, ' ');
-                sb_puts(&b, v.v[i]);
-        }
-        sv_free(&v);
-        free(raw);
-        return sb_finish(&b);
-}
-
-/* [[ ]] expands a leading unquoted ~ on the right-hand pattern (bash) */
-static char* expand_rhs_tilde(shell* sh, const char* raw)
-{
-        if (raw[0] != '~')
-                return xstrdup(raw);
-        const char* home = var_get_str(sh->scope, "HOME");
-        if (!home || (raw[1] && raw[1] != '/'))
-                return xstrdup(raw);
-        strbuf b;
-        sb_init(&b);
-        sb_puts(&b, home);
-        sb_puts(&b, raw + 1);
-        return sb_finish(&b);
 }
 
 static int file_test(const char* op, const char* arg)
@@ -555,7 +523,7 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 c_next(c);
                 cond_node* n = cn_new(a, COND_UNARY);
                 n->u.unary.op = span_dup(a, a_s, a_e);
-                n->u.unary.arg = span_dup(a, g_s, g_e);
+                n->u.unary.arg = c->compile(c->owner, g_s, (size_t)(g_e - g_s));
                 return n;
         }
         if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
@@ -574,9 +542,9 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 const char *b_s = c->ts, *b_e = c->te;
                 c_next(c);
                 cond_node* n = cn_new(a, COND_BINARY);
-                n->u.binary.lhs = span_dup(a, a_s, a_e);
+                n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
                 n->u.binary.op = span_dup(a, o_s, o_e);
-                n->u.binary.rhs = span_dup(a, b_s, b_e);
+                n->u.binary.rhs = c->compile(c->owner, b_s, (size_t)(b_e - b_s));
                 return n;
         }
         if (c->type == CT_LT || c->type == CT_GT) {
@@ -587,13 +555,13 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 const char *b_s = c->ts, *b_e = c->te;
                 c_next(c);
                 cond_node* n = cn_new(a, COND_BINARY);
-                n->u.binary.lhs = span_dup(a, a_s, a_e);
+                n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
                 n->u.binary.op = arena_strdup(a, is_lt ? "<" : ">");
-                n->u.binary.rhs = span_dup(a, b_s, b_e);
+                n->u.binary.rhs = c->compile(c->owner, b_s, (size_t)(b_e - b_s));
                 return n;
         }
         cond_node* n = cn_new(a, COND_WORD);
-        n->u.word.text = span_dup(a, a_s, a_e);
+        n->u.word.w = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
         return n;
 }
 
@@ -656,12 +624,15 @@ static cond_node* cp_or(cctx* c, arena* a)
 }
 
 cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
-                      const char** next, const char** err)
+                      cond_word_fn compile, void* owner, const char** next,
+                      const char** err)
 {
         cctx c;
         memset(&c, 0, sizeof(c));
         c.extglob = extglob;
         c.cond_mode = 1;
+        c.compile = compile;
+        c.owner = owner;
         c.p = start;
         c.end = end;
         c_next(&c);
@@ -702,31 +673,25 @@ static int cn_eval(cond_node* n, ectx* e)
         case COND_NOT:
                 return !cn_eval(n->u.not_.kid, e);
         case COND_WORD: {
-                const char* s = n->u.word.text;
-                char* v = expand_operand(sh, s, s + strlen(s));
+                char* v = expand_word_to_string_ir(sh, n->u.word.w);
                 int r = v[0] != 0;
                 free(v);
                 return r;
         }
         case COND_UNARY: {
                 const char* op = n->u.unary.op;
-                const char* s = n->u.unary.arg;
-                char* arg = expand_operand(sh, s, s + strlen(s));
+                char* arg = expand_word_to_string_ir(sh, n->u.unary.arg);
                 int r = unary_test(sh, op, arg, &e->error);
                 free(arg);
                 return r;
         }
         case COND_BINARY: {
-                const char* lhs = n->u.binary.lhs;
                 const char* op = n->u.binary.op;
-                const char* rhs = n->u.binary.rhs;
-                char* a = expand_operand(sh, lhs, lhs + strlen(lhs));
+                char* a = expand_word_to_string_ir(sh, n->u.binary.lhs);
                 int r = 0;
                 if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
                         unsigned char* q = NULL;
-                        char* raw0 = expand_rhs_tilde(sh, rhs);
-                        char* pat = expand_pattern(sh, raw0, &q);
-                        free(raw0);
+                        char* pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
                         char* pat_l = NULL;
                         char* a_l = NULL;
                         const char* pu = pat;
@@ -745,22 +710,20 @@ static int cn_eval(cond_node* n, ectx* e)
                         r = !strcmp(op, "!=") ? !m : m;
                 } else if (!strcmp(op, "=~")) {
                         unsigned char* q = NULL;
-                        char* raw0 = expand_rhs_tilde(sh, rhs);
-                        char* pat = expand_pattern(sh, raw0, &q);
-                        free(raw0);
+                        char* pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
                         r = regex_test(sh, a, pat, q, &e->error);
                         free(pat);
                         free(q);
                 } else if (!strcmp(op, "<") || !strcmp(op, ">")) {
-                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         r = !strcmp(op, "<") ? strcmp(a, b) < 0 : strcmp(a, b) > 0;
                         free(b);
                 } else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
-                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         r = file_cmp(a, op, b);
                         free(b);
                 } else {
-                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         int ok = 1;
                         r = arith_cmp(sh, a, op, b, &ok);
                         if (!ok)
