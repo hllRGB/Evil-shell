@@ -1204,6 +1204,10 @@ $(
 EOF
 ); echo "st=$?"
 
+echo "== LINENO in eval and traps =="
+( eval 'echo L=$LINENO' )
+( trap 'echo T=$LINENO' ERR; false )
+
 echo "== stdin script shares the stream =="
 "$BASH" <<'EOF'
 read x

@@ -19,6 +19,7 @@ typedef struct cctx {
         int pattern_next;
         int extglob;          /* parse-time shopt extglob */
         int cond_mode;        /* a bare ]] token ends the expression */
+        int hit_end;          /* the last CT_END came from physical EOF, not ]] */
         cond_word_fn compile; /* raw operand -> word IR */
         void* owner;
         int error;        /* regex error: [[ ]] returns 2 */
@@ -44,8 +45,10 @@ static void c_next(cctx* c)
                 c->p++;
         }
         c->nl = nl;
+        c->hit_end = 0;
         if (c->p >= c->end) {
                 c->type = CT_END;
+                c->hit_end = 1; /* no matching ]] was seen */
                 c->ts = c->te = c->end;
                 return;
         }
@@ -641,7 +644,7 @@ cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
                 return NULL;
         }
         cond_node* n = cp_or(&c, a);
-        if (!n || c.syntax_error || c.type != CT_END) {
+        if (!n || c.syntax_error || c.type != CT_END || c.hit_end) {
                 *err = c.ts ? c.ts : c.p;
                 return NULL;
         }

@@ -41,8 +41,6 @@ int sh_parse_and_exec(shell* nonnull sh, const char* nonnull text, int interacti
  * resume_top_level: continue at the next top-level command after an
  * arithmetic error (bash file/source semantics). */
 int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_top_level);
-/* eval entry: arithmetic errors abort the eval text but not the caller */
-int sh_exec_text_eval(shell* nonnull sh, const char* nonnull text);
 int sh_exec_replace(shell* nonnull sh, int argc, char** nullable argv,
                     int clear_env, const char* nullable exe);
 /* the shell instance owning this process (NULL before initialization) */

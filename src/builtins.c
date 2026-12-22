@@ -2896,7 +2896,7 @@ static void mapfile_callback(shell* sh, const char* cb, size_t idx, const char* 
         }
         sb_putc(&b, '\'');
         char* text = sb_finish(&b);
-        sh_exec_text_eval(sh, text);
+        sh_run_string_input(sh, text);
         free(text);
 }
 

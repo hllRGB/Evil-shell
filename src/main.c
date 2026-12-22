@@ -11,34 +11,6 @@
 #include <readline/readline.h>
 #endif
 
-static char* read_fd_all(int fd)
-{
-        strbuf b;
-        sb_init(&b);
-        char buf[8192];
-        for (;;) {
-                ssize_t n = read(fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
-        return sb_finish(&b);
-}
-
-static char* read_file(const char* path)
-{
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-                warnx_("%s: %s", path, strerror(errno));
-                return NULL;
-        }
-        char* text = read_fd_all(fd);
-        close(fd);
-        return text;
-}
-
 static char* expand_prompt(shell* sh, const char* ps)
 {
         strbuf b;
@@ -171,10 +143,12 @@ static int repl(shell* sh)
                 arena_init(&a);
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
-                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
+                int incomplete = p.lx.hd_incomplete ||
+                                 (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
                 if (incomplete)
                         continue;
@@ -458,7 +432,11 @@ int main(int argc, char** argv)
         int status = 0;
         if (cmd_string) {
                 sh.mode_c = 1;
-                status = sh_run_top(&sh, command, 0);
+                input_source* limit = sh.input;
+                input_push_string(&sh.input, command, strlen(command));
+                status = sh_run_input(&sh, limit);
+                while (sh.input != limit)
+                        input_pop(&sh.input);
         } else if (!force_stdin && i < argc) {
                 sh.script_mode = 1;
                 sh.script_path = argv[i];
@@ -467,17 +445,35 @@ int main(int argc, char** argv)
                         warnx_("%s: No such file or directory", argv[i]);
                         return 127;
                 }
-                char* text = read_file(script_file);
-                free(script_file);
-                if (!text)
+                int fd = open(script_file, O_RDONLY | O_CLOEXEC);
+                if (fd < 0) {
+                        warnx_("%s: %s", script_file, strerror(errno));
+                        free(script_file);
                         return 127;
-                if ((unsigned char)text[0] == 0x7f && !strncmp(text + 1, "ELF", 3)) {
+                }
+                int seekable = lseek(fd, 0, SEEK_CUR) >= 0;
+                char magic[4];
+                ssize_t m = read(fd, magic, sizeof(magic));
+                if (m < 0)
+                        m = 0;
+                if (m == 4 && (unsigned char)magic[0] == 0x7f &&
+                    !strncmp(magic + 1, "ELF", 3)) {
                         warnx_("%s: cannot execute binary file", argv[i]);
-                        free(text);
+                        close(fd);
+                        free(script_file);
                         return 126;
                 }
-                status = sh_run_top(&sh, text, 1);
-                free(text);
+                if (m > 0 && seekable)
+                        lseek(fd, -(off_t)m, SEEK_CUR);
+                input_source* limit = sh.input;
+                input_push_fd(&sh.input, fd);
+                if (m > 0 && !seekable)
+                        input_push_string(&sh.input, magic, (size_t)m);
+                status = sh_run_input(&sh, limit);
+                while (sh.input != limit)
+                        input_pop(&sh.input);
+                close(fd);
+                free(script_file);
         } else if (interactive) {
                 status = repl(&sh);
         } else {

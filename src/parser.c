@@ -247,6 +247,7 @@ static word* compile_heredoc_body(parser* p, const char* body, char** errmsg)
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser hp = *p;
+        hp.no_error_output = 1;
         hp.input = body;
         hp.len = strlen(body);
         hp.braceexpand = 0;
@@ -437,7 +438,7 @@ static NORETURN void perror_tok(parser* p, const token* t, const char* fmt, ...)
         }
         snprintf(e->msg, sizeof(e->msg), "line %d: %s", t->line, buf);
         /* show 20 characters on each side of the error position */
-        if (p->input && p->len) {
+        if (!p->no_error_output && p->input && p->len) {
                 size_t at = t->start;
                 if (at > p->len)
                         at = p->len;
@@ -1911,6 +1912,19 @@ static int sub_cache_find(parser* p, const char* at, unsigned kind, command** as
         return 1;
 }
 
+/* parse_sub_ast results: -1 means the fragment ended inside an unfinished
+ * construct, so more input could still make it valid. */
+enum { SUB_PARSE_MORE = -1,
+       SUB_PARSE_ERROR = 0,
+       SUB_PARSE_OK = 1 };
+
+static int sub_parse_result(const parser* sp)
+{
+        return (sp->lx.hd_incomplete || sp->err.severity == PSEV_INCOMPLETE)
+                   ? SUB_PARSE_MORE
+                   : SUB_PARSE_ERROR;
+}
+
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real
  * parser. On failure the arena is rewound to the checkpoint, so the caller
  * can fall back to raw text. */
@@ -1922,6 +1936,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
+        sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
         parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
         command* ast = NULL;
@@ -1942,22 +1957,24 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
         sp.term_mask = TOK_RPAREN | TOK_EOF;
         if (setjmp(sp.jb)) {
+                int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return res;
         }
         /* the first token was read before the masks were set, so the stop
          * set still has to accept a leading ')' */
         ast = parse_list(&sp, &ss);
         if (!(sp.tok.type == TOK_RPAREN ||
               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
+                int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
-        return 1;
+        return SUB_PARSE_OK;
 }
 
 /* parse a ${ command; } funsub body; stops at the closing } */
@@ -1969,6 +1986,7 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
+        sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
         parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
         sp.lx.funsub_mode = 1;
@@ -2004,7 +2022,7 @@ static size_t parser_scan_cmdsub(void* owner, size_t start)
         size_t close = 0;
         command* ast = NULL;
         int ok = parse_sub_ast(p, p->input + start, p->len - start, 2, &close, 0, &ast);
-        if (!ok) {
+        if (ok != SUB_PARSE_OK) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return 0;
@@ -2117,12 +2135,16 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                                 return s + (size_t)(cend - at);
                         }
                 }
-                if (parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
+                int ok = parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast);
+                if (ok == SUB_PARSE_OK) {
                         word_part* part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = ast;
                         return s + close + 1;
                 }
-                perror_tok(p, &p->tok, "syntax error near unexpected end of file");
+                token t = p->tok;
+                if (ok == SUB_PARSE_MORE)
+                        t.type = TOK_EOF; /* mark it incomplete */
+                perror_tok(p, &t, "syntax error near unexpected end of file");
         }
 
         if (n == '{' && s + 2 < end && funsub_char((unsigned char)s[2])) {
@@ -2292,7 +2314,7 @@ static const char* compile_backtick(cwctx* c, const char* s, const char* end)
         char* code = sb_finish(&b);
         size_t close = 0;
         command* ast = NULL;
-        if (!parse_sub_ast(c->p, code, strlen(code), 0, &close, 1, &ast))
+        if (parse_sub_ast(c->p, code, strlen(code), 0, &close, 1, &ast) != SUB_PARSE_OK)
                 perror_tok(c->p, &c->p->tok, "syntax error near unexpected end of file");
         word_part* part = cw_emit(c, WE_BACKTICK);
         part->u.cmdsub.ast = ast;
@@ -2316,13 +2338,17 @@ static const char* compile_procsub(cwctx* c, const char* s, const char* end)
                         return s + (size_t)(cend - at);
                 }
         }
-        if (parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast)) {
+        int ok = parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast);
+        if (ok == SUB_PARSE_OK) {
                 word_part* part = cw_emit(c, WE_PROCSUB);
                 part->u.procsub.direction = dir;
                 part->u.procsub.ast = ast;
                 return s + close + 1;
         }
-        perror_tok(c->p, &c->p->tok, "syntax error near unexpected end of file");
+        token t = c->p->tok;
+        if (ok == SUB_PARSE_MORE)
+                t.type = TOK_EOF;
+        perror_tok(c->p, &t, "syntax error near unexpected end of file");
 }
 
 static void compile_range(cwctx* c, const char* s, const char* end)
@@ -2534,6 +2560,7 @@ word* parser_compile_string_word(arena* a, const char* text, size_t len, int ext
         sub_cache subs = {0};
         parser p;
         parser_init_at(&p, a, text, len, 1, extglob, &subs);
+        p.no_error_output = 1;
         p.braceexpand = 0;
         /* the whole text is one word: sub_abs() maps into it directly */
         p.tok.type = TOK_WORD;

@@ -47,6 +47,21 @@ static void rethrow(shell* sh)
         longjmp(sh->exn->jb, 1);
 }
 
+/* Run a trap action through the shared input stack. Exceptions that the
+ * action leaves behind are rethrown to the trap's caller, as before. */
+static int run_trap_text(shell* sh, const char* text)
+{
+        input_source* limit = sh->input;
+        input_push_string(&sh->input, text, strlen(text));
+        int st = sh_run_input(sh, limit);
+        while (sh->input != limit)
+                input_pop(&sh->input);
+        if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
+            sh->exn_kind != EXN_ABORT)
+                rethrow(sh);
+        return st;
+}
+
 static int exn_status(shell* sh)
 {
         switch (sh->exn_kind) {
@@ -2010,7 +2025,7 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
                 sh->in_trap = 1;
-                sh_exec_text(sh, rt);
+                run_trap_text(sh, rt);
                 sh->in_trap = 0;
         }
 
@@ -2154,7 +2169,7 @@ void sh_run_pending_traps(shell* sh)
                         }
                         continue;
                 }
-                sh_exec_text(sh, action);
+                run_trap_text(sh, action);
         }
         sh->in_trap = 0;
 }
@@ -2170,7 +2185,7 @@ void sh_run_exit_trap(shell* sh)
         int save_st = sh->exit_trap_status;
         sh->in_exit_trap = 1;
         sh->exit_trap_status = sh->last_status;
-        sh_exec_text(sh, copy);
+        run_trap_text(sh, copy);
         sh->in_exit_trap = save_in;
         sh->exit_trap_status = save_st;
         free(copy);
@@ -2196,7 +2211,7 @@ static void run_err_trap(shell* sh)
         sh->errexit_ignore++;
         sh->in_err_trap++;
         sh->trap_lineno = sh->current_line;
-        sh_exec_text(sh, action);
+        run_trap_text(sh, action);
         sh->trap_lineno = save_line;
         sh->in_err_trap = save_et;
         sh->errexit_ignore = save_ignore;
@@ -3979,7 +3994,8 @@ static int exec_text_at(shell* sh, const char* text, int line_base)
 
 int sh_exec_text_reuse(shell* sh, const char* text, int resume_mode)
 {
-        return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, 1);
+        int base = sh->current_line > 0 ? sh->current_line : 1;
+        return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, base);
 }
 
 int sh_run_top(shell* sh, const char* text, int resume_top_level)
@@ -3997,8 +4013,9 @@ int sh_run_top(shell* sh, const char* text, int resume_top_level)
                 } else {
                         /* nested (eval/source/trap): never reset the arena the
                          * outer command is still executing from */
+                        int base = sh->current_line > 0 ? sh->current_line : 1;
                         status = exec_text_core_arena(sh, text, NULL,
-                                                      resume_top_level ? 2 : 0, 1);
+                                                      resume_top_level ? 2 : 0, base);
                 }
         } else {
                 unwind_redirects(f.redir_depth);
@@ -4022,6 +4039,20 @@ int sh_run_top(shell* sh, const char* text, int resume_top_level)
         return status;
 }
 
+/* does the pending text end with an escaped newline? */
+static int line_continues(const strbuf* b)
+{
+        if (b->len == 0 || b->s[b->len - 1] != '\n')
+                return 0;
+        size_t k = b->len - 1;
+        int bs = 0;
+        while (k > 0 && b->s[k - 1] == '\\') {
+                bs++;
+                k--;
+        }
+        return bs % 2 == 1;
+}
+
 /* Read and run commands from the input stack, one complete command at a
  * time, until LIMIT is reached. */
 int sh_run_input(shell* sh, input_source* limit)
@@ -4029,6 +4060,7 @@ int sh_run_input(shell* sh, input_source* limit)
         strbuf pending;
         sb_init(&pending);
         int status = 0;
+        int line = sh->current_line > 0 ? sh->current_line : 1;
         for (;;) {
                 if (sh->input == limit)
                         break;
@@ -4041,23 +4073,49 @@ int sh_run_input(shell* sh, input_source* limit)
                 arena_init(&a);
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
-                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
+                int incomplete = p.lx.hd_incomplete ||
+                                 (!c && p.err.severity == PSEV_INCOMPLETE);
+                /* a real syntax error aborts the input, like bash */
+                int hard_error = (!c && !incomplete && p.err.msg[0]);
+                int nothing = (!c && !p.err.msg[0]);
+                /* a trailing backslash-newline continues the logical line */
+                int continued = p.tok.type == TOK_EOF && line_continues(&pending);
                 arena_destroy(&a);
-                if (incomplete)
+                if (incomplete || continued)
                         continue;
+                if (nothing) {
+                        for (size_t k = 0; k < pending.len; k++)
+                                if (pending.s[k] == '\n')
+                                        line++;
+                        sb_free(&pending);
+                        sb_init(&pending);
+                        continue;
+                }
                 input_sync(sh->input);
+                sh->current_line = line;
                 status = sh_run_top(sh, pending.s, 1);
+                for (size_t k = 0; k < pending.len; k++)
+                        if (pending.s[k] == '\n')
+                                line++;
                 sb_free(&pending);
                 sb_init(&pending);
-                if (sh->exn_kind == EXN_EXIT)
+                /* stop on exceptions the caller has to see; `return' only
+                 * matters inside a function or sourced file */
+                int stop = sh->exn_kind == EXN_EXIT || sh->exn_kind == EXN_ERREXIT ||
+                           sh->exn_kind == EXN_FATAL ||
+                           (sh->exn_kind == EXN_RETURN &&
+                            (sh->func_depth > 0 || sh->source_depth > 0));
+                if (stop || hard_error)
                         break;
         }
         /* an unterminated construct at the boundary still has to report */
         if (pending.len) {
                 input_sync(sh->input);
+                sh->current_line = line;
                 status = sh_run_top(sh, pending.s, 1);
         }
         sb_free(&pending);
@@ -4075,32 +4133,6 @@ int sh_run_string_input(shell* sh, const char* text)
         if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
             sh->exn_kind != EXN_ABORT)
                 rethrow(sh);
-        return st;
-}
-
-int sh_exec_text_eval(shell* sh, const char* text)
-{
-        exn_frame f;
-        f.prev = sh->exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
-        sh->exn = &f;
-        int st = 0;
-        if (setjmp(f.jb) == 0) {
-                /* eval reads and runs one command at a time (bash), so an
-                 * alias defined by one line applies to the next */
-                st = exec_text_core_arena(sh, text, NULL, 2, sh->current_line);
-        } else {
-                unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
-                sh->exn = f.prev;
-                if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
-                        rethrow(sh);
-                st = sh->exn_code;
-        }
-        sh->exn = f.prev;
         return st;
 }
 
@@ -4122,19 +4154,6 @@ int sh_source(shell* sh, const char* path, int argc, char** argv)
                 warnx_("%s: %s", path, strerror(errno));
                 return 1;
         }
-        strbuf b;
-        sb_init(&b);
-        char buf[8192];
-        for (;;) {
-                ssize_t n = read(fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
-        close(fd);
-        char* text = sb_finish(&b);
 
         char** save_argv = sh->argv;
         int save_argc = sh->argc;
@@ -4150,37 +4169,27 @@ int sh_source(shell* sh, const char* path, int argc, char** argv)
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
 
         sh->source_depth++;
-        exn_frame f;
-        f.prev = sh->exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
-        sh->exn = &f;
-        int st = 0;
-        if (setjmp(f.jb) == 0) {
-                st = exec_text_core_arena(sh, text, NULL, 2, 1);
-        } else {
-                unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
-                if (sh->exn_kind == EXN_RETURN) {
-                        st = sh->exn_code;
-                } else {
-                        sh->exn = f.prev;
-                        sh->source_depth--;
-                        if (argc > 0) {
-                                sh->argv = save_argv;
-                                sh->argc = save_argc;
-                        }
-                        arr_pop(sh, &ssv);
-                        arr_pop(sh, &fnsv);
-                        arr_pop(sh, &lsv);
-                        free(text);
-                        rethrow(sh);
-                }
-        }
-        sh->exn = f.prev;
+        input_source* limit = sh->input;
+        input_push_fd(&sh->input, fd);
+        int st = sh_run_input(sh, limit);
+        while (sh->input != limit)
+                input_pop(&sh->input);
+        close(fd);
         sh->source_depth--;
+        if (sh->exn_kind == EXN_RETURN) {
+                st = sh->exn_code;
+                sh->exn_kind = EXN_NONE; /* return only leaves the sourced file */
+        } else if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
+                   sh->exn_kind != EXN_ABORT) {
+                if (argc > 0) {
+                        sh->argv = save_argv;
+                        sh->argc = save_argc;
+                }
+                arr_pop(sh, &ssv);
+                arr_pop(sh, &fnsv);
+                arr_pop(sh, &lsv);
+                rethrow(sh);
+        }
         if (argc > 0) {
                 sh->argv = save_argv;
                 sh->argc = save_argc;
@@ -4194,10 +4203,9 @@ int sh_source(shell* sh, const char* path, int argc, char** argv)
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
                 sh->in_trap = 1;
-                sh_exec_text(sh, rt);
+                run_trap_text(sh, rt);
                 sh->in_trap = 0;
         }
-        free(text);
         return st;
 }
 

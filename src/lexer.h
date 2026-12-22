@@ -112,6 +112,7 @@ typedef struct lexer {
 
         int expect_hd;
         int expect_hd_strip;
+        int hd_incomplete;   /* a heredoc body hit end of input: more may come */
         int funsub_mode;     /* inside \${ command; }: leading '}' is its own word */
         int no_comment;      /* inside [[ ]]: '#' is an ordinary word char */
         int extglob;         /* shopt extglob: ?( *( +( @( !( are word parts */

@@ -74,6 +74,7 @@ typedef struct parser {
         int have_peek;
         jmp_buf jb;
         parse_error err;
+        int no_error_output; /* speculative parse: record, do not print */
         int line;
         int braceexpand;
         redirect** hdq;

@@ -71,11 +71,11 @@ static ssize_t fd_getline(input_source* s, strbuf* out)
         return got ? (ssize_t)got : -1;
 }
 
-ssize_t input_getline(input_source** stack, strbuf* out)
+ssize_t input_getline_until(input_source** stack, input_source* limit, strbuf* out)
 {
         for (;;) {
                 input_source* s = *stack;
-                if (!s)
+                if (!s || s == limit)
                         return -1;
                 if (s->kind == INPUT_STRING) {
                         if (s->u.str.pos >= s->u.str.len) {

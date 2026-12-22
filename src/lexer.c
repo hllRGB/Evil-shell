@@ -353,11 +353,13 @@ static char* quote_remove(arena* a, const char* raw)
 
 static void read_heredocs(lexer* lx)
 {
+        int incomplete = 0;
         while (lx->hd_len > 0) {
                 heredoc_spec* sp = &lx->hd[0];
                 strbuf b;
                 sb_init(&b);
                 size_t dlen = strlen(sp->delim);
+                int found = 0;
                 for (;;) {
                         if (lx->pos >= lx->len)
                                 break; /* delimited by EOF */
@@ -382,6 +384,7 @@ static void read_heredocs(lexer* lx)
                         }
                         if (cmplen == dlen && memcmp(cmp, sp->delim, dlen) == 0) {
                                 lx->pos += linelen + (has_nl ? 1 : 0);
+                                found = 1;
                                 break;
                         }
                         const char* ap = ls;
@@ -399,12 +402,18 @@ static void read_heredocs(lexer* lx)
                         if (!has_nl)
                                 break;
                 }
+                if (!found)
+                        incomplete = 1;
                 char* body = arena_strdup(lx->a, b.s ? b.s : "");
                 sb_free(&b);
                 hd_body_push(lx, body);
                 memmove(lx->hd, lx->hd + 1, (lx->hd_len - 1) * sizeof(*lx->hd));
                 lx->hd_len--;
         }
+        /* sticky for this parser: a later read with an empty queue must not
+         * clear it (the completeness check looks after the whole parse) */
+        if (incomplete)
+                lx->hd_incomplete = 1;
 }
 
 char* lexer_pop_heredoc(lexer* lx)
