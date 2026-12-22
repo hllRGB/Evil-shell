@@ -1120,4 +1120,11 @@ echo "${x/b/\'}" "${x/b/\\}" "${x/b/\q}" "${x/b/&}" "${x/b/\&}"
 v='\e[1m'
 echo "${x/b/$v}"
 
+echo "== keywords in word positions =="
+( for if in a; do echo "name=$if"; done )
+( for i in if while until {; do echo "w=$i"; done )
+( case if in if) echo "subj=$?";; esac )
+( case x in if) echo pat;; (while) echo p2;; esac )
+( function f_kw { echo fn; }; f_kw )
+
 echo done

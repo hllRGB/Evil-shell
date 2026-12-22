@@ -9,6 +9,14 @@ typedef struct stopset {
         token_mask toks;          /* 0 = none */
 } stopset;
 
+/* keywords the grammar accepts at the start of a command; the rest stay
+ * plain WORDs until their construct opts in */
+#define TOK_CMD_START (TOK_IF | TOK_WHILE | TOK_UNTIL | TOK_LBRACE)
+
+/* positions that only ever hold a word: no keyword is classified there
+ * (name, case subject/pattern, heredoc-free redirect target, ...) */
+#define TOK_WORD_POS TOK_DEFAULT
+
 static void next_token(parser* p)
 {
         if (p->have_peek) {
@@ -433,6 +441,10 @@ static redirect* parse_redirect(parser* p)
         default:
                 perror_tok(p, &p->tok, "unexpected %s", tok_name(&p->tok));
         }
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        p->lexer_mask = TOK_WORD_POS;
+        p->term_mask = TOK_EOF;
         advance(p);
         if (p->tok.type != TOK_WORD)
                 perror_tok(p, &p->tok, "expected word after redirection, got %s", tok_name(&p->tok));
@@ -451,6 +463,8 @@ static redirect* parse_redirect(parser* p)
                 }
                 p->hdq[p->hdq_len++] = r;
         }
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
         advance(p);
         return r;
 }
@@ -706,7 +720,7 @@ static command* parse_loop_body(parser* p)
                 term_consume(p); /* done */
                 return body;
         }
-        if (is_word(&p->tok, "{")) {
+        if (p->tok.type == TOK_LBRACE || is_word(&p->tok, "{")) {
                 advance(p);
                 term_open(p, TOK_RBRACE);
                 stopset ss = {stop_brace, 0};
@@ -725,6 +739,11 @@ static command* parse_loop_body(parser* p)
 
 static command* parse_for(parser* p, int is_select)
 {
+        /* the loop variable and the in-list are pure word positions */
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        p->lexer_mask = TOK_WORD_POS;
+        p->term_mask = TOK_EOF;
         advance(p); /* for/select */
         if (!is_select && p->tok.type == TOK_LPAREN) {
                 token t2 = peek_token(p);
@@ -753,6 +772,8 @@ static command* parse_for(parser* p, int is_select)
                                 }
                         }
                         /* parts[0..2] are init, cond, step (step may be empty tail) */
+                        p->lexer_mask = save_lex;
+                        p->term_mask = save_term;
                         command* body = parse_loop_body(p);
                         command* c = new_cmd(p, CMD_FOR);
                         c->u.for_cmd.arith = 1;
@@ -781,6 +802,8 @@ static command* parse_for(parser* p, int is_select)
         if (p->tok.type == TOK_SEMI)
                 advance(p);
         skip_newlines(p);
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
         c->u.for_cmd.body = parse_loop_body(p);
         parse_trailing_redirects(p, c);
         return c;
@@ -828,6 +851,16 @@ static size_t scan_pattern_sep(const char* in, size_t from, size_t end)
 
 static word_list* parse_case_patterns(parser* p)
 {
+        token_mask save_lex = p->lexer_mask;
+        token_mask save_term = p->term_mask;
+        p->lexer_mask = TOK_WORD_POS;
+        p->term_mask = TOK_EOF;
+        if (p->tok.type != TOK_WORD) {
+                /* the pattern start was read under the caller's masks */
+                p->have_peek = 0;
+                p->lx.pos = p->tok.start;
+                next_token(p);
+        }
         if (p->tok.type == TOK_LPAREN)
                 advance(p); /* optional leading ( */
         if (p->tok.type != TOK_WORD)
@@ -887,6 +920,8 @@ static word_list* parse_case_patterns(parser* p)
                 pos = sep + 1;
         }
 
+        p->lexer_mask = save_lex;
+        p->term_mask = save_term;
         p->have_peek = 0;
         p->lx.pos = end + 1; /* skip closing ) */
         next_token(p);
@@ -895,6 +930,11 @@ static word_list* parse_case_patterns(parser* p)
 
 static command* parse_case(parser* p)
 {
+        /* the subject is a pure word position */
+        token_mask subj_lex = p->lexer_mask;
+        token_mask subj_term = p->term_mask;
+        p->lexer_mask = TOK_WORD_POS;
+        p->term_mask = TOK_EOF;
         advance(p); /* case */
         if (p->tok.type != TOK_WORD)
                 perror_tok(p, &p->tok, "expected word after `case'");
@@ -904,6 +944,8 @@ static command* parse_case(parser* p)
         skip_newlines(p);
         expect_word(p, "in");
         skip_newlines(p);
+        p->lexer_mask = subj_lex;
+        p->term_mask = subj_term;
 
         case_clause *head = NULL, **tail = &head;
         static const char* const stopw[] = {"esac", NULL};
@@ -1033,11 +1075,17 @@ static char* capture_span(parser* p, size_t start, size_t end)
 static command* parse_function_keyword(parser* p)
 {
         size_t fstart = p->tok.start;
+        token_mask name_lex = p->lexer_mask;
+        token_mask name_term = p->term_mask;
+        p->lexer_mask = TOK_WORD_POS;
+        p->term_mask = TOK_EOF;
         advance(p); /* function */
         if (p->tok.type != TOK_WORD)
                 perror_tok(p, &p->tok, "expected function name");
         command* c = new_cmd(p, CMD_FUNCTION);
         c->u.func.name = arena_strdup(p->a, p->tok.text);
+        p->lexer_mask = name_lex;
+        p->term_mask = name_term;
         token_mask save_lex = p->lexer_mask;
         p->lexer_mask |= TOK_RPAREN; /* `()' of the definition */
         advance(p);
@@ -1070,7 +1118,7 @@ static command* parse_coproc(parser* p)
         char* name = NULL;
         if (p->tok.type == TOK_WORD) {
                 token pk = peek_token(p);
-                if (pk.type == TOK_LPAREN || is_word(&pk, "{")) {
+                if (pk.type == TOK_LPAREN || pk.type == TOK_LBRACE || is_word(&pk, "{")) {
                         name = arena_strdup(p->a, p->tok.text);
                         advance(p);
                         skip_newlines(p);
@@ -1110,22 +1158,22 @@ static command* parse_command_impl(parser* p)
                 }
                 return parse_subshell(p);
         }
+        case TOK_IF:
+                return parse_if(p);
+        case TOK_WHILE:
+                return parse_loop(p, 0);
+        case TOK_UNTIL:
+                return parse_loop(p, 1);
+        case TOK_LBRACE:
+                return parse_group(p);
         case TOK_WORD: {
                 const char* w = p->tok.text;
-                if (word_is(w, "if"))
-                        return parse_if(p);
-                if (word_is(w, "while"))
-                        return parse_loop(p, 0);
-                if (word_is(w, "until"))
-                        return parse_loop(p, 1);
                 if (word_is(w, "for"))
                         return parse_for(p, 0);
                 if (word_is(w, "select"))
                         return parse_for(p, 1);
                 if (word_is(w, "case"))
                         return parse_case(p);
-                if (word_is(w, "{"))
-                        return parse_group(p);
                 if (word_is(w, "[["))
                         return parse_cond(p);
                 if (word_is(w, "function"))
@@ -2269,7 +2317,7 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->subs = subs; /* before the first token is read */
         p->braceexpand = 1;
         p->nest_max = 5000;
-        p->lexer_mask = TOK_DEFAULT;
+        p->lexer_mask = TOK_DEFAULT | TOK_CMD_START;
         p->term_mask = TOK_DEFAULT;
         lexer_init(&p->lx, a, input, len);
         if (base_line > 1)
