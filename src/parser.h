@@ -98,10 +98,24 @@ typedef struct heredoc_spec {
 
 /* ================= lexer ================= */
 
+/* Growable input shared by a parser and its nested sub-parsers.
+ * All positions are indices into S: pointers into it never outlive a
+ * fetch (which may reallocate). FETCH appends more text and returns 1,
+ * or returns 0 at end of input. */
+typedef struct parse_input {
+        char* nullable s;
+        size_t len;
+        size_t cap;
+        int owned; /* s is heap-allocated and may grow */
+        int (*nullable fetch)(struct parse_input* nonnull pi, void* nonnull ctx);
+        void* nullable ctx;
+} parse_input;
+
 typedef struct lexer {
         arena* nonnull a;
-        const char* nonnull input;
-        size_t len;
+        parse_input* nonnull src; /* shared input buffer */
+        size_t start;             /* offset of this slice in src->s */
+        size_t len;               /* slice length: [0, len) is valid */
         size_t pos;
         int line;
         size_t line_pos;
@@ -198,6 +212,7 @@ typedef struct alias_edit {
 
 typedef struct parser {
         arena* nonnull a;
+        parse_input local_src; /* borrowed view used by parser_init_at */
         lexer lx;
         token tok;
         token peeked;
@@ -210,8 +225,6 @@ typedef struct parser {
         redirect* nullable* nullable hdq;
         size_t hdq_len;
         size_t hdq_cap;
-        const char* nonnull input;
-        size_t len;
         int depth;             /* current compound nesting */
         int nest_max;          /* EVIL_NEST_MAX, default 5000 */
         token_mask lexer_mask; /* tokens the caller accepts */

@@ -134,6 +134,8 @@ static int assign_ok_after(token_type t)
         }
 }
 
+static const char* nonnull lx_text(lexer* nonnull lx);
+
 static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull p, const char* nonnull end)
 {
         const char* nonnull wstart = p;
@@ -190,10 +192,10 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                 }
                 if ((c == '<' || c == '>') && p + 1 < end && p[1] == '(') {
                         /* process substitution: let the parser find the real end */
-                        size_t start = (size_t)(p - lx->input);
+                        size_t start = (size_t)(p - lx_text(lx));
                         size_t r = lx->scan_cmdsub ? lx->scan_cmdsub(lx->owner, start) : 0;
                         if (r > start && r <= lx->len) {
-                                p = lx->input + r;
+                                p = lx_text(lx) + r;
                                 continue;
                         }
                         p = scan_skip_group(p + 2, end, '(', ')');
@@ -222,10 +224,10 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                 }
                                 if (*t == '$' && t[1] == '(' &&
                                     !(t + 2 < q && t[2] == '(') && lx->scan_cmdsub) {
-                                        size_t start = (size_t)(t - lx->input);
+                                        size_t start = (size_t)(t - lx_text(lx));
                                         size_t r = lx->scan_cmdsub(lx->owner, start);
                                         if (r > start && r <= lx->len) {
-                                                t = lx->input + r;
+                                                t = lx_text(lx) + r;
                                                 continue;
                                         }
                                 }
@@ -246,19 +248,19 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                 } else if (c == '$') {
                         if (p + 2 < end && p[1] == '{' && funsub_char((unsigned char)p[2]) &&
                             lx->scan_funsub) {
-                                size_t start = (size_t)(p - lx->input);
+                                size_t start = (size_t)(p - lx_text(lx));
                                 size_t r = lx->scan_funsub(lx->owner, start);
                                 if (r > start && r <= lx->len) {
-                                        p = lx->input + r;
+                                        p = lx_text(lx) + r;
                                         continue;
                                 }
                         }
                         if (p + 1 < end && p[1] == '(' && !(p + 2 < end && p[2] == '(') &&
                             lx->scan_cmdsub) {
-                                size_t start = (size_t)(p - lx->input);
+                                size_t start = (size_t)(p - lx_text(lx));
                                 size_t r = lx->scan_cmdsub(lx->owner, start);
                                 if (r > start && r <= lx->len) {
-                                        p = lx->input + r;
+                                        p = lx_text(lx) + r;
                                         continue;
                                 }
                         }
@@ -282,13 +284,26 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
         return p;
 }
 
-static void lexer_init(lexer* nonnull lx, arena* nonnull a, const char* nonnull input, size_t len)
+static void lexer_init(lexer* nonnull lx, arena* nonnull a, parse_input* nonnull src, size_t start,
+                       size_t len)
 {
         memset(lx, 0, sizeof(*lx));
         lx->a = a;
-        lx->input = input;
+        lx->src = src;
+        lx->start = start;
         lx->len = len;
         lx->line = 1;
+}
+
+/* current slice of the shared input; re-fetch after any refill */
+static const char* nonnull lx_text(lexer* nonnull lx)
+{
+        return lx->src->s + lx->start;
+}
+
+static const char* nonnull p_text(parser* nonnull p)
+{
+        return lx_text(&p->lx);
 }
 
 static void update_line(lexer* nonnull lx, size_t tok_start)
@@ -296,13 +311,13 @@ static void update_line(lexer* nonnull lx, size_t tok_start)
         if (tok_start < lx->line_pos) {
                 /* the input was rewound: uncount the lines we skip back over */
                 for (size_t i = tok_start; i < lx->line_pos; i++)
-                        if (lx->input[i] == '\n')
+                        if (lx_text(lx)[i] == '\n')
                                 lx->line--;
                 lx->line_pos = tok_start;
                 return;
         }
         for (size_t i = lx->line_pos; i < tok_start; i++)
-                if (lx->input[i] == '\n')
+                if (lx_text(lx)[i] == '\n')
                         lx->line++;
         lx->line_pos = tok_start;
 }
@@ -371,7 +386,7 @@ static void read_heredocs(lexer* nonnull lx)
                 for (;;) {
                         if (lx->pos >= lx->len)
                                 break; /* delimited by EOF */
-                        const char* nonnull ls = lx->input + lx->pos;
+                        const char* nonnull ls = lx_text(lx) + lx->pos;
                         const char* nullable le = memchr(ls, '\n', lx->len - lx->pos);
                         size_t linelen;
                         int has_nl;
@@ -452,15 +467,15 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 /* skip blanks, line continuations, comments */
                 for (;;) {
                         while (lx->pos < lx->len &&
-                               (lx->input[lx->pos] == ' ' || lx->input[lx->pos] == '\t'))
+                               (lx_text(lx)[lx->pos] == ' ' || lx_text(lx)[lx->pos] == '\t'))
                                 lx->pos++;
-                        if (lx->pos + 1 < lx->len && lx->input[lx->pos] == '\\' &&
-                            lx->input[lx->pos + 1] == '\n') {
+                        if (lx->pos + 1 < lx->len && lx_text(lx)[lx->pos] == '\\' &&
+                            lx_text(lx)[lx->pos + 1] == '\n') {
                                 lx->pos += 2;
                                 continue;
                         }
-                        if (!lx->no_comment && lx->pos < lx->len && lx->input[lx->pos] == '#') {
-                                while (lx->pos < lx->len && lx->input[lx->pos] != '\n')
+                        if (!lx->no_comment && lx->pos < lx->len && lx_text(lx)[lx->pos] == '#') {
+                                while (lx->pos < lx->len && lx_text(lx)[lx->pos] != '\n')
                                         lx->pos++;
                                 continue;
                         }
@@ -474,7 +489,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 }
 
                 size_t start = lx->pos;
-                char c = lx->input[lx->pos];
+                char c = lx_text(lx)[lx->pos];
 
                 if (lx->funsub_mode && c == '}') {
                         /* the closing brace of \${ command; } */
@@ -497,18 +512,18 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 /* IO number: digits directly before < or > */
                 if (c >= '0' && c <= '9') {
                         size_t q = lx->pos;
-                        while (q < lx->len && lx->input[q] >= '0' && lx->input[q] <= '9')
+                        while (q < lx->len && lx_text(lx)[q] >= '0' && lx_text(lx)[q] <= '9')
                                 q++;
-                        if (q < lx->len && (lx->input[q] == '<' || lx->input[q] == '>')) {
+                        if (q < lx->len && (lx_text(lx)[q] == '<' || lx_text(lx)[q] == '>')) {
                                 token tok = make_token(lx, TOK_IO_NUMBER, start, q);
-                                tok.text = arena_strndup(lx->a, lx->input + start, q - start);
+                                tok.text = arena_strndup(lx->a, lx_text(lx) + start, q - start);
                                 lx->pos = q;
                                 return tok;
                         }
                 }
 
                 /* operators, longest first (but `<(`, `>(` are process substitution words) */
-                int procsub = (c == '<' || c == '>') && lx->pos + 1 < lx->len && lx->input[lx->pos + 1] == '(';
+                int procsub = (c == '<' || c == '>') && lx->pos + 1 < lx->len && lx_text(lx)[lx->pos + 1] == '(';
                 static const struct {
                         const char* nonnull op;
                         token_type t;
@@ -549,7 +564,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                                 size_t n = strlen(ops[i].op);
                                 if (lx->pos + n > lx->len)
                                         continue;
-                                if (memcmp(lx->input + lx->pos, ops[i].op, n) != 0)
+                                if (memcmp(lx_text(lx) + lx->pos, ops[i].op, n) != 0)
                                         continue;
                                 tt = ops[i].t;
                                 oplen = n;
@@ -571,8 +586,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 }
 
                 /* word */
-                const char* nonnull wp = lx->input + lx->pos;
-                const char* nonnull we = scan_word_end(lx, wp, lx->input + lx->len);
+                const char* nonnull wp = lx_text(lx) + lx->pos;
+                const char* nonnull we = scan_word_end(lx, wp, lx_text(lx) + lx->len);
                 size_t wlen = (size_t)(we - wp);
                 if (lx->error) {
                         lx->error = 0;
@@ -734,11 +749,11 @@ static char* nonnull alias_name_dup(parser* nonnull p, size_t s, size_t e)
         strbuf b;
         sb_init(&b);
         for (size_t i = s; i < e; i++) {
-                if (p->input[i] == '\\' && i + 1 < e && p->input[i + 1] == '\n') {
+                if (p_text(p)[i] == '\\' && i + 1 < e && p_text(p)[i + 1] == '\n') {
                         i++;
                         continue;
                 }
-                sb_putc(&b, p->input[i]);
+                sb_putc(&b, p_text(p)[i]);
         }
         return sb_finish(&b);
 }
@@ -809,15 +824,17 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
 {
         alias_edit_note(p, start, end, vlen);
         size_t delta = vlen - (end - start);
-        size_t nlen = p->len + delta;
+        size_t nlen = p->lx.len + delta;
         char* nonnull buf = arena_alloc(p->a, nlen + 1);
-        memcpy(buf, p->input, start);
+        memcpy(buf, p_text(p), start);
         memcpy(buf + start, val, vlen);
-        memcpy(buf + start + vlen, p->input + end, p->len - end);
+        memcpy(buf + start + vlen, p_text(p) + end, p->lx.len - end);
         buf[nlen] = 0;
-        p->input = buf;
-        p->len = nlen;
-        p->lx.input = buf;
+        p->local_src.s = buf;
+        p->local_src.len = nlen;
+        p->local_src.cap = nlen;
+        p->lx.src = &p->local_src;
+        p->lx.start = 0;
         p->lx.len = nlen;
         p->lx.pos = start;
         p->lx.line_pos = start;
@@ -890,17 +907,18 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         size_t cache_n = sub_cache_mark(p);
         parser hp = *p;
         hp.no_error_output = 1;
-        hp.input = body;
-        hp.len = strlen(body);
+        size_t blen = strlen(body);
+        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .owned = 0};
+        hp.lx.src = &hp.local_src;
+        hp.lx.start = 0;
+        hp.lx.len = blen;
         hp.braceexpand = 0;
         hp.have_peek = 0;
         hp.tok.type = TOK_WORD;
         hp.tok.text = (char*)body;
         hp.tok.start = 0;
-        hp.tok.end = hp.len;
+        hp.tok.end = blen;
         hp.tok.quoted = 0;
-        hp.lx.input = body;
-        hp.lx.len = hp.len;
         hp.lx.pos = 0;
         hp.lx.line_pos = 0;
         hp.lx.line = 1;
@@ -908,7 +926,7 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         word* nullable w = NULL;
         *errmsg = NULL;
         if (setjmp(hp.jb) == 0)
-                w = compile_word(&hp, body, hp.len, WCF_HEREDOC);
+                w = compile_word(&hp, body, hp.lx.len, WCF_HEREDOC);
         sub_cache_rewind(p, cache_n);
         if (!w) {
                 arena_restore(p->a, cp);
@@ -1075,44 +1093,46 @@ static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t, const
         e->end = t->end;
         e->line = t->line;
         e->column = 1;
-        if (p->input && t->start <= p->len) {
+        if (p->lx.src->s && t->start <= p->lx.len) {
+                const char* nonnull in = p_text(p);
                 size_t ls = t->start;
-                while (ls > 0 && p->input[ls - 1] != '\n')
+                while (ls > 0 && in[ls - 1] != '\n')
                         ls--;
                 e->column = (int)(t->start - ls) + 1;
         }
         snprintf(e->msg, sizeof(e->msg), "line %d: %s", t->line, buf);
         /* show the preceding, current and following line, with a caret
          * under the error position (compiler style) */
-        if (!p->no_error_output && p->input && p->len) {
+        if (!p->no_error_output && p->lx.src->s && p->lx.len) {
+                const char* nonnull in = p_text(p);
                 size_t at = t->start;
-                if (at > p->len)
-                        at = p->len;
+                if (at > p->lx.len)
+                        at = p->lx.len;
                 size_t ls = at;
-                while (ls > 0 && p->input[ls - 1] != '\n')
+                while (ls > 0 && in[ls - 1] != '\n')
                         ls--;
                 size_t le = at;
-                while (le < p->len && p->input[le] != '\n')
+                while (le < p->lx.len && in[le] != '\n')
                         le++;
                 if (ls > 0) {
                         size_t pe = ls - 1; /* the newline ending the prev line */
                         size_t ps = pe;
-                        while (ps > 0 && p->input[ps - 1] != '\n')
+                        while (ps > 0 && in[ps - 1] != '\n')
                                 ps--;
-                        fwrite(p->input + ps, 1, pe - ps, stderr);
+                        fwrite(in + ps, 1, pe - ps, stderr);
                         fputc('\n', stderr);
                 }
-                fwrite(p->input + ls, 1, le - ls, stderr);
+                fwrite(in + ls, 1, le - ls, stderr);
                 fputc('\n', stderr);
                 for (size_t i = ls; i < at; i++)
-                        fputc(p->input[i] == '\t' ? '\t' : ' ', stderr);
+                        fputc(in[i] == '\t' ? '\t' : ' ', stderr);
                 fputs("^\n", stderr);
-                if (le + 1 < p->len) {
+                if (le + 1 < p->lx.len) {
                         size_t ns = le + 1;
                         size_t ne = ns;
-                        while (ne < p->len && p->input[ne] != '\n')
+                        while (ne < p->lx.len && in[ne] != '\n')
                                 ne++;
-                        fwrite(p->input + ns, 1, ne - ns, stderr);
+                        fwrite(in + ns, 1, ne - ns, stderr);
                         fputc('\n', stderr);
                 }
         }
@@ -1149,7 +1169,7 @@ static int term_is(parser* nonnull p, const char* nonnull w)
                 return word_is(p->tok.text, w);
         if (p->tok.type != TOK_EOF || p->tok.end <= p->tok.start)
                 return 0;
-        return keyword_span_matches(p->input + p->tok.start, p->tok.end - p->tok.start, w);
+        return keyword_span_matches(p_text(p) + p->tok.start, p->tok.end - p->tok.start, w);
 }
 
 /* consume the terminator and read the next token (masks already set) */
@@ -1411,8 +1431,9 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 /* find index of the closing `))` for an arithmetic context starting at i */
 static size_t dparen_end(parser* nonnull p, size_t i)
 {
-        const char* nullable r = scan_dparen_end(p->input + i, p->input + p->len);
-        return r ? (size_t)(r - p->input) : SIZE_MAX;
+        const char* nonnull in = p_text(p);
+        const char* nullable r = scan_dparen_end(in + i, in + p->lx.len);
+        return r ? (size_t)(r - in) : SIZE_MAX;
 }
 
 static command* nonnull parse_arith_cmd(parser* nonnull p)
@@ -1426,7 +1447,7 @@ static command* nonnull parse_arith_cmd(parser* nonnull p)
                 perror_tok(p, &p->tok, "unterminated arithmetic command");
         }
         command* nonnull c = new_cmd(p, CMD_ARITH);
-        c->u.arith.text = arena_strndup(p->a, p->input + start, end - start);
+        c->u.arith.text = arena_strndup(p->a, p_text(p) + start, end - start);
         p->have_peek = 0;
         p->lx.pos = end + 2;
         next_token(p);
@@ -1652,7 +1673,7 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
                                 p->err.kind = PERR_ARITH;
                                 perror_tok(p, &p->tok, "unterminated arithmetic for");
                         }
-                        char* nonnull text = arena_strndup(p->a, p->input + start, end - start);
+                        char* nonnull text = arena_strndup(p->a, p_text(p) + start, end - start);
                         p->have_peek = 0;
                         p->lx.pos = end + 2;
                         next_token(p);
@@ -1821,26 +1842,26 @@ static command* nonnull parse_cond(parser* nonnull p)
         size_t start = p->tok.end;
         const char* nullable next = NULL;
         const char* nullable err = NULL;
-        cond_node* nullable expr = cond_parse(p->a, p->input + start, p->input + p->len,
+        cond_node* nullable expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
                                      p->lx.extglob, cond_compile_operand, p, &next, &err);
         if (!expr) {
-                size_t at = err ? (size_t)(err - p->input) : start;
+                size_t at = err ? (size_t)(err - p_text(p)) : start;
                 token t = p->tok;
                 t.start = t.end = at;
-                for (size_t i = start; i < at && i < p->len; i++)
-                        if (p->input[i] == '\n')
+                for (size_t i = start; i < at && i < p->lx.len; i++)
+                        if (p_text(p)[i] == '\n')
                                 t.line++;
-                if (at >= p->len)
+                if (at >= p->lx.len)
                         t.type = TOK_EOF;
                 p->err.kind = PERR_COND;
                 perror_tok(p, &t, "syntax error in conditional expression");
         }
-        size_t end = (size_t)(next - p->input) - 2; /* before the closing ]] */
+        size_t end = (size_t)(next - p_text(p)) - 2; /* before the closing ]] */
         command* nonnull c = new_cmd(p, CMD_COND);
-        c->u.cond.text = arena_strndup(p->a, p->input + start, end - start);
+        c->u.cond.text = arena_strndup(p->a, p_text(p) + start, end - start);
         c->u.cond.expr = expr;
         p->have_peek = 0;
-        p->lx.pos = (size_t)(next - p->input);
+        p->lx.pos = (size_t)(next - p_text(p));
         next_token(p);
         parse_trailing_redirects(p, c);
         return c;
@@ -1868,10 +1889,10 @@ static int is_compound_cmd(const command* nonnull c)
 /* original source text of [start, end), trailing blanks trimmed (arena) */
 static char* nonnull capture_span(parser* nonnull p, size_t start, size_t end)
 {
-        while (end > start && (p->input[end - 1] == ' ' || p->input[end - 1] == '\t' ||
-                               p->input[end - 1] == '\n' || p->input[end - 1] == '\r'))
+        while (end > start && (p_text(p)[end - 1] == ' ' || p_text(p)[end - 1] == '\t' ||
+                               p_text(p)[end - 1] == '\n' || p_text(p)[end - 1] == '\r'))
                 end--;
-        return arena_strndup(p->a, p->input + start, end - start);
+        return arena_strndup(p->a, p_text(p) + start, end - start);
 }
 
 static command* nonnull parse_function_keyword(parser* nonnull p)
@@ -2356,7 +2377,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                         token cur = p->tok;
                         if (cur.start == cur.end) {
                                 /* empty WORD: *end is the terminator */
-                                if (p->input[cur.end] == '(')
+                                if (p_text(p)[cur.end] == '(')
                                         perror_tok(p, &p->tok,
                                                    "syntax error near unexpected token `('");
                                 break;
@@ -2675,7 +2696,7 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
         size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* nullable ast = NULL;
-        int ok = parse_sub_ast(p, p->input + start, p->len - start, 2, &close, 0, &ast);
+        int ok = parse_sub_ast(p, p_text(p) + start, p->lx.len - start, 2, &close, 0, &ast);
         if (ok != SUB_PARSE_OK) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
@@ -2686,8 +2707,8 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
                 arena_restore(p->a, cp);
                 return start + close + 1;
         }
-        unsigned kind = p->input[start] == '$' ? 0 : (p->input[start] == '<' ? 1 : 2);
-        sub_cache_add(p, p->input + start, p->input + start + close + 1, ast, kind);
+        unsigned kind = p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2);
+        sub_cache_add(p, p_text(p) + start, p_text(p) + start + close + 1, ast, kind);
         return start + close + 1;
 }
 
@@ -2699,8 +2720,8 @@ static size_t parser_scan_funsub(void* nonnull owner, size_t start)
         size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* nullable ast = NULL;
-        size_t inner = (start + 2 < p->len && p->input[start + 2] == '|') ? 3 : 2;
-        int ok = parse_sub_ast_funsub(p, p->input + start, p->len - start, inner, &close, &ast);
+        size_t inner = (start + 2 < p->lx.len && p_text(p)[start + 2] == '|') ? 3 : 2;
+        int ok = parse_sub_ast_funsub(p, p_text(p) + start, p->lx.len - start, inner, &close, &ast);
         if (!ok) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
@@ -2710,7 +2731,7 @@ static size_t parser_scan_funsub(void* nonnull owner, size_t start)
                 arena_restore(p->a, cp);
                 return start + close + 1;
         }
-        sub_cache_add(p, p->input + start, p->input + start + close + 1, ast, 3);
+        sub_cache_add(p, p_text(p) + start, p_text(p) + start + close + 1, ast, 3);
         return start + close + 1;
 }
 
@@ -2740,7 +2761,7 @@ static const char* nullable sub_abs(cwctx* nonnull c, const char* nonnull s)
                 return NULL;
         if (s < c->wbase || s > c->wbase + c->wlen)
                 return NULL;
-        return p->input + p->tok.start + (size_t)(s - c->wbase);
+        return p_text(p) + p->tok.start + (size_t)(s - c->wbase);
 }
 
 static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull s, const char* nonnull end)
@@ -3172,14 +3193,13 @@ void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull inp
 {
         memset(p, 0, sizeof(*p));
         p->a = a;
-        p->input = input;
-        p->len = len;
+        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .owned = 0};
         p->subs = subs; /* before the first token is read */
         p->braceexpand = 1;
         p->nest_max = 5000;
         p->lexer_mask = TOK_DEFAULT | TOK_CMD_START;
         p->term_mask = TOK_DEFAULT;
-        lexer_init(&p->lx, a, input, len);
+        lexer_init(&p->lx, a, &p->local_src, 0, len);
         if (base_line > 1)
                 p->lx.line = base_line; /* line numbers inherit from the caller */
         p->lx.extglob = extglob;
