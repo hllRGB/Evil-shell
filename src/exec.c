@@ -2641,6 +2641,16 @@ static void select_print_menu(shell* sh, strvec* words)
         }
 }
 
+static int valid_var_name(const char* s)
+{
+        if (!s || !(*s == '_' || isalpha((unsigned char)*s)))
+                return 0;
+        for (s++; *s; s++)
+                if (!(*s == '_' || isalnum((unsigned char)*s)))
+                        return 0;
+        return 1;
+}
+
 static int exec_for(shell* sh, command* c)
 {
         int st = 0;
@@ -2691,6 +2701,10 @@ static int exec_for(shell* sh, command* c)
                 return st;
         }
 
+        if (!valid_var_name(c->u.for_cmd.var)) {
+                warnx_("`%s': not a valid identifier", c->u.for_cmd.var);
+                return 1; /* bash skips the loop but keeps going */
+        }
         strvec words;
         sv_init(&words);
         if (c->u.for_cmd.has_in) {
