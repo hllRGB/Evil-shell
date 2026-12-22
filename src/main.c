@@ -39,35 +39,6 @@ static char* read_file(const char* path)
         return text;
 }
 
-static int run_top(shell* sh, const char* text, int resume_top_level)
-{
-        exn_frame f;
-        f.prev = NULL;
-        f.redir_depth = sh_redirect_depth();
-        sh->exn = &f;
-        int status = 0;
-        if (setjmp(f.jb) == 0) {
-                status = sh_exec_text_reuse(sh, text, resume_top_level);
-        } else {
-                sh_unwind_redirects(f.redir_depth);
-                switch (sh->exn_kind) {
-                case EXN_EXIT:
-                case EXN_RETURN:
-                case EXN_ERREXIT:
-                case EXN_FATAL:
-                case EXN_ARITH:
-                case EXN_ABORT:
-                        status = sh->exn_code;
-                        break;
-                default:
-                        status = sh->last_status;
-                        break;
-                }
-        }
-        sh->exn = NULL;
-        return status;
-}
-
 static char* expand_prompt(shell* sh, const char* ps)
 {
         strbuf b;
@@ -213,7 +184,7 @@ static int repl(shell* sh)
                         sb_init(&pending);
                         continue;
                 }
-                status = run_top(sh, pending.s, 1);
+                status = sh_run_top(sh, pending.s, 1);
                 sb_free(&pending);
                 sb_init(&pending);
                 if (sh->exn_kind == EXN_EXIT) {
@@ -230,44 +201,13 @@ static int repl(shell* sh)
  * `read' see the rest; a seekable fd is buffered and synced before exec. */
 static int run_stream(shell* sh, int fd)
 {
-        input_source* in = NULL;
-        input_push_fd(&in, fd);
-        strbuf pending;
-        sb_init(&pending);
-        int status = 0;
-        for (;;) {
-                ssize_t n = input_getline(&in, &pending);
-                if (n < 0)
-                        break;
-
-                /* completeness check with a scratch parser */
-                arena a;
-                arena_init(&a);
-                parser p;
-                parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
-                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
-                p.braceexpand = sh->opt_braceexpand;
-                command* c = parse_script(&p);
-                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
-                arena_destroy(&a);
-                if (incomplete)
-                        continue;
-                input_sync(in);
-                status = run_top(sh, pending.s, 1);
-                sb_free(&pending);
-                sb_init(&pending);
-                if (sh->exn_kind == EXN_EXIT) {
-                        sh->exn_kind = EXN_NONE;
-                        break;
-                }
-        }
-        /* an unterminated construct at EOF still has to report */
-        if (pending.len) {
-                input_sync(in);
-                status = run_top(sh, pending.s, 1);
-        }
-        sb_free(&pending);
-        input_free(&in);
+        input_source* limit = sh->input;
+        input_push_fd(&sh->input, fd);
+        int status = sh_run_input(sh, limit);
+        while (sh->input != limit)
+                input_pop(&sh->input);
+        if (sh->exn_kind == EXN_EXIT)
+                sh->exn_kind = EXN_NONE;
         return status;
 }
 
@@ -518,7 +458,7 @@ int main(int argc, char** argv)
         int status = 0;
         if (cmd_string) {
                 sh.mode_c = 1;
-                status = run_top(&sh, command, 0);
+                status = sh_run_top(&sh, command, 0);
         } else if (!force_stdin && i < argc) {
                 sh.script_mode = 1;
                 sh.script_path = argv[i];
@@ -536,7 +476,7 @@ int main(int argc, char** argv)
                         free(text);
                         return 126;
                 }
-                status = run_top(&sh, text, 1);
+                status = sh_run_top(&sh, text, 1);
                 free(text);
         } else if (interactive) {
                 status = repl(&sh);

@@ -3982,6 +3982,102 @@ int sh_exec_text_reuse(shell* sh, const char* text, int resume_mode)
         return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, 1);
 }
 
+int sh_run_top(shell* sh, const char* text, int resume_top_level)
+{
+        exn_frame f;
+        f.prev = sh->exn;
+        f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
+        f.in_err_trap = sh->in_err_trap;
+        sh->exn = &f;
+        int status = 0;
+        if (setjmp(f.jb) == 0) {
+                if (f.prev == NULL) {
+                        status = sh_exec_text_reuse(sh, text, resume_top_level);
+                } else {
+                        /* nested (eval/source/trap): never reset the arena the
+                         * outer command is still executing from */
+                        status = exec_text_core_arena(sh, text, NULL,
+                                                      resume_top_level ? 2 : 0, 1);
+                }
+        } else {
+                unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
+                sh->in_err_trap = f.in_err_trap;
+                switch (sh->exn_kind) {
+                case EXN_EXIT:
+                case EXN_RETURN:
+                case EXN_ERREXIT:
+                case EXN_FATAL:
+                case EXN_ARITH:
+                case EXN_ABORT:
+                        status = sh->exn_code;
+                        break;
+                default:
+                        status = sh->last_status;
+                        break;
+                }
+        }
+        sh->exn = f.prev;
+        return status;
+}
+
+/* Read and run commands from the input stack, one complete command at a
+ * time, until LIMIT is reached. */
+int sh_run_input(shell* sh, input_source* limit)
+{
+        strbuf pending;
+        sb_init(&pending);
+        int status = 0;
+        for (;;) {
+                if (sh->input == limit)
+                        break;
+                ssize_t n = input_getline_until(&sh->input, limit, &pending);
+                if (n < 0)
+                        break;
+
+                /* completeness check with a scratch parser */
+                arena a;
+                arena_init(&a);
+                parser p;
+                parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
+                p.braceexpand = sh->opt_braceexpand;
+                command* c = parse_script(&p);
+                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
+                arena_destroy(&a);
+                if (incomplete)
+                        continue;
+                input_sync(sh->input);
+                status = sh_run_top(sh, pending.s, 1);
+                sb_free(&pending);
+                sb_init(&pending);
+                if (sh->exn_kind == EXN_EXIT)
+                        break;
+        }
+        /* an unterminated construct at the boundary still has to report */
+        if (pending.len) {
+                input_sync(sh->input);
+                status = sh_run_top(sh, pending.s, 1);
+        }
+        sb_free(&pending);
+        return status;
+}
+
+int sh_run_string_input(shell* sh, const char* text)
+{
+        input_source* limit = sh->input;
+        input_push_string(&sh->input, text, strlen(text));
+        int st = sh_run_input(sh, limit);
+        while (sh->input != limit)
+                input_pop(&sh->input);
+        /* eval propagates the same exceptions as before */
+        if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
+            sh->exn_kind != EXN_ABORT)
+                rethrow(sh);
+        return st;
+}
+
 int sh_exec_text_eval(shell* sh, const char* text)
 {
         exn_frame f;

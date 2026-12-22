@@ -3088,7 +3088,7 @@ int bi_eval(shell* sh, int argc, char** argv)
                 sb_puts(&b, argv[i]);
         }
         char* text = sb_finish(&b);
-        int st = sh_exec_text_eval(sh, text);
+        int st = sh_run_string_input(sh, text);
         free(text);
         return st;
 }

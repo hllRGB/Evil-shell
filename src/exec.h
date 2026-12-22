@@ -7,6 +7,13 @@
 void shell_init(shell* nonnull sh, char** nullable envp);
 int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);
+/* run the input stack until LIMIT is the top source (NULL = empty).
+ * Stops at `exit' and leaves the exception for the caller. */
+int sh_run_input(shell* nonnull sh, input_source* nullable limit);
+/* push TEXT as a STRING input source, run it, then pop back to LIMIT */
+int sh_run_string_input(shell* nonnull sh, const char* nonnull text);
+/* one text unit with a fresh exception frame (restores the outer frame) */
+int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level);
 int sh_run_argv(shell* nonnull sh, int argc, char** nullable argv, int bypass_functions);
 int sh_run_builtin_argv(shell* nonnull sh, int argc, char** nullable argv);
 char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);

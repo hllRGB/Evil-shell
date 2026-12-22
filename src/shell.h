@@ -3,6 +3,7 @@
 #define SH_SHELL_H
 
 #include "ast.h"
+#include "input.h"
 #include "var.h"
 
 enum { EXN_NONE = 0,
@@ -192,6 +193,9 @@ typedef struct shell {
         pid_t shell_pgid;
         int tty_fd;
         sh_opt_save* opt_saves;
+
+        /* input source stack (scripts, eval, source, traps, aliases) */
+        input_source* input;
 
         /* misc runtime state */
         int subst_status;
