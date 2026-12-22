@@ -1271,7 +1271,9 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         if (!*p)
                                 status = 1;
                 } else {
-                        if (printable)
+                        if (set_o_mode && printable)
+                                printf("set %s %s\n", *p ? "-o" : "+o", argv[i]);
+                        else if (printable)
                                 printf("shopt -%s %s\n", *p ? "s" : "u", argv[i]);
                         else
                                 printf("%-20s\t%s\n", argv[i], *p ? "on" : "off");

@@ -1306,4 +1306,11 @@ echo "== assign: shared storage semantics =="
 ( declare -i z; read z <<< "3+4"; declare -p z )
 ( e=(1); declare "e[-5]=v"; echo "st=$? e=${e[*]}" )
 
+echo "== shopt: -o printable output =="
+( shopt -p -o noglob; echo "st=$?" )
+( set -f; shopt -p -o noglob; set +f )
+( shopt -o noglob; echo "st=$?" )
+( shopt -p extglob; echo "st=$?" )
+( shopt_save=$(shopt -p -o noglob); set -f; ${shopt_save}; echo "restored st=$?" )
+
 echo done
