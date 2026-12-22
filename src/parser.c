@@ -11,7 +11,9 @@ typedef struct stopset {
 
 /* keywords the grammar accepts at the start of a command; the rest stay
  * plain WORDs until their construct opts in */
-#define TOK_CMD_START (TOK_IF | TOK_WHILE | TOK_UNTIL | TOK_LBRACE)
+#define TOK_CMD_START                                                       \
+        (TOK_IF | TOK_WHILE | TOK_UNTIL | TOK_FOR | TOK_SELECT | TOK_CASE | \
+         TOK_LBRACE)
 
 /* positions that only ever hold a word: no keyword is classified there
  * (name, case subject/pattern, heredoc-free redirect target, ...) */
@@ -1164,16 +1166,16 @@ static command* parse_command_impl(parser* p)
                 return parse_loop(p, 0);
         case TOK_UNTIL:
                 return parse_loop(p, 1);
+        case TOK_FOR:
+                return parse_for(p, 0);
+        case TOK_SELECT:
+                return parse_for(p, 1);
+        case TOK_CASE:
+                return parse_case(p);
         case TOK_LBRACE:
                 return parse_group(p);
         case TOK_WORD: {
                 const char* w = p->tok.text;
-                if (word_is(w, "for"))
-                        return parse_for(p, 0);
-                if (word_is(w, "select"))
-                        return parse_for(p, 1);
-                if (word_is(w, "case"))
-                        return parse_case(p);
                 if (word_is(w, "[["))
                         return parse_cond(p);
                 if (word_is(w, "function"))
