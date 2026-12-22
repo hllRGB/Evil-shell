@@ -24,6 +24,10 @@ test:
 	cmake --preset release -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset release
 	@/usr/bin/time -v cmake --build --preset release --target check
+	@/usr/bin/time -v cmake --build --preset release --target check-bash
+	@/usr/bin/time -v cmake --build --preset release --target check-oils
+	@$(MAKE) --no-print-directory test-san
+	@$(MAKE) --no-print-directory scan
 
 # ASan + UBSan; UBSan errors are fatal and stack use-after-return is on
 test-san:

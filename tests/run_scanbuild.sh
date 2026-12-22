@@ -19,13 +19,27 @@ mkdir -p "$report"
 rm -rf "$build"
 
 # opt-in checkers that are meaningful for a plain C program
+# (kept in sync with the EVIL_ANALYZER_CHECKERS list in CMakeLists.txt)
 checkers=(
+	-analyzer-config mode=deep
+	-enable-checker core.BitwiseShift
+	-enable-checker deadcode.DeadStores
 	-enable-checker optin.core.EnumCastOutOfRange
+	-enable-checker optin.core.FixedAddressDereference
 	-enable-checker optin.core.UnconditionalVAArg
 	-enable-checker optin.performance.Padding
+	-enable-checker optin.portability.UnixAPI
 	-enable-checker optin.taint.GenericTaint
 	-enable-checker optin.taint.TaintedAlloc
 	-enable-checker optin.taint.TaintedDiv
+	-enable-checker security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+	-enable-checker security.insecureAPI.UncheckedReturn
+	-enable-checker unix.Errno
+	-enable-checker unix.StdCLibraryFunctions
+	-enable-checker unix.Stream
+	-enable-checker unix.cstring.BadSizeArg
+	-enable-checker unix.cstring.NotNullTerminated
+	-enable-checker unix.cstring.NullArg
 )
 
 scan-build --status-bugs -o "$report" "${checkers[@]}" \

@@ -29,10 +29,35 @@ if(EVIL_NULLABILITY_COMPLETENESS)
   target_compile_options(evil PRIVATE -Wnullability-completeness)
 endif()
 
-# static analysis: clang --analyze over all sources
+# static analysis: clang --analyze over all sources.
+# The checker list is kept in sync with tests/run_scanbuild.sh.
+set(EVIL_ANALYZER_CHECKERS
+  core.BitwiseShift
+  deadcode.DeadStores
+  optin.core.EnumCastOutOfRange
+  optin.core.FixedAddressDereference
+  optin.core.UnconditionalVAArg
+  optin.performance.Padding
+  optin.portability.UnixAPI
+  optin.taint.GenericTaint
+  optin.taint.TaintedAlloc
+  optin.taint.TaintedDiv
+  security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+  security.insecureAPI.UncheckedReturn
+  unix.Errno
+  unix.StdCLibraryFunctions
+  unix.Stream
+  unix.cstring.BadSizeArg
+  unix.cstring.NotNullTerminated
+  unix.cstring.NullArg
+)
+set(EVIL_ANALYZER_ARGS -Xanalyzer -analyzer-config -Xanalyzer mode=deep)
+foreach(chk ${EVIL_ANALYZER_CHECKERS})
+  list(APPEND EVIL_ANALYZER_ARGS -Xanalyzer -enable-checker -Xanalyzer ${chk})
+endforeach()
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
-          -std=gnu23 -Isrc ${EVIL_SOURCES}
+          ${EVIL_ANALYZER_ARGS} -std=gnu23 -Isrc ${EVIL_SOURCES}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running clang static analyzer"
   VERBATIM)
