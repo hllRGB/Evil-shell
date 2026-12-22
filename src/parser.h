@@ -117,6 +117,19 @@ command* nullable parse_script(parser* nonnull p);
 /* parse one line's worth of commands (a compound may span lines) */
 command* nullable parse_one(parser* nonnull p);
 const char* nonnull parser_error(parser* nonnull p);
+
+/* word compilation flags (brace already handled by the caller) */
+#define WCF_PROCSUB 0x01   /* allow <( ) >( ) */
+#define WCF_TILDE 0x02     /* tilde expansion at word start */
+#define WCF_ASSIGN 0x04    /* tilde also after ':' and '=' */
+#define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
+#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
+
+/* compile a runtime string (no brace expansion) into word IR. Returns NULL
+ * and sets *ok = 0 on a syntax error. */
+word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text,
+                                          size_t len, int extglob, int flags,
+                                          int* nonnull ok);
 /* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
 void ast_dump(command* nullable c, FILE* nonnull out);
 

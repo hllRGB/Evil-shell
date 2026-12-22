@@ -6,6 +6,7 @@
 #include "builtins.h"
 #include "exec.h"
 #include "param.h"
+#include "parser.h"
 #include "pattern.h"
 
 /* ================= xfields ================= */
@@ -3080,8 +3081,23 @@ static void finish_fields(shell* sh, xfields* xf, int flags, strvec* out)
         xf_free(&split);
 }
 
+static word* compile_runtime_word(shell* sh, arena* a, const char* text, int flags,
+                                  int* ok);
+
 void expand_word(shell* sh, const char* text, int flags, strvec* out)
 {
+        arena a;
+        arena_init(&a);
+        int ok = 0;
+        int wflags = WCF_PROCSUB | ((flags & XF_TILDE) ? WCF_TILDE : 0) |
+                     ((flags & XF_ASSIGN) ? WCF_ASSIGN : 0);
+        word* w = compile_runtime_word(sh, &a, text, wflags, &ok);
+        if (ok) {
+                expand_word_ir(sh, w, flags, out);
+                arena_destroy(&a);
+                return;
+        }
+        arena_destroy(&a);
         /* brace expansion happens at parse time (parser.c); no re-scan here */
         xfields xf = {0};
         expctx e = {
@@ -3311,7 +3327,7 @@ char* expand_word_to_string_ir(shell* sh, word* w)
         if (!w)
                 return xstrdup("");
         if (!w->parts)
-                return expand_to_string(sh, w->text);
+                return xstrdup(w->explicit_empty ? "" : (w->text ? w->text : ""));
         xfields xf = {0};
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
@@ -3345,8 +3361,27 @@ static char* pattern_from_xfields(xfields* xf, unsigned char** qmask)
         return sb_finish(&b);
 }
 
+/* compile a runtime string into word IR; *ok is 0 when it is not valid
+ * shell word syntax (the caller keeps its raw path as a fallback) */
+static word* compile_runtime_word(shell* sh, arena* a, const char* text, int flags,
+                                  int* ok)
+{
+        return parser_compile_string_word(a, text, strlen(text), sh->shopt_extglob,
+                                          flags, ok);
+}
+
 char* expand_pattern(shell* sh, const char* text, unsigned char** qmask)
 {
+        arena a;
+        arena_init(&a);
+        int ok = 0;
+        word* w = compile_runtime_word(sh, &a, text, 0, &ok);
+        if (ok) {
+                char* r = expand_pattern_word(sh, w, qmask);
+                arena_destroy(&a);
+                return r;
+        }
+        arena_destroy(&a);
         xfields xf = {0};
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_text(&e, text, text + strlen(text));
@@ -3369,6 +3404,16 @@ char* expand_pattern_word(shell* sh, word* w, unsigned char** qmask)
 
 char* expand_assignment_value(shell* sh, const char* rhs)
 {
+        arena a;
+        arena_init(&a);
+        int ok = 0;
+        word* w = compile_runtime_word(sh, &a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
+        if (ok) {
+                char* r = expand_word_to_string_ir(sh, w);
+                arena_destroy(&a);
+                return r;
+        }
+        arena_destroy(&a);
         xfields xf = {0};
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .tilde_next = 1, .assign_mode = 1};
         expand_text(&e, rhs, rhs + strlen(rhs));
@@ -3379,8 +3424,18 @@ char* expand_assignment_value(shell* sh, const char* rhs)
 
 char* expand_to_string(shell* sh, const char* text)
 {
+        arena a;
+        arena_init(&a);
+        int ok = 0;
+        /* no tilde or process substitution in arithmetic/name contexts */
+        word* w = compile_runtime_word(sh, &a, text, 0, &ok);
+        if (ok) {
+                char* r = expand_word_to_string_ir(sh, w);
+                arena_destroy(&a);
+                return r;
+        }
+        arena_destroy(&a);
         xfields xf = {0};
-        /* no process substitution in arithmetic/name contexts */
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .no_procsub = 1};
         expand_text(&e, text, text + strlen(text));
         char* r = join_vals_all(&xf);

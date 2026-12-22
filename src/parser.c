@@ -486,14 +486,6 @@ static word* new_word(parser* p, const char* text)
         return w;
 }
 
-/* word compilation flags (brace already handled by the caller) */
-#define WCF_PROCSUB 0x01   /* allow <( ) >( ) */
-#define WCF_TILDE 0x02     /* tilde expansion at word start */
-#define WCF_ASSIGN 0x04    /* tilde also after ':' and '=' */
-#define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
-#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacer */
-#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
-
 static word* compile_word(parser* p, const char* text, size_t len, int flags);
 
 /* brace-expanded alternatives of one word (context decides whether
@@ -2469,6 +2461,35 @@ void parser_enable_alias(parser* p, int expand, const char* (*lookup)(const char
         p->lx.line_pos = p->tok.start;
         p->lx.last_tok = TOK_NONE;
         next_token(p);
+}
+
+word* parser_compile_string_word(arena* a, const char* text, size_t len, int extglob,
+                                 int flags, int* ok)
+{
+        arena_checkpoint cp = arena_save(a);
+        sub_cache subs = {0};
+        parser p;
+        parser_init_at(&p, a, text, len, 1, extglob, &subs);
+        p.braceexpand = 0;
+        /* the whole text is one word: sub_abs() maps into it directly */
+        p.tok.type = TOK_WORD;
+        p.tok.text = (char*)text;
+        p.tok.start = 0;
+        p.tok.end = len;
+        p.tok.line = 1;
+        p.tok.quoted = 0;
+        p.have_peek = 0;
+        word* w = NULL;
+        *ok = 0;
+        if (setjmp(p.jb) == 0) {
+                w = compile_word(&p, text, len, flags);
+                *ok = 1;
+        }
+        free(subs.v); /* compile-time cache */
+        free(subs.hash);
+        if (!*ok)
+                arena_restore(a, cp);
+        return w;
 }
 
 command* parse_script(parser* p)
