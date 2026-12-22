@@ -2929,6 +2929,18 @@ char* expand_pattern(shell* sh, const char* text, unsigned char** qmask)
                 sh_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
+        if (!w->parts) {
+                /* nothing to expand (empty word): a literal pattern */
+                const char* t = w->explicit_empty ? "" : (w->text ? w->text : "");
+                size_t n = strlen(t);
+                unsigned char* q = xmalloc(n + 1);
+                memset(q, 1, n);
+                q[n] = 0;
+                char* r = xstrdup(t);
+                arena_destroy(&a);
+                *qmask = q;
+                return r;
+        }
         char* r = expand_pattern_word(sh, w, qmask);
         arena_destroy(&a);
         return r;

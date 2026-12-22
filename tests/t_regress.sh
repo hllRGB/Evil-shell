@@ -1204,6 +1204,9 @@ $(
 EOF
 ); echo "st=$?"
 
+echo "== param: empty pattern operand =="
+( x=abc; echo "[${x#}] [${x##}] [${x%}] [${x%%}] [${x//}]" )
+
 echo "== cond: backslash-newline =="
 ( [[ -n x && \
      -n y ]] && echo yes )
