@@ -3227,12 +3227,16 @@ int exec_command(shell* sh, command* c)
             c->type == CMD_ARITH || c->type == CMD_COND)
                 set_pipestatus(sh, &st, 1);
         if (check && st != 0 && !sh->errexit_ignore) {
+                /* the ERR trap sees this command's line, not the line of
+                 * the last command executed inside it (bash) */
+                sh->current_line = c->line;
                 if (err_check)
                         run_err_trap(sh);
                 if (sh->opt_errexit && sh->exn)
                         sh_throw(sh, EXN_ERREXIT, st, 0);
         }
         sh_run_pending_traps(sh);
+        sh->last_cmd_line = c->line;
         return st;
 }
 
@@ -3390,6 +3394,18 @@ static int exec_node_inner(shell* sh, command* c)
                         redir_save sv = {0};
                         if (apply_redirects(sh, c->redirs, &sv) < 0) {
                                 restore_fds(&sv);
+                                /* no inner command ran: report the ERR trap,
+                                 * with bash's stale line number */
+                                int save = sh->current_line;
+                                sh->current_line = sh->last_cmd_line;
+                                if (!sh->errexit_ignore) {
+                                        run_err_trap(sh);
+                                        if (sh->opt_errexit) {
+                                                sh->current_line = save;
+                                                sh_throw(sh, EXN_ERREXIT, 1, 0);
+                                        }
+                                }
+                                sh->current_line = save;
                                 return 1;
                         }
                         save_stack_push(&sv);
