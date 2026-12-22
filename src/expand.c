@@ -1991,11 +1991,11 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                 r.has_sub = 0;
                 r.sub[0] = 0;
                 if (!indirect_name) {
-                        /* bash: invalid indirect expansion is a fatal error */
-                        sh_error(sh, 1, "%s: invalid indirect expansion", r.name);
+                        /* unset target: a command error (bash) */
+                        sh_cmd_error(sh, 1, "%s: invalid indirect expansion", r.name);
                 }
                 /* ${!ref} where the value is name[sub] */
-                if (indirect_name && !r.has_sub) {
+                if (!r.has_sub) {
                         char* br = strchr(indirect_name, '[');
                         char* rb = br ? strrchr(br, ']') : NULL;
                         if (br && rb) {
@@ -2005,6 +2005,11 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                                 r.has_sub = 1;
                         }
                 }
+                /* a name with spaces, slashes, ... is an error (bash) */
+                if (strspn(indirect_name,
+                           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                           "0123456789_@*#?$!") != strlen(indirect_name))
+                        sh_cmd_error(sh, 1, "%s: invalid variable name", indirect_name);
         }
 
         const char* name = indirect_name ? indirect_name : r.name;
