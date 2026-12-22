@@ -3876,26 +3876,37 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                         q.nest_max = nest_limit(sh);
                         sh->nest_max = q.nest_max;
                         q.braceexpand = sh->opt_braceexpand;
-                        command* c = NULL;
-                        if (setjmp(q.jb) == 0)
-                                c = parse_one(&q);
-                        size_t used = q.consumed;
-                        if (used > len - pos)
-                                used = len - pos;
+                        size_t used = 0;
+                        int failed = 0;
+                        for (;;) {
+                                command* c = NULL;
+                                if (setjmp(q.jb) == 0)
+                                        c = parse_one(&q);
+                                used = q.consumed;
+                                if (used > len - pos)
+                                        used = len - pos;
+                                if (!c) {
+                                        if (q.err.msg[0]) {
+                                                warnx_("%s", parser_error(&q));
+                                                st = 2;
+                                        }
+                                        failed = 1;
+                                        break;
+                                }
+                                if (getenv("EVIL_DUMP_AST")) {
+                                        fflush(stdout);
+                                        ast_dump(c, stderr);
+                                }
+                                st = exec_list_resume(sh, c);
+                                /* an alias may inject several commands: keep
+                                 * reading from the same (rewritten) input */
+                                if (!parser_alias_pending(&q))
+                                        break;
+                        }
                         free(subs.v); /* only needed while parsing/compiling */
                         free(subs.hash);
-                        if (!c) {
-                                if (q.err.msg[0]) {
-                                        warnx_("%s", parser_error(&q));
-                                        st = 2;
-                                }
+                        if (failed)
                                 break;
-                        }
-                        if (getenv("EVIL_DUMP_AST")) {
-                                fflush(stdout);
-                                ast_dump(c, stderr);
-                        }
-                        st = exec_list_resume(sh, c);
                         for (size_t k = pos; k < pos + used; k++)
                                 if (text[k] == '\n')
                                         line++;
@@ -3973,7 +3984,9 @@ int sh_exec_text_eval(shell* sh, const char* text)
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
-                st = exec_text_core_arena(sh, text, NULL, 1, sh->current_line);
+                /* eval reads and runs one command at a time (bash), so an
+                 * alias defined by one line applies to the next */
+                st = exec_text_core_arena(sh, text, NULL, 2, sh->current_line);
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;

@@ -90,14 +90,16 @@ typedef struct parser {
         /* alias expansion */
         int expand_aliases;
         const char* (*alias_lookup)(const char* name);
-        int alias_next; /* next word is alias-eligible (trailing space) */
+        int alias_next;        /* next word is alias-eligible (trailing space) */
+        int alias_after_redir; /* a redirection just ended: a command word may follow */
         alias_exp* alias_stack;
         size_t alias_n;
         size_t alias_cap;
         alias_edit* alias_edits;
         size_t alias_edit_n;
         size_t alias_edit_cap;
-        size_t consumed; /* original bytes consumed by the last parse_one */
+        size_t consumed;   /* original bytes consumed by the last parse_one */
+        size_t read_ahead; /* bytes the lexer read past the current token (heredoc bodies) */
 } parser;
 
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);
@@ -105,6 +107,8 @@ void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input,
  * re-reads the first token, which was lexed before this call */
 void parser_enable_alias(parser* nonnull p, int expand,
                          const char* (*nullable lookup)(const char* name));
+/* is there unconsumed alias text? the same parser must continue then */
+int parser_alias_pending(const parser* nonnull p);
 /* base_line: line number of the first input line (eval inherits the caller's);
  * extglob: shopt extglob state for word scanning */
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input,

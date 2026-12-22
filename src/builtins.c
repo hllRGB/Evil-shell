@@ -2454,13 +2454,16 @@ int bi_let(shell* sh, int argc, char** argv)
 int bi_alias(shell* sh, int argc, char** argv)
 {
         (void)sh;
-        if (argc == 1) {
+        int argi = 1;
+        if (argi < argc && (!strcmp(argv[argi], "--") || !strcmp(argv[argi], "-p")))
+                argi++;
+        if (argi >= argc) {
                 for (alias_entry* a = g_aliases; a; a = a->next)
                         printf("alias %s='%s'\n", a->name, a->value);
                 return 0;
         }
         int status = 0;
-        for (int i = 1; i < argc; i++) {
+        for (int i = argi; i < argc; i++) {
                 char* eq = strchr(argv[i], '=');
                 if (!eq) {
                         alias_entry* a;
@@ -2497,11 +2500,10 @@ int bi_alias(shell* sh, int argc, char** argv)
 int bi_unalias(shell* sh, int argc, char** argv)
 {
         (void)sh;
-        if (argc < 2) {
-                warnx_("unalias: usage: unalias [-a] name [name ...]");
-                return 2;
-        }
-        if (argc > 1 && !strcmp(argv[1], "-a")) {
+        int argi = 1;
+        if (argi < argc && !strcmp(argv[argi], "--"))
+                argi++;
+        if (argi < argc && !strcmp(argv[argi], "-a")) {
                 while (g_aliases) {
                         alias_entry* n = g_aliases->next;
                         free(g_aliases->name);
@@ -2511,8 +2513,12 @@ int bi_unalias(shell* sh, int argc, char** argv)
                 }
                 return 0;
         }
+        if (argi >= argc) {
+                warnx_("unalias: usage: unalias [-a] name [name ...]");
+                return 2;
+        }
         int status = 0;
-        for (int i = 1; i < argc; i++) {
+        for (int i = argi; i < argc; i++) {
                 alias_entry** pp = &g_aliases;
                 int found = 0;
                 while (*pp) {

@@ -28,6 +28,11 @@ static void next_token(parser* p)
         } else {
                 p->tok = lexer_next(&p->lx, p->lexer_mask, p->term_mask);
         }
+        if (!(p->tok.type == TOK_WORD || (p->tok.type & TOK_KEYWORDS))) {
+                /* the flags only carry over to an immediately following word */
+                p->alias_next = 0;
+                p->alias_after_redir = 0;
+        }
 }
 
 static token peek_token(parser* p)
@@ -180,6 +185,10 @@ static void alias_splice(parser* p, size_t start, size_t end, const char* val,
         int expand_next =
             vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t');
         alias_push(p, arena_strdup(p->a, name), start + vlen, expand_next);
+        /* the first word of the replacement inherits the alias position, so
+         * it may itself be an alias (recursive expansion) */
+        if (vlen)
+                p->alias_next = 1;
         /* positions shifted: cached sub-AST keys are no longer valid */
         if (p->subs) {
                 free(p->subs->v);
@@ -202,8 +211,10 @@ static int alias_try(parser* p, size_t start, size_t end, int quoted)
                 p->alias_next = 0;
                 return 0;
         }
-        int eligible = p->alias_next || alias_ok_after(p->lx.last_tok);
+        int eligible =
+            p->alias_next || p->alias_after_redir || alias_ok_after(p->lx.last_tok);
         p->alias_next = 0;
+        p->alias_after_redir = 0;
         if (!eligible)
                 return 0;
         char* name = alias_name_dup(p, start, end);
@@ -226,6 +237,7 @@ static int alias_check_hook(void* owner, size_t start, size_t end, int quoted)
 
 static void resolve_heredocs(parser* p)
 {
+        int had = p->hdq_len != 0;
         while (p->hdq_len) {
                 char* body = lexer_pop_heredoc(&p->lx);
                 if (!body)
@@ -234,6 +246,8 @@ static void resolve_heredocs(parser* p)
                 memmove(p->hdq, p->hdq + 1, (p->hdq_len - 1) * sizeof(*p->hdq));
                 p->hdq_len--;
         }
+        if (had)
+                p->read_ahead = p->lx.pos; /* bodies were read past the newline */
 }
 
 /* the lexer reported a terminator as EOF without consuming it: skip it
@@ -663,6 +677,7 @@ static redirect* parse_redirect(parser* p)
         }
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
+        p->alias_after_redir = 1; /* a command word may follow the redirection */
         advance(p);
         return r;
 }
@@ -1462,7 +1477,11 @@ static command* parse_list_ex(parser* p, const stopset* stop, int one_line)
                         advance(p);
                 } else if (p->tok.type == TOK_NEWLINE) {
                         conn = CONN_NEWLINE;
-                        advance(p);
+                        /* in one-line mode stop *at* the newline: reading the
+                         * next line's first token here would expand aliases
+                         * before the current command has run */
+                        if (!one_line)
+                                advance(p);
                 } else {
                         conns[n++] = CONN_SEMI;
                         if (one_line && p->tok.type != TOK_EOF)
@@ -1473,10 +1492,8 @@ static command* parse_list_ex(parser* p, const stopset* stop, int one_line)
                 }
                 conns[n++] = conn;
                 if (one_line) {
-                        if (conn == CONN_NEWLINE)
-                                break;
-                        if (p->tok.type == TOK_NEWLINE) {
-                                advance(p); /* triggers heredoc collection */
+                        if (conn == CONN_NEWLINE || p->tok.type == TOK_NEWLINE) {
+                                resolve_heredocs(p); /* the newline was read */
                                 break;
                         }
                 }
@@ -1505,8 +1522,13 @@ static command* parse_list(parser* p, const stopset* stop)
 command* parse_one(parser* p)
 {
         command* c = parse_list_ex(p, NULL, 1);
-        /* the caller advances its own input by this many original bytes */
-        p->consumed = alias_original_offset(p, p->tok.start);
+        /* the caller advances its own input by this many original bytes;
+         * heredoc bodies were read past the current token */
+        size_t flat = p->tok.start;
+        if (p->read_ahead > flat)
+                flat = p->read_ahead;
+        p->consumed = alias_original_offset(p, flat);
+        p->read_ahead = 0;
         return c;
 }
 
@@ -2427,6 +2449,11 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->lx.scan_cmdsub = parser_scan_cmdsub;
         p->lx.scan_funsub = parser_scan_funsub;
         next_token(p);
+}
+
+int parser_alias_pending(const parser* p)
+{
+        return p->alias_n > 0 && p->alias_stack[p->alias_n - 1].end > p->tok.start;
 }
 
 void parser_enable_alias(parser* p, int expand, const char* (*lookup)(const char*))
