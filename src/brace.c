@@ -15,7 +15,7 @@
 #define BR_ALIGN 8
 
 typedef struct brace_piece {
-        const char* p;
+        const char* nonnull p;
         size_t len;
         unsigned has_nested : 1;
 } BRACE_PIECE_T;
@@ -26,17 +26,17 @@ typedef struct brace_res {
 } BRACE_RES_T;
 
 typedef struct brace_list {
-        BRACE_RES_T* v;
+        BRACE_RES_T* nonnull v;
         size_t n;
 } BRACE_LIST_T;
 
 typedef struct brace_ctx {
-        arena* ast;
+        arena* nonnull ast;
         int overflow; /* a generated group could not be represented */
 } BRACE_CTX_T;
 
 typedef struct gob {
-        const char* s;
+        const char* nonnull s;
         size_t n;
         size_t i;
         int level;  /* `{` nesting */
@@ -64,7 +64,7 @@ static inline bool is_digit(int c)
 }
 
 /* unsigned decimal -> buf (returns length) */
-static inline size_t utoa(unsigned long long v, char* buf)
+static inline size_t utoa(unsigned long long v, char* nonnull buf)
 {
         char tmp[24];
         size_t n = 0;
@@ -77,7 +77,7 @@ static inline size_t utoa(unsigned long long v, char* buf)
         return n;
 }
 
-static inline int adv_utf8(const char* s, size_t n, size_t i)
+static inline int adv_utf8(const char* nonnull s, size_t n, size_t i)
 {
         if (i >= n)
                 return (int)i;
@@ -97,7 +97,7 @@ static inline int adv_utf8(const char* s, size_t n, size_t i)
 
 /* ------------------------------------------------------------ gobbler 状态 */
 
-static void gob_init(GOB_T* g, const char* s, size_t n, size_t at)
+static void gob_init(GOB_T* nonnull g, const char* nonnull s, size_t n, size_t at)
 {
         g->s = s;
         g->n = n;
@@ -110,13 +110,13 @@ static void gob_init(GOB_T* g, const char* s, size_t n, size_t at)
         g->opaque_depth = 0;
 }
 
-static inline void gob_adv(GOB_T* g)
+static inline void gob_adv(GOB_T* nonnull g)
 {
         g->i = (size_t)adv_utf8(g->s, g->n, g->i);
 }
 
 /* skip a whole `$( … )` / `<( … )` / `>( … )`, quotes and nesting included */
-static void gob_skip_paren_group(GOB_T* g)
+static void gob_skip_paren_group(GOB_T* nonnull g)
 {
         gob_adv(g); /* $ < > */
         gob_adv(g); /* (     */
@@ -164,7 +164,7 @@ static void gob_skip_paren_group(GOB_T* g)
 /* direct translation of bash brace_gobbler (braces.c:638-805).
  * satisfy is '{' or '}'; typep receives btype.
  * Returns the char that ended the loop (0 = end of text). */
-static int gobbler(GOB_T* g, int satisfy, int* typep)
+static int gobbler(GOB_T* nonnull g, int satisfy, int* nullable typep)
 {
         g->commas = (satisfy == '}') ? 0 : 1; /* braces.c:648 */
         g->btype = BT_NONE;
@@ -248,7 +248,7 @@ static int gobbler(GOB_T* g, int satisfy, int* typep)
 }
 
 /* any top-level blank inside the amble invalidates the whole group */
-static bool amble_is_clean(const char* s, size_t n)
+static bool amble_is_clean(const char* nonnull s, size_t n)
 {
         GOB_T g;
         gob_init(&g, s, n, 0);
@@ -291,7 +291,7 @@ static bool amble_is_clean(const char* s, size_t n)
         return true;
 }
 
-static bool amble_has_comma(const char* s, size_t n)
+static bool amble_has_comma(const char* nonnull s, size_t n)
 {
         GOB_T g;
         gob_init(&g, s, n, 0);
@@ -300,14 +300,14 @@ static bool amble_has_comma(const char* s, size_t n)
 
 /* ------------------------------------------------------------------ 分配 */
 
-static void* nonnull br_alloc(BRACE_CTX_T* a, size_t size)
+static void* nonnull br_alloc(BRACE_CTX_T* nonnull a, size_t size)
 {
         return stalignalloc(a->ast, size, BR_ALIGN);
 }
 
-static BRACE_RES_T* br_res_new(BRACE_CTX_T* a, size_t npieces)
+static BRACE_RES_T* nonnull br_res_new(BRACE_CTX_T* nonnull a, size_t npieces)
 {
-        BRACE_RES_T* r = br_alloc(a, sizeof(BRACE_RES_T));
+        BRACE_RES_T* nonnull r = br_alloc(a, sizeof(BRACE_RES_T));
         r->n = npieces;
         /* always allocate: v stays non-null even for an empty result */
         r->v = br_alloc(a, (npieces ? npieces : 1) * sizeof(BRACE_PIECE_T));
@@ -315,7 +315,7 @@ static BRACE_RES_T* br_res_new(BRACE_CTX_T* a, size_t npieces)
 }
 
 /* does the piece contain regions the brace scan treats as atomic? */
-static inline bool has_atomic(const char* p, size_t n)
+static inline bool has_atomic(const char* nonnull p, size_t n)
 {
         for (size_t i = 0; i < n; i++) {
                 char c = p[i];
@@ -325,9 +325,9 @@ static inline bool has_atomic(const char* p, size_t n)
         return false;
 }
 
-static BRACE_RES_T* br_res_text(BRACE_CTX_T* a, const char* p, size_t len)
+static BRACE_RES_T* nonnull br_res_text(BRACE_CTX_T* nonnull a, const char* nonnull p, size_t len)
 {
-        BRACE_RES_T* r = br_res_new(a, 1);
+        BRACE_RES_T* nonnull r = br_res_new(a, 1);
         r->v[0].p = p;
         r->v[0].len = len;
         r->v[0].has_nested = has_atomic(p, len);
@@ -335,7 +335,7 @@ static BRACE_RES_T* br_res_text(BRACE_CTX_T* a, const char* p, size_t len)
 }
 
 /* empty result == exactly one zero-length literal piece */
-static inline bool br_res_is_empty(const BRACE_RES_T* r)
+static inline bool br_res_is_empty(const BRACE_RES_T* nonnull r)
 {
         return r->n == 1 && r->v[0].has_nested == 0 && r->v[0].len == 0;
 }
@@ -343,7 +343,7 @@ static inline bool br_res_is_empty(const BRACE_RES_T* r)
 /* ------------------------------------------------------------------ 序列 */
 
 /* a numeric sequence term: optional sign followed by digits */
-static bool term_is_numeric(const char* s, size_t n)
+static bool term_is_numeric(const char* nonnull s, size_t n)
 {
         size_t i = 0;
         if (i < n && (s[i] == '-' || s[i] == '+'))
@@ -357,7 +357,7 @@ static bool term_is_numeric(const char* s, size_t n)
 }
 
 /* `{a..z..step}`. NULL = invalid sequence (treated literally upstream). */
-static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
+static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n)
 {
         size_t dpos[2];
         int nd = 0;
@@ -372,13 +372,13 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
         if (nd == 0)
                 return NULL;
 
-        BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
 
-        const char* f = s;
+        const char* nonnull f = s;
         size_t flen = dpos[0];
-        const char* t = s + dpos[0] + 2;
+        const char* nonnull t = s + dpos[0] + 2;
         size_t tlen = n - (dpos[0] + 2);
-        const char* st = NULL;
+        const char* nullable st = NULL;
         size_t slen = 0;
         if (nd == 2) {
                 st = s + dpos[1] + 2;
@@ -407,7 +407,7 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
                         return NULL;
                 memcpy(buf, st, slen);
                 buf[slen] = '\0';
-                char* step_end = NULL;
+                char* nullable step_end = NULL;
                 errno = 0;
                 step = strtoll(buf, &step_end, 10);
                 if (errno || !step_end || *step_end != '\0')
@@ -468,7 +468,7 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
         unsigned long long delta = up ? umag : (0 - umag);
         long long v = from;
         for (size_t k = 0; k < out->n; k++) {
-                BRACE_RES_T* r = &out->v[k];
+                BRACE_RES_T* nonnull r = &out->v[k];
                 r->v = br_alloc(a, sizeof(BRACE_PIECE_T));
                 r->n = 1;
                 if (numeric) {
@@ -480,7 +480,7 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
                         size_t sign = v < 0 ? 1 : 0;
                         size_t need = dl + sign;
                         size_t tl = need < width ? width : need;
-                        char* d = br_alloc(a, tl + 1);
+                        char* nonnull d = br_alloc(a, tl + 1);
                         size_t pos = 0;
                         if (sign)
                                 d[pos++] = '-';
@@ -492,7 +492,7 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
                         r->v[0].p = d;
                         r->v[0].len = pos;
                 } else {
-                        char* d = br_alloc(a, 2);
+                        char* nonnull d = br_alloc(a, 2);
                         d[0] = (char)v;
                         d[1] = '\0';
                         r->v[0].p = d;
@@ -507,10 +507,10 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
 
 /* ------------------------------------------------------- amble / 列表拼接 */
 
-static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top);
+static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top);
 
-static void br_concat_into(BRACE_CTX_T* a, BRACE_LIST_T* out, const BRACE_LIST_T* x,
-                           const BRACE_LIST_T* y)
+static void br_concat_into(BRACE_CTX_T* nonnull a, BRACE_LIST_T* nonnull out, const BRACE_LIST_T* nonnull x,
+                           const BRACE_LIST_T* nonnull y)
 {
         /* bash array_concat: a single empty element counts as "nothing" */
         if (x->n == 1 && br_res_is_empty(&x->v[0])) {
@@ -525,7 +525,7 @@ static void br_concat_into(BRACE_CTX_T* a, BRACE_LIST_T* out, const BRACE_LIST_T
         }
         for (size_t i = 0; i < x->n; i++) {
                 for (size_t j = 0; j < y->n; j++) {
-                        BRACE_RES_T* r = br_res_new(a, x->v[i].n + y->v[j].n);
+                        BRACE_RES_T* nonnull r = br_res_new(a, x->v[i].n + y->v[j].n);
                         size_t k = 0;
                         for (size_t m = 0; m < x->v[i].n; m++)
                                 r->v[k++] = x->v[i].v[m];
@@ -537,12 +537,12 @@ static void br_concat_into(BRACE_CTX_T* a, BRACE_LIST_T* out, const BRACE_LIST_T
 }
 
 /* split amble on commas, recursively expand each part */
-static BRACE_LIST_T* expand_amble(BRACE_CTX_T* a, const char* s, size_t n)
+static BRACE_LIST_T* nullable expand_amble(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n)
 {
         GOB_T g;
         gob_init(&g, s, n, 0);
 
-        BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
         size_t cap = 8;
         out->v = br_alloc(a, cap * sizeof(BRACE_RES_T));
         out->n = 0;
@@ -554,13 +554,13 @@ static BRACE_LIST_T* expand_amble(BRACE_CTX_T* a, const char* s, size_t n)
                 size_t e = g.i;
                 if (e > n)
                         e = n;
-                BRACE_LIST_T* part = br_expand(a, s + start, e - start, 0);
+                BRACE_LIST_T* nullable part = br_expand(a, s + start, e - start, 0);
                 if (part == NULL)
                         return NULL;
                 for (size_t i = 0; i < part->n; i++) {
                         if (out->n >= cap) {
                                 cap *= 2;
-                                BRACE_RES_T* nv = br_alloc(a, cap * sizeof(BRACE_RES_T));
+                                BRACE_RES_T* nonnull nv = br_alloc(a, cap * sizeof(BRACE_RES_T));
                                 memcpy(nv, out->v, out->n * sizeof(BRACE_RES_T));
                                 out->v = nv;
                         }
@@ -575,7 +575,7 @@ static BRACE_LIST_T* expand_amble(BRACE_CTX_T* a, const char* s, size_t n)
 }
 
 /* drop candidates whose text is empty (bash word layer behavior) */
-static void drop_empty_results(BRACE_CTX_T* a, BRACE_LIST_T* l)
+static void drop_empty_results(BRACE_CTX_T* nonnull a, BRACE_LIST_T* nonnull l)
 {
         (void)a;
         size_t w = 0;
@@ -590,7 +590,7 @@ static void drop_empty_results(BRACE_CTX_T* a, BRACE_LIST_T* l)
         l->n = w;
 }
 
-static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
+static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top)
 {
         GOB_T g;
         gob_init(&g, s, n, 0);
@@ -598,7 +598,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
         /* find preamble: try `{` until a valid group is confirmed */
         size_t pre_end = 0;
         int c = 0;
-        BRACE_LIST_T* seq_mid = NULL; /* validated above, reused below */
+        BRACE_LIST_T* nullable seq_mid = NULL; /* validated above, reused below */
         for (;;) {
                 c = gobbler(&g, '{', NULL);
                 if (g.i >= n)
@@ -620,7 +620,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
                 }
                 if (bt == BT_SEQ) {
                         /* invalid sequence: keep looking after this brace */
-                        BRACE_LIST_T* m = expand_seqterm(a, s + g.i + 1, g2.i - (g.i + 1));
+                        BRACE_LIST_T* nullable m = expand_seqterm(a, s + g.i + 1, g2.i - (g.i + 1));
                         if (m == NULL) {
                                 g.i++;
                                 continue;
@@ -634,7 +634,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
 
         if (c != '{') {
                 /* nothing to expand: whole text literal */
-                BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+                BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
                 out->v = br_alloc(a, sizeof(BRACE_RES_T));
                 out->n = 1;
                 out->v[0] = *br_res_text(a, s, n);
@@ -648,7 +648,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
         int bt = 0;
         int c3 = gobbler(&g3, '}', &bt);
         if (c3 != '}') {
-                BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+                BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
                 out->v = br_alloc(a, sizeof(BRACE_RES_T));
                 out->n = 1;
                 out->v[0] = *br_res_text(a, s, n);
@@ -658,18 +658,18 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
         size_t postb = aend + 1;
 
         if (!amble_is_clean(s + astart, aend - astart)) {
-                BRACE_LIST_T* bad = br_alloc(a, sizeof(BRACE_LIST_T));
+                BRACE_LIST_T* nonnull bad = br_alloc(a, sizeof(BRACE_LIST_T));
                 bad->v = br_alloc(a, sizeof(BRACE_RES_T));
                 bad->n = 1;
                 bad->v[0] = *br_res_text(a, s, n);
                 return bad;
         }
 
-        BRACE_LIST_T* mid;
+        BRACE_LIST_T* nullable mid;
         if (bt == BT_SEQ && !amble_has_comma(s + astart, aend - astart)) {
                 mid = seq_mid ? seq_mid : expand_seqterm(a, s + astart, aend - astart);
                 if (mid == NULL) {
-                        BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+                        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
                         out->v = br_alloc(a, sizeof(BRACE_RES_T));
                         out->n = 1;
                         out->v[0] = *br_res_text(a, s, n);
@@ -681,12 +681,12 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
                         return NULL;
         }
 
-        BRACE_LIST_T* pre = br_alloc(a, sizeof(BRACE_LIST_T));
+        BRACE_LIST_T* nonnull pre = br_alloc(a, sizeof(BRACE_LIST_T));
         pre->v = br_alloc(a, sizeof(BRACE_RES_T));
         pre->n = 1;
         pre->v[0] = *br_res_text(a, s, pre_end);
 
-        BRACE_LIST_T* post;
+        BRACE_LIST_T* nullable post;
         if (postb < n) {
                 post = br_expand(a, s + postb, n - postb, 0);
                 if (post == NULL)
@@ -704,7 +704,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
                 return NULL;
         }
         size_t total = pre->n * mid->n;
-        BRACE_LIST_T* pm = br_alloc(a, sizeof(BRACE_LIST_T));
+        BRACE_LIST_T* nonnull pm = br_alloc(a, sizeof(BRACE_LIST_T));
         pm->v = br_alloc(a, (total ? total : 1) * sizeof(BRACE_RES_T));
         pm->n = 0;
         for (size_t i = 0; i < pre->n; i++) {
@@ -722,7 +722,7 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
                 return NULL;
         }
         size_t total2 = pm->n * post->n;
-        BRACE_LIST_T* out = br_alloc(a, sizeof(BRACE_LIST_T));
+        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
         out->v = br_alloc(a, (total2 ? total2 : 1) * sizeof(BRACE_RES_T));
         out->n = 0;
         for (size_t i = 0; i < pm->n; i++) {
@@ -740,12 +740,12 @@ static BRACE_LIST_T* br_expand(BRACE_CTX_T* a, const char* s, size_t n, int top)
 
 /* ------------------------------------------------------------------ 公共入口 */
 
-char** brace_expand(arena* a, const char* text, size_t len, size_t* n_out)
+char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, size_t len, size_t* nonnull n_out)
 {
         BRACE_CTX_T ctx = {.ast = a, .overflow = 0};
 
         if (!memchr(text, '{', len)) {
-                char** out = br_alloc(&ctx, sizeof(char*));
+                char* nonnull* nonnull out = br_alloc(&ctx, sizeof(char*));
                 /* no brace: keep the caller's pointer (no copy, and it
                  * preserves identities for the sub-parse cache) */
                 out[0] = (char*)text;
@@ -753,20 +753,20 @@ char** brace_expand(arena* a, const char* text, size_t len, size_t* n_out)
                 return out;
         }
 
-        BRACE_LIST_T* r = br_expand(&ctx, text, len, 1);
+        BRACE_LIST_T* nullable r = br_expand(&ctx, text, len, 1);
         if (!r || ctx.overflow) {
-                char** out = br_alloc(&ctx, sizeof(char*));
+                char* nonnull* nonnull out = br_alloc(&ctx, sizeof(char*));
                 out[0] = arena_strndup(a, text, len);
                 *n_out = 1;
                 return out;
         }
 
-        char** out = br_alloc(&ctx, (r->n ? r->n : 1) * sizeof(char*));
+        char* nonnull* nonnull out = br_alloc(&ctx, (r->n ? r->n : 1) * sizeof(char*));
         for (size_t i = 0; i < r->n; i++) {
                 size_t total = 0;
                 for (size_t k = 0; k < r->v[i].n; k++)
                         total += r->v[i].v[k].len;
-                char* buf = br_alloc(&ctx, total + 1);
+                char* nonnull buf = br_alloc(&ctx, total + 1);
                 size_t off = 0;
                 for (size_t k = 0; k < r->v[i].n; k++) {
                         memcpy(buf + off, r->v[i].v[k].p, r->v[i].v[k].len);

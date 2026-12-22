@@ -12,7 +12,7 @@
 #endif
 
 
-static int repl(shell* sh)
+static int repl(shell* nonnull sh)
 {
         strbuf pending;
         sb_init(&pending);
@@ -21,13 +21,13 @@ static int repl(shell* sh)
         using_history();
 #endif
         for (;;) {
-                const char* raw = pending.len ? var_get_str(sh->scope, "PS2")
+                const char* nullable raw = pending.len ? var_get_str(sh->scope, "PS2")
                                               : var_get_str(sh->scope, "PS1");
                 if (!raw)
                         raw = pending.len ? "> " : "$ ";
-                char* prompt = sh_prompt_expand(sh, raw);
+                char* nonnull prompt = sh_prompt_expand(sh, raw);
 #if defined(HAVE_READLINE)
-                char* line = readline(prompt);
+                char* nullable line = readline(prompt);
                 free(prompt);
                 if (!line)
                         break;
@@ -40,7 +40,7 @@ static int repl(shell* sh)
                 fputs(prompt, stderr);
                 fflush(stderr);
                 free(prompt);
-                char* line = NULL;
+                char* nullable line = NULL;
                 size_t cap = 0;
                 ssize_t n = getline(&line, &cap, stdin);
                 if (n < 0) {
@@ -58,7 +58,7 @@ static int repl(shell* sh)
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
-                command* c = parse_script(&p);
+                command* nullable c = parse_script(&p);
                 int incomplete = p.lx.hd_incomplete ||
                                  (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
@@ -85,9 +85,9 @@ static int repl(shell* sh)
 /* Non-interactive stdin: parse and run one command at a time. The input
  * stack reads a pipe one byte at a time (like bash) so child commands and
  * `read' see the rest; a seekable fd is buffered and synced before exec. */
-static int run_stream(shell* sh, int fd)
+static int run_stream(shell* nonnull sh, int fd)
 {
-        input_source* limit = sh->input;
+        input_source* nullable limit = sh->input;
         input_push_fd(&sh->input, fd);
         int status = sh_run_input(sh, limit);
         while (sh->input != limit)
@@ -97,24 +97,24 @@ static int run_stream(shell* sh, int fd)
         return status;
 }
 
-static int file_readable(const char* p)
+static int file_readable(const char* nullable p)
 {
         return p && *p && access(p, R_OK) == 0;
 }
 
 /* bash resolves a script file without '/' through PATH */
-static char* find_script_path(const char* name)
+static char* nullable find_script_path(const char* nonnull name)
 {
         if (strchr(name, '/'))
                 return xstrdup(name);
         /* bash first tries the literal path, then searches PATH */
         if (access(name, R_OK) == 0)
                 return xstrdup(name);
-        const char* path = getenv("PATH");
+        const char* nullable path = getenv("PATH");
         if (!path)
                 path = SH_DEFAULT_PATH;
-        const char* cur = path;
-        char* cand;
+        const char* nullable cur = path;
+        char* nullable cand;
         while ((cand = path_search_next(path, &cur, name))) {
                 if (access(cand, X_OK) == 0)
                         return cand;
@@ -125,22 +125,22 @@ static char* find_script_path(const char* name)
 
 /* bash startup files: profile for login shells, rc for interactive,
  * BASH_ENV for non-interactive shells */
-static void run_startup_files(shell* sh, int login, int interactive, int norc, int noprofile,
-                              const char* rcfile)
+static void run_startup_files(shell* nonnull sh, int login, int interactive, int norc, int noprofile,
+                              const char* nullable rcfile)
 {
-        char* home = var_get_str(sh->scope, "HOME");
+        char* nullable home = var_get_str(sh->scope, "HOME");
         if (login) {
                 if (noprofile)
                         return;
                 if (file_readable("/etc/profile"))
                         sh_source(sh, "/etc/profile", 0, NULL);
-                static const char* const profs[] = {".bash_profile", ".bash_login", ".profile", NULL};
+                static const char* nullable const profs[] = {".bash_profile", ".bash_login", ".profile", NULL};
                 for (int k = 0; home && profs[k]; k++) {
                         strbuf b;
                         sb_init(&b);
                         sb_printf(&b, "%s/%s", home, profs[k]);
                         int ok = file_readable(b.s);
-                        char* path = sb_finish(&b);
+                        char* nonnull path = sb_finish(&b);
                         if (ok) {
                                 sh_source(sh, path, 0, NULL);
                                 free(path);
@@ -159,12 +159,12 @@ static void run_startup_files(shell* sh, int login, int interactive, int norc, i
                 }
                 if (home) {
                         /* evil-specific rc takes precedence over .bashrc */
-                        const char* names[] = {".evilrc", ".bashrc", NULL};
+                        const char* nullable names[] = {".evilrc", ".bashrc", NULL};
                         for (int k = 0; names[k]; k++) {
                                 strbuf b;
                                 sb_init(&b);
                                 sb_printf(&b, "%s/%s", home, names[k]);
-                                char* path = sb_finish(&b);
+                                char* nonnull path = sb_finish(&b);
                                 int ok = file_readable(path);
                                 if (ok)
                                         sh_source(sh, path, 0, NULL);
@@ -175,16 +175,16 @@ static void run_startup_files(shell* sh, int login, int interactive, int norc, i
                 }
                 return;
         }
-        const char* be = var_get_str(sh->scope, "BASH_ENV");
+        const char* nullable be = var_get_str(sh->scope, "BASH_ENV");
         if (be && *be) {
-                char* path = expand_to_string(sh, be);
+                char* nonnull path = expand_to_string(sh, be);
                 if (file_readable(path))
                         sh_source(sh, path, 0, NULL);
                 free(path);
         }
 }
 
-int main(int argc, char** argv)
+int main(int argc, char* nullable* nonnull argv)
 {
         setlocale(LC_ALL, "");
         shell sh;
@@ -193,12 +193,12 @@ int main(int argc, char** argv)
         int cmd_string = 0, force_stdin = 0, interactive = 0;
         int login = argv[0] && argv[0][0] == '-';
         int norc = 0, noprofile = 0;
-        const char* rcfile = NULL;
-        const char* command = NULL;
+        const char* nullable rcfile = NULL;
+        const char* nullable command = NULL;
         int i = 1;
         int saw_short = 0; /* GNU long options must precede short ones */
         for (; i < argc; i++) {
-                char* a = argv[i];
+                char* nonnull a = argv[i];
                 if (!strcmp(a, "--")) {
                         i++;
                         break;
@@ -250,7 +250,7 @@ int main(int argc, char** argv)
                         break;
                 saw_short = 1;
                 int on = a[0] == '-';
-                for (char* q = a + 1; *q; q++) {
+                for (char* nonnull q = a + 1; *q; q++) {
                         char c = *q;
                         if (c == 'c' || c == 's' || c == 'i' || c == 'l') {
                                 if (!on)
@@ -272,20 +272,20 @@ int main(int argc, char** argv)
                         if (c == 'o' || c == 'O') {
                                 if (i + 1 >= argc)
                                         continue;
-                                char* optname = argv[++i];
+                                char* nonnull optname = argv[++i];
                                 if (c == 'o') {
                                         char opt[3] = {on ? '-' : '+', 'o', 0};
-                                        char* setargs[3] = {(char*)"set", opt, optname};
+                                        char* nullable setargs[3] = {(char*)"set", opt, optname};
                                         sh_run_builtin_argv(&sh, 3, setargs);
                                 } else {
-                                        char* shargs[3] = {(char*)"shopt", (char*)(on ? "-s" : "-u"),
+                                        char* nullable shargs[3] = {(char*)"shopt", (char*)(on ? "-s" : "-u"),
                                                            optname};
                                         sh_run_builtin_argv(&sh, 3, shargs);
                                 }
                                 continue;
                         }
                         char opt[3] = {on ? '-' : '+', c, 0};
-                        char* setargs[2] = {(char*)"set", opt};
+                        char* nullable setargs[2] = {(char*)"set", opt};
                         sh_run_builtin_argv(&sh, 2, setargs);
                 }
         }
@@ -310,10 +310,10 @@ int main(int argc, char** argv)
                 sh.argv0 = xstrdup(argv[i]);
                 sh.argv = &argv[i + 1];
                 sh.argc = argc - i - 1;
-                var* bs = var_set(sh.scope, "BASH_SOURCE");
+                var* nonnull bs = var_set(sh.scope, "BASH_SOURCE");
                 bs->attrs |= V_ARRAY;
                 var_array_set(bs, 0, argv[i]);
-                var* bl = var_set(sh.scope, "BASH_LINENO");
+                var* nonnull bl = var_set(sh.scope, "BASH_LINENO");
                 bl->attrs |= V_ARRAY;
                 var_array_set(bl, 0, "0");
         } else {
@@ -329,7 +329,7 @@ int main(int argc, char** argv)
         sh.interactive = interactive;
         if (interactive && !var_find(sh.globals, "PS1")) {
                 /* bash only gives PS1 a default in interactive shells */
-                var* ps1 = var_create(sh.globals, "PS1");
+                var* nonnull ps1 = var_create(sh.globals, "PS1");
                 ps1->value = xstrdup("\\s-\\v\\$ ");
         }
         if (interactive && sh.opt_monitor == 0)
@@ -343,7 +343,7 @@ int main(int argc, char** argv)
         int status = 0;
         if (cmd_string) {
                 sh.mode_c = 1;
-                input_source* limit = sh.input;
+                input_source* nullable limit = sh.input;
                 input_push_string(&sh.input, command, strlen(command));
                 status = sh_run_input(&sh, limit);
                 while (sh.input != limit)
@@ -351,7 +351,7 @@ int main(int argc, char** argv)
         } else if (!force_stdin && i < argc) {
                 sh.script_mode = 1;
                 sh.script_path = argv[i];
-                char* script_file = find_script_path(argv[i]);
+                char* nullable script_file = find_script_path(argv[i]);
                 if (!script_file) {
                         warnx_("%s: No such file or directory", argv[i]);
                         return 127;
@@ -376,7 +376,7 @@ int main(int argc, char** argv)
                 }
                 if (m > 0 && seekable)
                         lseek(fd, -(off_t)m, SEEK_CUR);
-                input_source* limit = sh.input;
+                input_source* nullable limit = sh.input;
                 input_push_fd(&sh.input, fd);
                 if (m > 0 && !seekable)
                         input_push_string(&sh.input, magic, (size_t)m);

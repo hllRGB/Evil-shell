@@ -4,9 +4,10 @@
 #include <errno.h>
 #include <unistd.h>
 
-void input_push_string(input_source** stack, const char* text, size_t len)
+void input_push_string(input_source* nullable* nonnull stack, const char* nonnull text,
+                       size_t len)
 {
-        input_source* s = xcalloc(1, sizeof(*s));
+        input_source* nonnull s = xcalloc(1, sizeof(*s));
         s->kind = INPUT_STRING;
         s->u.str.text = text;
         s->u.str.len = len;
@@ -14,9 +15,9 @@ void input_push_string(input_source** stack, const char* text, size_t len)
         *stack = s;
 }
 
-void input_push_fd(input_source** stack, int fd)
+void input_push_fd(input_source* nullable* nonnull stack, int fd)
 {
-        input_source* s = xcalloc(1, sizeof(*s));
+        input_source* nonnull s = xcalloc(1, sizeof(*s));
         s->kind = INPUT_FD;
         /* keep the shell's script fd away from user redirections; fd 0 is
          * special (exec < file must still affect the shell's input) */
@@ -34,24 +35,24 @@ void input_push_fd(input_source** stack, int fd)
         *stack = s;
 }
 
-void input_pop(input_source** stack)
+void input_pop(input_source* nullable* nonnull stack)
 {
         if (!*stack)
                 return;
-        input_source* next = (*stack)->next;
+        input_source* nullable next = (*stack)->next;
         if ((*stack)->kind == INPUT_FD && (*stack)->u.fd.own)
                 close((*stack)->u.fd.fd);
         free(*stack);
         *stack = next;
 }
 
-void input_free(input_source** stack)
+void input_free(input_source* nullable* nonnull stack)
 {
         while (*stack)
                 input_pop(stack);
 }
 
-static int fd_fill(input_source* s)
+static int fd_fill(input_source* nonnull s)
 {
         size_t want = s->u.fd.seekable ? sizeof(s->u.fd.buf) : 1;
         for (;;) {
@@ -68,7 +69,7 @@ static int fd_fill(input_source* s)
         }
 }
 
-static ssize_t fd_getline(input_source* s, strbuf* out)
+static ssize_t fd_getline(input_source* nonnull s, strbuf* nonnull out)
 {
         size_t got = 0;
         for (;;) {
@@ -83,10 +84,11 @@ static ssize_t fd_getline(input_source* s, strbuf* out)
         return got ? (ssize_t)got : -1;
 }
 
-ssize_t input_getline_until(input_source** stack, input_source* limit, strbuf* out)
+ssize_t input_getline_until(input_source* nullable* nonnull stack,
+                            input_source* nullable limit, strbuf* nonnull out)
 {
         for (;;) {
-                input_source* s = *stack;
+                input_source* nullable s = *stack;
                 if (!s || s == limit)
                         return -1;
                 if (s->kind == INPUT_STRING) {
@@ -111,9 +113,9 @@ ssize_t input_getline_until(input_source** stack, input_source* limit, strbuf* o
         }
 }
 
-void input_sync(input_source* stack)
+void input_sync(input_source* nullable stack)
 {
-        for (input_source* s = stack; s; s = s->next) {
+        for (input_source* nullable s = stack; s; s = s->next) {
                 if (s->kind != INPUT_FD || s->u.fd.pos >= s->u.fd.len)
                         continue;
                 if (!s->u.fd.seekable)

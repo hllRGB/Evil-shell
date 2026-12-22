@@ -4,12 +4,13 @@
 #include <assert.h>
 
 typedef struct pat {
-        const char* s;
-        const unsigned char* q;
+        const char* nonnull s;
+        const unsigned char* nonnull q;
         size_t len;
 } pat;
 
-static int match_seq(pat p, const char* s, const char* send, int extglob, int depth);
+static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int extglob,
+                     int depth);
 
 static pat pat_sub(pat p, size_t off, size_t len)
 {
@@ -19,8 +20,8 @@ static pat pat_sub(pat p, size_t off, size_t len)
 static pat pat_cat(pat a, pat b)
 {
         size_t n = a.len + b.len;
-        char* s = xmalloc(n + 1);
-        unsigned char* q = xmalloc(n + 1);
+        char* nonnull s = xmalloc(n + 1);
+        unsigned char* nonnull q = xmalloc(n + 1);
         memcpy(s, a.s, a.len);
         memcpy(s + a.len, b.s, b.len);
         s[n] = 0;
@@ -36,7 +37,7 @@ static void pat_free(pat p)
         free((void*)p.q);
 }
 
-static int char_class_match(const char* cls, wchar_t c)
+static int char_class_match(const char* nonnull cls, wchar_t c)
 {
         if (!strcmp(cls, "alpha"))
                 return iswalpha(c);
@@ -94,7 +95,7 @@ static size_t skip_bracket(pat p, size_t i)
         return i;
 }
 
-static size_t decode_wc(const char* s, wchar_t* wc)
+static size_t decode_wc(const char* nonnull s, wchar_t* nonnull wc)
 {
         mbstate_t st;
         memset(&st, 0, sizeof(st));
@@ -107,7 +108,7 @@ static size_t decode_wc(const char* s, wchar_t* wc)
 }
 
 /* decode one character from [s, send) */
-static size_t decode_wc_n(const char* s, const char* send, wchar_t* wc)
+static size_t decode_wc_n(const char* nonnull s, const char* nonnull send, wchar_t* nonnull wc)
 {
         if (s >= send) {
                 *wc = 0;
@@ -125,7 +126,7 @@ static size_t decode_wc_n(const char* s, const char* send, wchar_t* wc)
 }
 
 /* one multibyte character, clamped to the end of the subject */
-static size_t char_bytes(const char* s, const char* send)
+static size_t char_bytes(const char* nonnull s, const char* nonnull send)
 {
         size_t cb = mb_char_bytes(s);
         if (s + cb > send)
@@ -134,10 +135,11 @@ static size_t char_bytes(const char* s, const char* send)
 }
 
 /* returns 1 matched (advances *pp and *spp), 0 not matched, -1 malformed */
-static int match_bracket(pat* pp, const char** spp, const char* send)
+static int match_bracket(pat* nonnull pp, const char* nonnull* nonnull spp,
+                         const char* nonnull send)
 {
         pat p = *pp;
-        const char* s = *spp;
+        const char* nonnull s = *spp;
         size_t i = 1;
         int neg = 0;
         if (i < p.len && !p.q[i] && (p.s[i] == '!' || p.s[i] == '^')) {
@@ -274,13 +276,14 @@ static size_t next_alt(pat g, size_t a, size_t close)
         return close;
 }
 
-static int exact_match(pat alt, const char* s, const char* send, int extglob, int depth)
+static int exact_match(pat alt, const char* nonnull s, const char* nonnull send, int extglob,
+                       int depth)
 {
         return match_seq(alt, s, send, extglob, depth + 1);
 }
 
-static int alt_matches_prefix(pat g, size_t open, size_t close, const char* s, const char* send,
-                              int extglob, int depth)
+static int alt_matches_prefix(pat g, size_t open, size_t close, const char* nonnull s,
+                              const char* nonnull send, int extglob, int depth)
 {
         size_t a = open + 1;
         while (a <= close) {
@@ -293,8 +296,8 @@ static int alt_matches_prefix(pat g, size_t open, size_t close, const char* s, c
         return 0;
 }
 
-static int match_repeat(pat g, size_t open, size_t close, pat rest, const char* s,
-                        const char* send, int extglob, int depth, int min)
+static int match_repeat(pat g, size_t open, size_t close, pat rest, const char* nonnull s,
+                        const char* nonnull send, int extglob, int depth, int min)
 {
         if (depth > 4096)
                 return 0;
@@ -311,7 +314,8 @@ static int match_repeat(pat g, size_t open, size_t close, pat rest, const char* 
         return 0;
 }
 
-static int match_group(pat p, size_t gi, const char* s, const char* send, int extglob, int depth)
+static int match_group(pat p, size_t gi, const char* nonnull s, const char* nonnull send,
+                       int extglob, int depth)
 {
         char kind = p.s[gi];
         size_t open = gi + 1;
@@ -364,7 +368,8 @@ static int match_group(pat p, size_t gi, const char* s, const char* send, int ex
         return 0;
 }
 
-static int match_seq(pat p, const char* s, const char* send, int extglob, int depth)
+static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int extglob,
+                     int depth)
 {
         if (depth > 4096)
                 return 0;
@@ -400,7 +405,7 @@ static int match_seq(pat p, const char* s, const char* send, int extglob, int de
                         while (i < p.len && !p.q[i] && p.s[i] == '*')
                                 i++;
                         pat rest = pat_sub(p, i, p.len - i);
-                        const char* t = s;
+                        const char* nonnull t = s;
                         for (;;) {
                                 if (match_seq(rest, t, send, extglob, depth + 1))
                                         return 1;
@@ -411,7 +416,7 @@ static int match_seq(pat p, const char* s, const char* send, int extglob, int de
                 }
                 if (c == '[') {
                         pat pp = pat_sub(p, i, p.len - i);
-                        const char* sp = s;
+                        const char* nonnull sp = s;
                         int r = match_bracket(&pp, &sp, send);
                         if (r < 0) {
                                 if (s >= send || *s != '[')
@@ -434,26 +439,30 @@ static int match_seq(pat p, const char* s, const char* send, int extglob, int de
         return s == send;
 }
 
-int sh_match_extglob_n(const char* pattern, const unsigned char* qmask, const char* str, size_t n)
+int sh_match_extglob_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
+                       const char* nonnull str, size_t n)
 {
         assert(pattern && qmask && str);
         pat p = {pattern, qmask, strlen(pattern)};
         return match_seq(p, str, str + n, 1, 0);
 }
 
-int sh_match_n(const char* pattern, const unsigned char* qmask, const char* str, size_t n)
+int sh_match_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
+               const char* nonnull str, size_t n)
 {
         assert(pattern && qmask && str);
         pat p = {pattern, qmask, strlen(pattern)};
         return match_seq(p, str, str + n, 0, 0);
 }
 
-int sh_match_extglob(const char* pattern, const unsigned char* qmask, const char* str)
+int sh_match_extglob(const char* nonnull pattern, const unsigned char* nonnull qmask,
+                     const char* nonnull str)
 {
         return sh_match_extglob_n(pattern, qmask, str, strlen(str));
 }
 
-int sh_match(const char* pattern, const unsigned char* qmask, const char* str)
+int sh_match(const char* nonnull pattern, const unsigned char* nonnull qmask,
+             const char* nonnull str)
 {
         return sh_match_n(pattern, qmask, str, strlen(str));
 }

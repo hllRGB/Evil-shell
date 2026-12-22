@@ -4,7 +4,7 @@
 #include "expand.h"
 #include "var.h"
 
-static void utf8_put(strbuf* out, unsigned long v)
+static void utf8_put(strbuf* nonnull out, unsigned long v)
 {
         if (v < 0x80) {
                 sb_putc(out, (int)v);
@@ -24,9 +24,9 @@ static void utf8_put(strbuf* out, unsigned long v)
 }
 
 /* decode one backslash escape at *pp; returns 1 if \c was seen (stop output) */
-static int put_escape(const char** pp, strbuf* out, int in_fmt)
+static int put_escape(const char* nonnull* nonnull pp, strbuf* nonnull out, int in_fmt)
 {
-        const char* p = *pp;
+        const char* nonnull p = *pp;
         p++; /* backslash */
         char c = *p;
         if (!c) {
@@ -148,12 +148,12 @@ static int put_escape(const char** pp, strbuf* out, int in_fmt)
         return 0;
 }
 
-static char* q_quote(const char* s)
+static char* nonnull q_quote(const char* nonnull s)
 {
         if (!*s)
                 return xstrdup("''");
         int has_ctrl = 0;
-        for (const char* p = s; *p; p++)
+        for (const char* nonnull p = s; *p; p++)
                 if ((unsigned char)*p < 0x20 || *p == 0x7f) {
                         has_ctrl = 1;
                         break;
@@ -162,7 +162,7 @@ static char* q_quote(const char* s)
                 strbuf b;
                 sb_init(&b);
                 sb_puts(&b, "$'");
-                for (const char* p = s; *p; p++) {
+                for (const char* nonnull p = s; *p; p++) {
                         char c = *p;
                         switch (c) {
                         case '\n':
@@ -208,7 +208,7 @@ static char* q_quote(const char* s)
         }
         strbuf b;
         sb_init(&b);
-        for (const char* p = s; *p; p++) {
+        for (const char* nonnull p = s; *p; p++) {
                 int q = !(isalnum((unsigned char)*p) || strchr("_@%+=:,./-", *p));
                 if (*p == '#')
                         q = p == s; /* only at the start */
@@ -222,21 +222,21 @@ static char* q_quote(const char* s)
 }
 
 /* %Q: quote for reuse as shell input (backslash style, bash) */
-static void q_backslash(strbuf* out, const char* s)
+static void q_backslash(strbuf* nonnull out, const char* nonnull s)
 {
         if (!*s) {
                 sb_puts(out, "''");
                 return;
         }
-        for (const char* p = s; *p; p++) {
+        for (const char* nonnull p = s; *p; p++) {
                 if ((unsigned char)*p < 0x20 || *p == 0x7f) {
-                        char* qq = q_quote(s);
+                        char* nonnull qq = q_quote(s);
                         sb_puts(out, qq);
                         free(qq);
                         return;
                 }
         }
-        for (const char* p = s; *p; p++) {
+        for (const char* nonnull p = s; *p; p++) {
                 char c = *p;
                 int q = strchr(" \t\n\\'\"`$&;|<>(){}[]*?!#^,", c) != NULL;
                 if (c == '#' && p != s)
@@ -250,7 +250,7 @@ static void q_backslash(strbuf* out, const char* s)
 }
 
 /* append to a printf spec buffer without overflowing it */
-static void spec_put(char* spec, int* n, char c)
+static void spec_put(char* nonnull spec, int* nonnull n, char c)
 {
         if (*n < 63)
                 spec[(*n)++] = c;
@@ -259,7 +259,7 @@ static void spec_put(char* spec, int* n, char c)
 /* bash printf: an argument beginning with ' or " evaluates to the
  * numeric value of the following character. Trailing garbage sets *err
  * (the value is still used), like bash. */
-static intmax_t printf_num_arg(const char* arg, int* err, int uns)
+static intmax_t printf_num_arg(const char* nonnull arg, int* nonnull err, int uns)
 {
         if ((arg[0] == '\'' || arg[0] == '"') && !arg[1])
                 return 0; /* lone quote: zero code point */
@@ -272,7 +272,7 @@ static intmax_t printf_num_arg(const char* arg, int* err, int uns)
                         return (unsigned char)arg[1];
                 return (intmax_t)wc;
         }
-        char* end = NULL;
+        char* nullable end = NULL;
         errno = 0;
         intmax_t v = uns ? (intmax_t)strtoumax(arg, &end, 0) : strtoimax(arg, &end, 0);
         if (end == arg) {
@@ -284,7 +284,7 @@ static intmax_t printf_num_arg(const char* arg, int* err, int uns)
         return v;
 }
 
-int bi_printf(shell* sh, int argc, char** argv)
+int bi_printf(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         if (argc < 2) {
                 fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
@@ -293,9 +293,9 @@ int bi_printf(shell* sh, int argc, char** argv)
         int argi = 1;
         int num_err = 0;
         int fmt_err = 0;
-        const char* varname = NULL;
+        const char* nullable varname = NULL;
         while (argi < argc) {
-                const char* a = argv[argi];
+                const char* nonnull a = argv[argi];
                 if (!strcmp(a, "--")) {
                         argi++;
                         break;
@@ -322,13 +322,13 @@ int bi_printf(shell* sh, int argc, char** argv)
         }
         if (varname) {
                 int ok = varname[0] == '_' || isalpha((unsigned char)varname[0]);
-                const char* q = varname + 1;
+                const char* nonnull q = varname + 1;
                 for (; ok && *q && *q != '['; q++)
                         if (!(*q == '_' || isalnum((unsigned char)*q)))
                                 ok = 0;
                 if (ok && *q == '[') {
                         /* a subscript must close at the end of the name */
-                        const char* rb = strchr(q, ']');
+                        const char* nullable rb = strchr(q, ']');
                         if (!rb || rb[1])
                                 ok = 0;
                 }
@@ -341,13 +341,13 @@ int bi_printf(shell* sh, int argc, char** argv)
                 fputs("printf: usage: printf [-v var] format [arguments]\n", stderr);
                 return 2;
         }
-        const char* fmt = argv[argi++];
+        const char* nonnull fmt = argv[argi++];
         strbuf out;
         sb_init(&out);
 
         do {
                 int arg_before = argi;
-                const char* p = fmt;
+                const char* nonnull p = fmt;
                 while (*p) {
                         if (*p == '\\') {
                                 if (put_escape(&p, &out, 1))
@@ -417,8 +417,8 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 n = 60; /* room for the conversion + NUL */
                         if (*p == '(') {
                                 /* %(strftime-format)T, possibly with a width */
-                                const char* fs = p + 1;
-                                const char* fe = strchr(fs, ')');
+                                const char* nonnull fs = p + 1;
+                                const char* nullable fe = strchr(fs, ')');
                                 if (fe && fe[1] == 'T') {
                                         char tfmt[128];
                                         size_t fl = (size_t)(fe - fs);
@@ -429,7 +429,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                                         p = fe + 2;
                                         time_t tval;
                                         if (argi < argc) {
-                                                const char* as = argv[argi++];
+                                                const char* nonnull as = argv[argi++];
                                                 tval = (time_t)strtoll(as, NULL, 10);
                                                 if (tval == (time_t)-1)
                                                         tval = time(NULL);
@@ -440,7 +440,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                                         }
                                         /* only an exported TZ reaches the
                                          * environment (bash) */
-                                        var* tzv = var_find(sh->scope, "TZ");
+                                        var* nullable tzv = var_find(sh->scope, "TZ");
                                         if (tzv && (tzv->attrs & V_EXPORT) && tzv->value)
                                                 setenv("TZ", tzv->value, 1);
                                         tzset();
@@ -463,8 +463,8 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 }
                         }
                         char conv = *p ? *p++ : 0;
-                        const char* arg = argi < argc ? argv[argi++] : "";
-                        char* endp = NULL;
+                        const char* nonnull arg = argi < argc ? argv[argi++] : "";
+                        char* nullable endp = NULL;
                         switch (conv) {
                         case 's':
                                 spec[n++] = 's';
@@ -475,7 +475,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 strbuf tb;
                                 sb_init(&tb);
                                 int stop = 0;
-                                const char* q = arg;
+                                const char* nonnull q = arg;
                                 while (*q) {
                                         if (*q == '\\') {
                                                 if (put_escape(&q, &tb, 0)) {
@@ -487,7 +487,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                                         }
                                 }
                                 size_t tl = tb.len;
-                                char* ts = sb_finish(&tb);
+                                char* nonnull ts = sb_finish(&tb);
                                 if (prec >= 0 && (size_t)prec < tl)
                                         tl = (size_t)prec;
                                 int pad = width > (int)tl ? width - (int)tl : 0;
@@ -505,7 +505,7 @@ int bi_printf(shell* sh, int argc, char** argv)
                                 break;
                         }
                         case 'q': {
-                                char* qq = q_quote(arg);
+                                char* nonnull qq = q_quote(arg);
                                 spec[n++] = 's';
                                 spec[n] = 0;
                                 sb_printf(&out, spec, qq);

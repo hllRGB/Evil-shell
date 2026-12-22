@@ -11,7 +11,8 @@
         "CMAKE_C_FLAGS": "-std=gnu23",
         "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "EVIL_NULLABILITY_COMPLETENESS": "ON"
       }
     },
     {

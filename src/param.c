@@ -3,7 +3,7 @@
 
 #include "util.h"
 
-void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r)
+void sh_param_parse(const char* nonnull s, size_t n, SH_PARAM_REF* nonnull r)
 {
         memset(r, 0, sizeof(*r));
         size_t i = 0;
@@ -45,7 +45,7 @@ void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r)
                                 continue;
                         }
                         if (s[j] == '\'' || s[j] == '"') {
-                                const char* q = (s[j] == '\'') ? scan_skip_sq(s + j, s + n)
+                                const char* nonnull q = (s[j] == '\'') ? scan_skip_sq(s + j, s + n)
                                                                : scan_skip_dq(s + j, s + n);
                                 j = (size_t)(q - s);
                                 continue;
@@ -73,7 +73,7 @@ void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r)
         r->arg_start = n;
 }
 
-size_t sh_param_op(const char* inner, size_t n, size_t op_start, char op[3])
+size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start, char op[nonnull 3])
 {
         size_t i = op_start;
         op[0] = op[1] = op[2] = 0;

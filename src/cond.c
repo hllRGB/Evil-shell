@@ -7,12 +7,12 @@
 #include "pattern.h"
 
 typedef struct cctx {
-        const char* p;
-        const char* end;
+        const char* nonnull p;
+        const char* nonnull end;
 
         int type;
-        const char* ts;
-        const char* te;
+        const char* nonnull ts;
+        const char* nonnull te;
 
         int nl; /* a newline was skipped before the current token */
         int regex_next;
@@ -20,8 +20,8 @@ typedef struct cctx {
         int extglob;          /* parse-time shopt extglob */
         int cond_mode;        /* a bare ]] token ends the expression */
         int hit_end;          /* the last CT_END came from physical EOF, not ]] */
-        cond_word_fn compile; /* raw operand -> word IR */
-        void* owner;
+        cond_word_fn nonnull compile; /* raw operand -> word IR */
+        void* nullable owner;
         int error;        /* regex error: [[ ]] returns 2 */
         int syntax_error; /* malformed [[ ]] expression: fatal */
 } cctx;
@@ -36,7 +36,7 @@ enum { CT_END,
        CT_GT,
        CT_BANG };
 
-static void c_next(cctx* c)
+static void c_next(cctx* nonnull c)
 {
         int nl = 0;
         while (c->p < c->end) {
@@ -120,22 +120,22 @@ static void c_next(cctx* c)
                         continue;
                 }
                 if (x == '\'') {
-                        const char* q = scan_skip_sq(c->p, c->end);
+                        const char* nonnull q = scan_skip_sq(c->p, c->end);
                         c->p = q;
                         continue;
                 }
                 if (x == '"') {
-                        const char* q = scan_skip_dq(c->p, c->end);
+                        const char* nonnull q = scan_skip_dq(c->p, c->end);
                         c->p = q;
                         continue;
                 }
                 if (x == '`') {
-                        const char* q = scan_skip_bt(c->p, c->end);
+                        const char* nonnull q = scan_skip_bt(c->p, c->end);
                         c->p = q;
                         continue;
                 }
                 if (x == '$') {
-                        const char* q = scan_skip_dollar(c->p, c->end);
+                        const char* nonnull q = scan_skip_dollar(c->p, c->end);
                         c->p = q;
                         continue;
                 }
@@ -176,7 +176,7 @@ static void c_next(cctx* c)
                 c->type = CT_END;
 }
 
-static int file_test(const char* op, const char* arg)
+static int file_test(const char* nonnull op, const char* nonnull arg)
 {
         if (op[0] != '-' || !op[1] || op[2])
                 return 0;
@@ -184,27 +184,27 @@ static int file_test(const char* op, const char* arg)
         return r < 0 ? 0 : r;
 }
 
-static int option_test(shell* sh, const char* name)
+static int option_test(shell* nonnull sh, const char* nonnull name)
 {
         return shell_option_on(sh, name);
 }
 
 /* -v/-o/-R, shared with test(1); returns -1 for other operators */
-int shell_unary_special(shell* sh, const char* op, const char* arg, int* error)
+int shell_unary_special(shell* nonnull sh, const char* nonnull op, const char* nonnull arg, int* nullable error)
 {
         if (!strcmp(op, "-v")) {
-                const char* br = strchr(arg, '[');
+                const char* nullable br = strchr(arg, '[');
                 if (br) {
-                        char* name = xstrndup(arg, (size_t)(br - arg));
-                        var* v = var_find(sh->scope, name);
+                        char* nonnull name = xstrndup(arg, (size_t)(br - arg));
+                        var* nullable v = var_find(sh->scope, name);
                         free(name);
                         if (!v)
                                 return 0;
-                        const char* rb = strrchr(br, ']');
-                        char* sub = rb ? xstrndup(br + 1, (size_t)(rb - br - 1)) : xstrdup("");
+                        const char* nullable rb = strrchr(br, ']');
+                        char* nonnull sub = rb ? xstrndup(br + 1, (size_t)(rb - br - 1)) : xstrdup("");
                         int res;
                         if (v->attrs & V_ASSOC) {
-                                char* key = expand_to_string(sh, sub);
+                                char* nonnull key = expand_to_string(sh, sub);
                                 res = var_assoc_get(v, key) != NULL;
                                 free(key);
                         } else if (!(v->attrs & V_ARRAY)) {
@@ -231,19 +231,19 @@ int shell_unary_special(shell* sh, const char* op, const char* arg, int* error)
         if (!strcmp(op, "-o"))
                 return option_test(sh, arg);
         if (!strcmp(op, "-R")) {
-                var* v = var_find_raw(sh->scope, arg);
+                var* nullable v = var_find_raw(sh->scope, arg);
                 return v && (v->attrs & V_NAMEREF);
         }
         return -1;
 }
 
-static int unary_test(shell* sh, const char* op, const char* arg, int* error)
+static int unary_test(shell* nonnull sh, const char* nonnull op, const char* nonnull arg, int* nonnull error)
 {
         int sp = shell_unary_special(sh, op, arg, error);
         if (sp >= 0)
                 return sp;
         if (!strcmp(op, "-t")) {
-                char* end = NULL;
+                char* nullable end = NULL;
                 long fd = strtol(arg, &end, 10);
                 if (!*arg || (end && *end)) {
                         warnx_("[[: %s: integer expected", arg);
@@ -255,7 +255,7 @@ static int unary_test(shell* sh, const char* op, const char* arg, int* error)
         return file_test(op, arg);
 }
 
-static int arith_cmp(shell* sh, const char* a, const char* op, const char* b, int* ok)
+static int arith_cmp(shell* nonnull sh, const char* nonnull a, const char* nonnull op, const char* nonnull b, int* nonnull ok)
 {
         int err = 0;
         intmax_t x = arith_eval(sh, a, &err);
@@ -275,13 +275,13 @@ static int arith_cmp(shell* sh, const char* a, const char* op, const char* b, in
         return x >= y;
 }
 
-static int file_cmp(const char* a, const char* op, const char* b)
+static int file_cmp(const char* nonnull a, const char* nonnull op, const char* nonnull b)
 {
         int r = sh_file_cmp(a, op, b);
         return r < 0 ? 0 : r;
 }
 
-static char* regex_from_pattern(const char* s, const unsigned char* q)
+static char* nonnull regex_from_pattern(const char* nonnull s, const unsigned char* nullable q)
 {
         strbuf b;
         sb_init(&b);
@@ -298,9 +298,9 @@ static char* regex_from_pattern(const char* s, const unsigned char* q)
         return sb_finish(&b);
 }
 
-static void set_rematch(shell* sh, const char* subject, regmatch_t* m, size_t nm)
+static void set_rematch(shell* nonnull sh, const char* nonnull subject, regmatch_t* nonnull m, size_t nm)
 {
-        var* v = var_set(sh->scope, "BASH_REMATCH");
+        var* nonnull v = var_set(sh->scope, "BASH_REMATCH");
         v->attrs |= V_ARRAY;
         var_array_clear(v);
         size_t count = 0;
@@ -312,24 +312,24 @@ static void set_rematch(shell* sh, const char* subject, regmatch_t* m, size_t nm
                         var_array_set(v, i, "");
                         continue;
                 }
-                char* s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
+                char* nonnull s = xstrndup(subject + m[i].rm_so, (size_t)(m[i].rm_eo - m[i].rm_so));
                 var_array_set(v, i, s);
                 free(s);
         }
 }
 
-static void clear_rematch(shell* sh)
+static void clear_rematch(shell* nonnull sh)
 {
-        var* v = var_find(sh->scope, "BASH_REMATCH");
+        var* nullable v = var_find(sh->scope, "BASH_REMATCH");
         if (!v)
                 return;
         var_array_clear(v);
 }
 
-static int regex_test(shell* sh, const char* subject, const char* pat, const unsigned char* q,
-                      int* error)
+static int regex_test(shell* nonnull sh, const char* nonnull subject, const char* nonnull pat, const unsigned char* nullable q,
+                      int* nonnull error)
 {
-        char* re = regex_from_pattern(pat, q);
+        char* nonnull re = regex_from_pattern(pat, q);
         regex_t rx;
         int flags = REG_EXTENDED | (sh->shopt_nocasematch ? REG_ICASE : 0);
         int r = regcomp(&rx, re, flags);
@@ -341,7 +341,7 @@ static int regex_test(shell* sh, const char* subject, const char* pat, const uns
         }
         free(re);
         size_t nm = rx.re_nsub + 1;
-        regmatch_t* m = xmalloc(nm * sizeof(*m));
+        regmatch_t* nonnull m = xmalloc(nm * sizeof(*m));
         int ok = regexec(&rx, subject, nm, m, 0) == 0;
         if (ok)
                 set_rematch(sh, subject, m, nm);
@@ -352,16 +352,16 @@ static int regex_test(shell* sh, const char* subject, const char* pat, const uns
         return ok;
 }
 
-static int is_unary_op(const char* s, size_t n)
+static int is_unary_op(const char* nonnull s, size_t n)
 {
         if (n != 2 || s[0] != '-')
                 return 0;
         return strchr("abcdefghkprstuwxGLNOSnzovR", s[1]) != NULL;
 }
 
-static int is_binary_op(const char* s, size_t n)
+static int is_binary_op(const char* nonnull s, size_t n)
 {
-        static const char* const ops[] = {"==", "=", "!=", "<", ">", "=~", "-eq", "-ne",
+        static const char* nullable const ops[] = {"==", "=", "!=", "<", ">", "=~", "-eq", "-ne",
                                           "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", NULL};
         for (int i = 0; ops[i]; i++)
                 if (strlen(ops[i]) == n && !strncmp(ops[i], s, n))
@@ -372,12 +372,12 @@ static int is_binary_op(const char* s, size_t n)
 /* ---------------- parse: text -> IR ---------------- */
 
 typedef struct nodevec {
-        cond_node** v;
+        cond_node* nonnull* nullable v;
         size_t n;
         size_t cap;
 } nodevec;
 
-static void nv_push(nodevec* nv, cond_node* n)
+static void nv_push(nodevec* nonnull nv, cond_node* nonnull n)
 {
         if (nv->n == nv->cap) {
                 nv->cap = nv->cap ? nv->cap * 2 : 4;
@@ -386,35 +386,35 @@ static void nv_push(nodevec* nv, cond_node* n)
         nv->v[nv->n++] = n;
 }
 
-static cond_node* cn_new(arena* a, cond_type t)
+static cond_node* nonnull cn_new(arena* nonnull a, cond_type t)
 {
-        cond_node* n = arena_alloc(a, sizeof(*n));
+        cond_node* nonnull n = arena_alloc(a, sizeof(*n));
         memset(n, 0, sizeof(*n));
         n->type = t;
         return n;
 }
 
-static char* span_dup(arena* a, const char* s, const char* e)
+static char* nonnull span_dup(arena* nonnull a, const char* nonnull s, const char* nonnull e)
 {
         return arena_strndup(a, s, (size_t)(e - s));
 }
 
-static cond_node* cp_error(cctx* c)
+static cond_node* nullable cp_error(cctx* nonnull c)
 {
         c->syntax_error = 1;
         return NULL;
 }
 
-static cond_node* cn_chain(arena* a, cond_type t, nodevec* nv)
+static cond_node* nonnull cn_chain(arena* nonnull a, cond_type t, nodevec* nonnull nv)
 {
         if (nv->n == 1) {
-                cond_node* r = nv->v[0];
+                cond_node* nonnull r = nv->v[0];
                 free(nv->v);
                 nv->v = NULL;
                 nv->n = 0;
                 return r;
         }
-        cond_node* n = cn_new(a, t);
+        cond_node* nonnull n = cn_new(a, t);
         n->u.chain.v = arena_alloc(a, nv->n * sizeof(*nv->v));
         memcpy(n->u.chain.v, nv->v, nv->n * sizeof(*nv->v));
         n->u.chain.n = nv->n;
@@ -424,15 +424,15 @@ static cond_node* cn_chain(arena* a, cond_type t, nodevec* nv)
         return n;
 }
 
-static cond_node* cp_or(cctx* c, arena* a);
-static cond_node* cp_and(cctx* c, arena* a);
-static cond_node* cp_not(cctx* c, arena* a);
+static cond_node* nullable cp_or(cctx* nonnull c, arena* nonnull a);
+static cond_node* nullable cp_and(cctx* nonnull c, arena* nonnull a);
+static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a);
 
-static cond_node* cp_primary(cctx* c, arena* a)
+static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
 {
         if (c->type == CT_LPAREN) {
                 c_next(c);
-                cond_node* v = cp_or(c, a);
+                cond_node* nullable v = cp_or(c, a);
                 if (c->syntax_error)
                         return NULL;
                 if (c->type != CT_RPAREN)
@@ -442,16 +442,16 @@ static cond_node* cp_primary(cctx* c, arena* a)
         }
         if (c->type != CT_WORD)
                 return cp_error(c);
-        const char *a_s = c->ts, *a_e = c->te;
+        const char* nonnull a_s = c->ts, * nonnull a_e = c->te;
         c_next(c);
         /* bash checks a unary operator before treating the token as the
          * left side of a binary one: [[ -f == ]] is -f with argument == */
         if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
                 if (c->type != CT_WORD)
                         return cp_error(c);
-                const char *g_s = c->ts, *g_e = c->te;
+                const char* nonnull g_s = c->ts, * nonnull g_e = c->te;
                 c_next(c);
-                cond_node* n = cn_new(a, COND_UNARY);
+                cond_node* nonnull n = cn_new(a, COND_UNARY);
                 n->u.unary.op = span_dup(a, a_s, a_e);
                 n->u.unary.arg = c->compile(c->owner, g_s, (size_t)(g_e - g_s));
                 return n;
@@ -459,7 +459,7 @@ static cond_node* cp_primary(cctx* c, arena* a)
         if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
                 if (c->nl)
                         return cp_error(c);
-                const char *o_s = c->ts, *o_e = c->te;
+                const char* nonnull o_s = c->ts, * nonnull o_e = c->te;
                 size_t olen = (size_t)(o_e - o_s);
                 if (olen == 2 && !strncmp(o_s, "=~", 2))
                         c->regex_next = 1; /* regexp word rules for the rhs */
@@ -469,9 +469,9 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 c_next(c);
                 if (c->type != CT_WORD || c->nl)
                         return cp_error(c);
-                const char *b_s = c->ts, *b_e = c->te;
+                const char* nonnull b_s = c->ts, * nonnull b_e = c->te;
                 c_next(c);
-                cond_node* n = cn_new(a, COND_BINARY);
+                cond_node* nonnull n = cn_new(a, COND_BINARY);
                 n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
                 n->u.binary.op = span_dup(a, o_s, o_e);
                 n->u.binary.rhs = c->compile(c->owner, b_s, (size_t)(b_e - b_s));
@@ -482,38 +482,38 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 c_next(c);
                 if (c->type != CT_WORD)
                         return cp_error(c);
-                const char *b_s = c->ts, *b_e = c->te;
+                const char* nonnull b_s = c->ts, * nonnull b_e = c->te;
                 c_next(c);
-                cond_node* n = cn_new(a, COND_BINARY);
+                cond_node* nonnull n = cn_new(a, COND_BINARY);
                 n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
                 n->u.binary.op = arena_strdup(a, is_lt ? "<" : ">");
                 n->u.binary.rhs = c->compile(c->owner, b_s, (size_t)(b_e - b_s));
                 return n;
         }
-        cond_node* n = cn_new(a, COND_WORD);
+        cond_node* nonnull n = cn_new(a, COND_WORD);
         n->u.word.w = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
         return n;
 }
 
-static cond_node* cp_not(cctx* c, arena* a)
+static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a)
 {
         if (c->type == CT_BANG) {
                 c_next(c);
                 if (c->type == CT_END || c->type == CT_RPAREN)
                         return cp_error(c);
-                cond_node* k = cp_not(c, a);
+                cond_node* nullable k = cp_not(c, a);
                 if (!k)
                         return NULL;
-                cond_node* n = cn_new(a, COND_NOT);
+                cond_node* nonnull n = cn_new(a, COND_NOT);
                 n->u.not_.kid = k;
                 return n;
         }
         return cp_primary(c, a);
 }
 
-static cond_node* cp_and(cctx* c, arena* a)
+static cond_node* nullable cp_and(cctx* nonnull c, arena* nonnull a)
 {
-        cond_node* first = cp_not(c, a);
+        cond_node* nullable first = cp_not(c, a);
         if (c->syntax_error)
                 return NULL;
         if (c->type != CT_AND)
@@ -522,7 +522,7 @@ static cond_node* cp_and(cctx* c, arena* a)
         nv_push(&nv, first);
         while (c->type == CT_AND) {
                 c_next(c);
-                cond_node* r = cp_not(c, a);
+                cond_node* nullable r = cp_not(c, a);
                 if (c->syntax_error) {
                         free(nv.v);
                         return NULL;
@@ -532,9 +532,9 @@ static cond_node* cp_and(cctx* c, arena* a)
         return cn_chain(a, COND_AND, &nv);
 }
 
-static cond_node* cp_or(cctx* c, arena* a)
+static cond_node* nullable cp_or(cctx* nonnull c, arena* nonnull a)
 {
-        cond_node* first = cp_and(c, a);
+        cond_node* nullable first = cp_and(c, a);
         if (c->syntax_error)
                 return NULL;
         if (c->type != CT_OR)
@@ -543,7 +543,7 @@ static cond_node* cp_or(cctx* c, arena* a)
         nv_push(&nv, first);
         while (c->type == CT_OR) {
                 c_next(c);
-                cond_node* r = cp_and(c, a);
+                cond_node* nullable r = cp_and(c, a);
                 if (c->syntax_error) {
                         free(nv.v);
                         return NULL;
@@ -553,9 +553,9 @@ static cond_node* cp_or(cctx* c, arena* a)
         return cn_chain(a, COND_OR, &nv);
 }
 
-cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
-                      cond_word_fn compile, void* owner, const char** next,
-                      const char** err)
+cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start, const char* nonnull end, int extglob,
+                      cond_word_fn nonnull compile, void* nullable owner, const char* nonnull* nonnull next,
+                      const char* nonnull* nonnull err)
 {
         cctx c;
         memset(&c, 0, sizeof(c));
@@ -570,7 +570,7 @@ cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
                 *err = c.ts;
                 return NULL;
         }
-        cond_node* n = cp_or(&c, a);
+        cond_node* nullable n = cp_or(&c, a);
         if (!n || c.syntax_error || c.type != CT_END || c.hit_end) {
                 /* running out of input is incomplete, not a hard error */
                 *err = c.hit_end ? c.end : (c.ts ? c.ts : c.p);
@@ -583,13 +583,13 @@ cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
 /* ---------------- evaluate IR ---------------- */
 
 typedef struct ectx {
-        shell* sh;
+        shell* nonnull sh;
         int error;
 } ectx;
 
-static int cn_eval(cond_node* n, ectx* e)
+static int cn_eval(cond_node* nonnull n, ectx* nonnull e)
 {
-        shell* sh = e->sh;
+        shell* nonnull sh = e->sh;
         switch (n->type) {
         case COND_AND:
                 for (size_t i = 0; i < n->u.chain.n; i++)
@@ -604,29 +604,29 @@ static int cn_eval(cond_node* n, ectx* e)
         case COND_NOT:
                 return !cn_eval(n->u.not_.kid, e);
         case COND_WORD: {
-                char* v = expand_word_to_string_ir(sh, n->u.word.w);
+                char* nonnull v = expand_word_to_string_ir(sh, n->u.word.w);
                 int r = v[0] != 0;
                 free(v);
                 return r;
         }
         case COND_UNARY: {
-                const char* op = n->u.unary.op;
-                char* arg = expand_word_to_string_ir(sh, n->u.unary.arg);
+                const char* nonnull op = n->u.unary.op;
+                char* nonnull arg = expand_word_to_string_ir(sh, n->u.unary.arg);
                 int r = unary_test(sh, op, arg, &e->error);
                 free(arg);
                 return r;
         }
         case COND_BINARY: {
-                const char* op = n->u.binary.op;
-                char* a = expand_word_to_string_ir(sh, n->u.binary.lhs);
+                const char* nonnull op = n->u.binary.op;
+                char* nonnull a = expand_word_to_string_ir(sh, n->u.binary.lhs);
                 int r = 0;
                 if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
-                        unsigned char* q = NULL;
-                        char* pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
-                        char* pat_l = NULL;
-                        char* a_l = NULL;
-                        const char* pu = pat;
-                        const char* su = a;
+                        unsigned char* nullable q = NULL;
+                        char* nonnull pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
+                        char* nullable pat_l = NULL;
+                        char* nullable a_l = NULL;
+                        const char* nonnull pu = pat;
+                        const char* nonnull su = a;
                         if (sh->shopt_nocasematch) {
                                 pat_l = str_tolower_dup(pat);
                                 a_l = str_tolower_dup(a);
@@ -640,21 +640,21 @@ static int cn_eval(cond_node* n, ectx* e)
                         free(q);
                         r = !strcmp(op, "!=") ? !m : m;
                 } else if (!strcmp(op, "=~")) {
-                        unsigned char* q = NULL;
-                        char* pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
+                        unsigned char* nullable q = NULL;
+                        char* nonnull pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
                         r = regex_test(sh, a, pat, q, &e->error);
                         free(pat);
                         free(q);
                 } else if (!strcmp(op, "<") || !strcmp(op, ">")) {
-                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
+                        char* nonnull b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         r = !strcmp(op, "<") ? strcmp(a, b) < 0 : strcmp(a, b) > 0;
                         free(b);
                 } else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
-                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
+                        char* nonnull b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         r = file_cmp(a, op, b);
                         free(b);
                 } else {
-                        char* b = expand_word_to_string_ir(sh, n->u.binary.rhs);
+                        char* nonnull b = expand_word_to_string_ir(sh, n->u.binary.rhs);
                         int ok = 1;
                         r = arith_cmp(sh, a, op, b, &ok);
                         if (!ok)
@@ -668,7 +668,7 @@ static int cn_eval(cond_node* n, ectx* e)
         return 0;
 }
 
-int cond_eval_node(shell* sh, cond_node* n)
+int cond_eval_node(shell* nonnull sh, cond_node* nonnull n)
 {
         ectx e = {sh, 0};
         int v = cn_eval(n, &e);

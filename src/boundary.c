@@ -5,12 +5,12 @@
 
 /* ---- quote-aware scanning ---- */
 
-static const char* to_end(const char* p, const char* end)
+static const char* nonnull to_end(const char* nonnull p, const char* nullable end)
 {
         return end ? end : p + strlen(p);
 }
 
-const char* scan_skip_sq(const char* p, const char* end)
+const char* nonnull scan_skip_sq(const char* nonnull p, const char* nullable end)
 {
         end = to_end(p, end);
         p++; /* opening ' */
@@ -19,7 +19,7 @@ const char* scan_skip_sq(const char* p, const char* end)
         return p < end ? p + 1 : end;
 }
 
-static const char* ansi_c_end(const char* p, const char* end)
+static const char* nonnull ansi_c_end(const char* nonnull p, const char* nonnull end)
 {
         p++;
         while (p < end) {
@@ -34,7 +34,7 @@ static const char* ansi_c_end(const char* p, const char* end)
         return end;
 }
 
-const char* scan_skip_bt(const char* p, const char* end)
+const char* nonnull scan_skip_bt(const char* nonnull p, const char* nullable end)
 {
         end = to_end(p, end);
         p++;
@@ -49,9 +49,9 @@ const char* scan_skip_bt(const char* p, const char* end)
         return end;
 }
 
-const char* scan_skip_group(const char* p, const char* end, int open, int close);
+const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end, int open, int close);
 
-const char* scan_skip_dq(const char* p, const char* end)
+const char* nonnull scan_skip_dq(const char* nonnull p, const char* nullable end)
 {
         end = to_end(p, end);
         p++;
@@ -73,7 +73,7 @@ const char* scan_skip_dq(const char* p, const char* end)
         return end;
 }
 
-const char* scan_skip_dollar(const char* p, const char* end)
+const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end)
 {
         if (p + 1 >= end)
                 return p + 1;
@@ -91,16 +91,16 @@ const char* scan_skip_dollar(const char* p, const char* end)
         return p + 1;
 }
 
-const char* scan_skip_group(const char* p, const char* end, int open, int close)
+const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end, int open, int close)
 {
         return scan_skip_group_ex(p, end, open, close, open == '(');
 }
 
-const char* scan_skip_group_ex(const char* p, const char* end, int open, int close,
+const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end, int open, int close,
                                int comments)
 {
         end = to_end(p, end);
-        const char* begin = p;
+        const char* nonnull begin = p;
         int depth = 1;
         while (p < end) {
                 char c = *p;
@@ -143,7 +143,7 @@ const char* scan_skip_group_ex(const char* p, const char* end, int open, int clo
         return end;
 }
 
-const char* scan_dparen_end(const char* p, const char* end)
+const char* nullable scan_dparen_end(const char* nonnull p, const char* nonnull end)
 {
         int depth = 0;
         while (p < end) {

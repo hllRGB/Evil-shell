@@ -9,16 +9,16 @@ typedef struct atok {
                AT_NAME,
                AT_OP } type;
         intmax_t num;
-        const char* name; /* span into the expression text */
+        const char* nullable name; /* span into the expression text */
         size_t name_len;
-        const char* sub; /* NULL = no subscript */
+        const char* nullable sub; /* NULL = no subscript */
         size_t sub_len;
         char op[4];
 } atok;
 
 typedef struct ap {
-        shell* sh;
-        const char* p;
+        shell* nonnull sh;
+        const char* nonnull p;
         atok t;
         int err;
         int depth;
@@ -28,19 +28,19 @@ typedef struct ap {
 typedef struct aval {
         intmax_t val;
         int lval;
-        var* v;
+        var* nullable v;
         int is_assoc;
-        char* key;
+        char* nullable key;
         int has_idx;
         intmax_t idx;
-        const char* name; /* pending lvalue name when v is unset */
+        const char* nullable name; /* pending lvalue name when v is unset */
         size_t name_len;
 } aval;
 
-static intmax_t a_comma(ap* a);
-static aval a_assign(ap* a);
-static aval a_ternary(ap* a);
-static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err);
+static intmax_t a_comma(ap* nonnull a);
+static aval a_assign(ap* nonnull a);
+static aval a_ternary(ap* nonnull a);
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err);
 
 static int digit_val(int c)
 {
@@ -57,7 +57,7 @@ static int digit_val(int c)
         return -1;
 }
 
-static void a_next(ap* a)
+static void a_next(ap* nonnull a)
 {
         while (*a->p == ' ' || *a->p == '\t' || *a->p == '\n')
                 a->p++;
@@ -77,8 +77,8 @@ static void a_next(ap* a)
         if (c == '$' && a->p[1]) {
                 a->p++;
                 if (*a->p == '{') {
-                        const char* q = a->p + 1;
-                        const char* ns = q;
+                        const char* nonnull q = a->p + 1;
+                        const char* nonnull ns = q;
                         while (*q && *q != '}')
                                 q++;
                         a->t.name = ns;
@@ -93,10 +93,10 @@ static void a_next(ap* a)
         }
 
         if (isdigit((unsigned char)c)) {
-                const char* q = a->p;
+                const char* nonnull q = a->p;
                 intmax_t v = 0;
                 /* base#digits */
-                const char* r = q;
+                const char* nonnull r = q;
                 intmax_t base = 0;
                 while (isdigit((unsigned char)*r))
                         base = (intmax_t)((uintmax_t)base * 10 + (uintmax_t)(*r++ - '0'));
@@ -108,7 +108,7 @@ static void a_next(ap* a)
                                 blen = sizeof(bbuf) - 1;
                         memcpy(bbuf, q, blen);
                         bbuf[blen] = '\0';
-                        char* bend = NULL;
+                        char* nullable bend = NULL;
                         errno = 0;
                         long bv = strtol(bbuf, &bend, 0);
                         if (errno || !bend || *bend || bv < 2 || bv > 64)
@@ -165,14 +165,14 @@ static void a_next(ap* a)
         }
 
         if (isalpha((unsigned char)c) || c == '_') {
-                const char* ns = a->p;
+                const char* nonnull ns = a->p;
                 while (isalnum((unsigned char)*a->p) || *a->p == '_')
                         a->p++;
                 a->t.name = ns;
                 a->t.name_len = (size_t)(a->p - ns);
                 if (*a->p == '[') {
-                        const char* start = a->p + 1;
-                        const char* q = start;
+                        const char* nonnull start = a->p + 1;
+                        const char* nonnull q = start;
                         int depth = 0;
                         while (*q) {
                                 if (*q == '\\' && q[1]) {
@@ -206,7 +206,7 @@ static void a_next(ap* a)
                 return;
         }
 
-        static const char* const ops[] = {
+        static const char* nonnull const ops[] = {
             "<<=", ">>=", "**=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>",
             "++", "--", "**", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=",
             "=", "+", "-", "*", "/", "%", "!", "~", "^", "&", "|", "<", ">",
@@ -225,12 +225,12 @@ static void a_next(ap* a)
         a->t.type = AT_END;
 }
 
-static int a_is_op(ap* a, const char* op)
+static int a_is_op(ap* nonnull a, const char* nonnull op)
 {
         return a->t.type == AT_OP && strcmp(a->t.op, op) == 0;
 }
 
-static void a_expect_op(ap* a, const char* op)
+static void a_expect_op(ap* nonnull a, const char* nonnull op)
 {
         if (!a_is_op(a, op)) {
                 a->err = 1;
@@ -241,7 +241,7 @@ static void a_expect_op(ap* a, const char* op)
 
 /* ---- values ---- */
 
-static intmax_t eval_str(ap* a, const char* s, int depth)
+static intmax_t eval_str(ap* nonnull a, const char* nullable s, int depth)
 {
         if (!s || !*s)
                 return 0;
@@ -256,11 +256,11 @@ static intmax_t eval_str(ap* a, const char* s, int depth)
         return v;
 }
 
-static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_assoc, const char* key, int depth)
+static intmax_t elem_value(ap* nonnull a, var* nullable v, int has_idx, intmax_t idx, int is_assoc, const char* nullable key, int depth)
 {
         if (!v)
                 return 0;
-        char* s = NULL;
+        char* nullable s = NULL;
         if (is_assoc) {
                 s = var_assoc_get(v, key);
         } else if (has_idx && !(v->attrs & (V_ARRAY | V_ASSOC))) {
@@ -281,7 +281,7 @@ static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_asso
         return eval_str(a, s, depth + 1);
 }
 
-static void assign_lval(ap* a, aval* l, intmax_t val)
+static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
 {
         if (a->noeval)
                 return;
@@ -298,7 +298,7 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
                 nbuf[n] = 0;
                 l->v = var_set(a->sh->scope, nbuf);
         }
-        var* v = l->v;
+        var* nullable v = l->v;
         if (!v)
                 return;
         if (v->attrs & V_READONLY) {
@@ -340,7 +340,7 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
 
 /* ---- grammar ---- */
 
-static aval a_primary(ap* a)
+static aval a_primary(ap* nonnull a)
 {
         aval r = {0};
         if (a->t.type == AT_NUM) {
@@ -368,7 +368,7 @@ static aval a_primary(ap* a)
                 } else {
                         sub[0] = 0;
                 }
-                const char* name_span = a->t.name;
+                const char* nonnull name_span = a->t.name;
                 size_t name_span_len = a->t.name_len;
                 a_next(a);
                 /* dynamic even if an environment variable of that name
@@ -378,7 +378,7 @@ static aval a_primary(ap* a)
                                                        : a->sh->current_line;
                         return r;
                 }
-                var* v = var_find(a->sh->scope, name);
+                var* nullable v = var_find(a->sh->scope, name);
                 if (has_sub) {
                         if (v && (v->attrs & V_ASSOC)) {
                                 r.lval = 1;
@@ -389,7 +389,7 @@ static aval a_primary(ap* a)
                                 return r;
                         }
                         int err = 0;
-                        char* subexp = expand_to_string(a->sh, sub);
+                        char* nonnull subexp = expand_to_string(a->sh, sub);
                         intmax_t idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
                         free(subexp);
                         if (err)
@@ -458,7 +458,7 @@ static aval a_primary(ap* a)
         return r;
 }
 
-static aval a_postfix(ap* a)
+static aval a_postfix(ap* nonnull a)
 {
         aval v = a_primary(a);
         while (a_is_op(a, "++") || a_is_op(a, "--")) {
@@ -474,11 +474,11 @@ static aval a_postfix(ap* a)
         return v;
 }
 
-static aval a_unary(ap* a);
+static aval a_unary(ap* nonnull a);
 
 /* ---- binary operators: precedence climbing ---- */
 
-static int binop_prec(const char* op)
+static int binop_prec(const char* nonnull op)
 {
         if (op[2])
                 return 0; /* only the compound assignments <<= >>= **= are 3 chars */
@@ -546,7 +546,7 @@ static intmax_t shift_right(intmax_t l, intmax_t r)
         return l >> shift_count(r);
 }
 
-static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
+static intmax_t binop_apply(ap* nonnull a, char c0, char c1, intmax_t l, intmax_t r)
 {
         switch (c0) {
         case '*':
@@ -604,7 +604,7 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
         }
 }
 
-static aval a_unary(ap* a)
+static aval a_unary(ap* nonnull a)
 {
         if (a_is_op(a, "!")) {
                 a_next(a);
@@ -638,7 +638,7 @@ static aval a_unary(ap* a)
         return a_postfix(a);
 }
 
-static aval a_binary(ap* a, int min_prec)
+static aval a_binary(ap* nonnull a, int min_prec)
 {
         aval l = a_unary(a);
         for (;;) {
@@ -671,7 +671,7 @@ static aval a_binary(ap* a, int min_prec)
         return l;
 }
 
-static aval a_ternary(ap* a)
+static aval a_ternary(ap* nonnull a)
 {
         aval c = a_binary(a, 1);
         if (!a_is_op(a, "?"))
@@ -697,9 +697,9 @@ static aval a_ternary(ap* a)
         return e;
 }
 
-static int is_assign_op(const char* op)
+static int is_assign_op(const char* nonnull op)
 {
-        static const char* const ops[] = {
+        static const char* nonnull const ops[] = {
             "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=", "**=", NULL};
         for (int i = 0; ops[i]; i++)
                 if (!strcmp(op, ops[i]))
@@ -707,7 +707,7 @@ static int is_assign_op(const char* op)
         return 0;
 }
 
-static aval a_assign(ap* a)
+static aval a_assign(ap* nonnull a)
 {
         aval l = a_ternary(a);
         if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
@@ -773,7 +773,7 @@ static aval a_assign(ap* a)
         return l;
 }
 
-static intmax_t a_comma(ap* a)
+static intmax_t a_comma(ap* nonnull a)
 {
         aval v = a_assign(a);
         while (a_is_op(a, ",")) {
@@ -783,7 +783,7 @@ static intmax_t a_comma(ap* a)
         return v.val;
 }
 
-static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err)
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err)
 {
         ap a = {.sh = sh, .p = expr, .depth = depth};
         a_next(&a);
@@ -802,7 +802,7 @@ static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err)
         return v;
 }
 
-intmax_t arith_eval(shell* sh, const char* expr, int* err)
+intmax_t arith_eval(shell* nonnull sh, const char* nonnull expr, int* nullable err)
 {
         int e = 0;
         intmax_t v = arith_depth(sh, expr, 0, &e);

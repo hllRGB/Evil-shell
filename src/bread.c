@@ -4,7 +4,7 @@
 #include "exec.h"
 #include "expand.h"
 
-static int read_one(shell* sh, int fd, char* c, int timeout_ms)
+static int read_one(shell* nonnull sh, int fd, char* nonnull c, int timeout_ms)
 {
         for (;;) {
                 if (timeout_ms >= 0) {
@@ -37,14 +37,14 @@ static int read_one(shell* sh, int fd, char* c, int timeout_ms)
         }
 }
 
-static int is_ifs(const char* ifs, char c)
+static int is_ifs(const char* nonnull ifs, char c)
 {
         return strchr(ifs, c) != NULL;
 }
 
-static int set_var_str(shell* sh, const char* name, const char* val)
+static int set_var_str(shell* nonnull sh, const char* nonnull name, const char* nonnull val)
 {
-        var* v = var_find(sh->scope, name);
+        var* nullable v = var_find(sh->scope, name);
         if (v && (v->attrs & V_READONLY)) {
                 warnx_("%s: readonly variable", name);
                 return 1;
@@ -53,7 +53,7 @@ static int set_var_str(shell* sh, const char* name, const char* val)
         return 0;
 }
 
-static void clear_var_array(var* v)
+static void clear_var_array(var* nonnull v)
 {
         var_array_clear(v);
 }
@@ -63,29 +63,29 @@ static int is_ifs_ws_char(char c)
         return c == ' ' || c == '\t' || c == '\n';
 }
 
-static void strip_escapes(char* s)
+static void strip_escapes(char* nonnull s)
 {
-        char* d = s;
+        char* nonnull d = s;
         for (; *s; s++)
                 if (*s != '\001')
                         *d++ = *s;
         *d = 0;
 }
 
-static int assign_fields(shell* sh, char* line, int nnames, char** names, var* arr,
+static int assign_fields(shell* nonnull sh, char* nonnull line, int nnames, char* nullable* nonnull names, var* nullable arr,
                          int no_split)
 {
         int st = 0;
         /* copy: assigning to a variable may free the IFS value */
-        const char* ifs_env = no_split ? "" : var_get_str(sh->scope, "IFS");
-        char* ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
-        const char* ifs = ifs_copy;
+        const char* nullable ifs_env = no_split ? "" : var_get_str(sh->scope, "IFS");
+        char* nonnull ifs_copy = xstrdup(ifs_env ? ifs_env : " \t\n");
+        const char* nonnull ifs = ifs_copy;
 
         /* remove the escape sentinels (read without -r) and remember which
          * characters were escaped: those never act as separators */
         size_t len = strlen(line);
-        char* clean = xmalloc(len + 1);
-        unsigned char* prot = xmalloc(len + 1);
+        char* nonnull clean = xmalloc(len + 1);
+        unsigned char* nonnull prot = xmalloc(len + 1);
         size_t m = 0;
         for (size_t i = 0; line[i]; i++) {
                 if (line[i] == '\001' && line[i + 1]) {
@@ -98,7 +98,7 @@ static int assign_fields(shell* sh, char* line, int nnames, char** names, var* a
         }
         clean[m] = 0;
         prot[m] = 0;
-        char* p = clean;
+        char* nonnull p = clean;
 
 #define AT_DELIM(q) (!prot[(size_t)((q) - clean)] && is_ifs(ifs, *(q)))
 
@@ -111,7 +111,7 @@ static int assign_fields(shell* sh, char* line, int nnames, char** names, var* a
                                 p++;
                         if (!*p)
                                 break;
-                        char* start = p;
+                        char* nonnull start = p;
                         while (*p && !AT_DELIM(p))
                                 p++;
                         char save = *p;
@@ -138,17 +138,17 @@ static int assign_fields(shell* sh, char* line, int nnames, char** names, var* a
                         while (*p && AT_DELIM(p) && is_ifs_ws_char(*p))
                                 p++;
                         if (i == nnames - 1) {
-                                char* val = p;
+                                char* nonnull val = p;
                                 size_t vl = strlen(val);
                                 while (vl && !prot[(size_t)(val - clean) + vl - 1] &&
                                        is_ifs(ifs, val[vl - 1]) && is_ifs_ws_char(val[vl - 1]))
                                         vl--;
-                                char* s = xstrndup(val, vl);
+                                char* nonnull s = xstrndup(val, vl);
                                 st |= set_var_str(sh, names[i], s);
                                 free(s);
                                 break;
                         }
-                        char* start = p;
+                        char* nonnull start = p;
                         while (*p && !AT_DELIM(p))
                                 p++;
                         char save = *p;
@@ -177,19 +177,19 @@ static int assign_fields(shell* sh, char* line, int nnames, char** names, var* a
         return st;
 }
 
-int bi_read(shell* sh, int argc, char** argv)
+int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int raw = 0, silent = 0, fd = 0;
         int maxchars = -1, exact = 0;
         int timeout_ms = -1;
         int bad = 0;
         char delim = '\n';
-        const char* prompt = NULL;
-        const char* arrayname = NULL;
+        const char* nullable prompt = NULL;
+        const char* nullable arrayname = NULL;
         int argi = 1;
 
         while (argi < argc && argv[argi][0] == '-' && argv[argi][1]) {
-                const char* o = argv[argi] + 1;
+                const char* nonnull o = argv[argi] + 1;
                 while (*o) {
                         char flag = *o++;
                         switch (flag) {
@@ -216,7 +216,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                         arrayname = argv[++argi];
                                 break;
                         case 'd': {
-                                const char* val;
+                                const char* nonnull val;
                                 if (*o) {
                                         val = o;
                                         o += strlen(o);
@@ -229,7 +229,7 @@ int bi_read(shell* sh, int argc, char** argv)
                         }
                         case 'n':
                         case 'N': {
-                                const char* val;
+                                const char* nonnull val;
                                 if (*o) {
                                         val = o;
                                         o += strlen(o);
@@ -237,7 +237,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                         val = argv[++argi];
                                 else
                                         val = "0";
-                                char* end = NULL;
+                                char* nullable end = NULL;
                                 long lv = strtol(val, &end, 10);
                                 if (!*val || (end && *end) || lv < 0) {
                                         warnx_("read: %s: invalid number", val);
@@ -249,7 +249,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                 break;
                         }
                         case 't': {
-                                const char* val;
+                                const char* nonnull val;
                                 if (*o) {
                                         val = o;
                                         o += strlen(o);
@@ -257,7 +257,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                         val = argv[++argi];
                                 else
                                         val = "0";
-                                char* end = NULL;
+                                char* nullable end = NULL;
                                 double t = strtod(val, &end);
                                 if (!*val || (end && *end) || t < 0) {
                                         warnx_("read: %s: invalid timeout specification", val);
@@ -268,7 +268,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                 break;
                         }
                         case 'u': {
-                                const char* val;
+                                const char* nonnull val;
                                 if (*o) {
                                         val = o;
                                         o += strlen(o);
@@ -276,7 +276,7 @@ int bi_read(shell* sh, int argc, char** argv)
                                         val = argv[++argi];
                                 else
                                         val = "0";
-                                char* end = NULL;
+                                char* nullable end = NULL;
                                 long lv = strtol(val, &end, 10);
                                 if (!*val || (end && *end)) {
                                         warnx_("read: %s: invalid file descriptor specification", val);
@@ -302,7 +302,7 @@ int bi_read(shell* sh, int argc, char** argv)
         if (bad)
                 return 1;
         for (int i = argi; i < argc; i++) {
-                const char* s = argv[i];
+                const char* nonnull s = argv[i];
                 int ok = s[0] == '_' || isalpha((unsigned char)s[0]);
                 for (s++; ok && *s && *s != '['; s++)
                         if (!(*s == '_' || isalnum((unsigned char)*s)))
@@ -313,7 +313,7 @@ int bi_read(shell* sh, int argc, char** argv)
                 }
         }
         if (arrayname) {
-                const char* s = arrayname;
+                const char* nonnull s = arrayname;
                 int ok = s[0] == '_' || isalpha((unsigned char)s[0]);
                 for (s++; ok && *s && *s != '['; s++)
                         if (!(*s == '_' || isalnum((unsigned char)*s)))
@@ -324,7 +324,7 @@ int bi_read(shell* sh, int argc, char** argv)
                 }
         }
         if (timeout_ms < 0) {
-                const char* tm = var_get_str(sh->scope, "TMOUT");
+                const char* nullable tm = var_get_str(sh->scope, "TMOUT");
                 if (tm && *tm) {
                         double t = atof(tm);
                         if (t > 0)
@@ -458,9 +458,9 @@ int bi_read(shell* sh, int argc, char** argv)
         if (echo_off)
                 tcsetattr(fd, TCSANOW, &oldt);
 
-        char* text = sb_finish(&line);
+        char* nonnull text = sb_finish(&line);
 
-        var* arr = NULL;
+        var* nullable arr = NULL;
         if (arrayname) {
                 arr = var_find(sh->scope, arrayname);
                 if (arr && (arr->attrs & V_ASSOC)) {
@@ -488,7 +488,7 @@ int bi_read(shell* sh, int argc, char** argv)
                 ast = assign_fields(sh, text, nnames, argv + argi, arr, exact);
         } else {
                 strip_escapes(text);
-                var* rv = var_find(sh->scope, "REPLY");
+                var* nullable rv = var_find(sh->scope, "REPLY");
                 if (rv && (rv->attrs & V_READONLY)) {
                         warnx_("REPLY: readonly variable");
                         status = 2;

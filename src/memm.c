@@ -68,7 +68,7 @@ void stclear(STAREA_T* nonnull area)
 
 /* does [FROM, FROM+size) fit inside B? Written as a subtraction so the
  * comparison itself cannot overflow. */
-static int block_fits(const STBLOCK_T* b, const uint8_t* from, size_t size)
+static int block_fits(const STBLOCK_T* nonnull b, const uint8_t* nonnull from, size_t size)
 {
         return from >= b->body && from <= b->capa && size <= (size_t)(b->capa - from);
 }
@@ -160,7 +160,7 @@ always_inline void stdestroy(STAREA_T* nonnull area)
 
 nodiscard always_inline void* nonnull xmalloc(size_t size)
 {
-        void* ptr = malloc(size);
+        void* nullable ptr = malloc(size);
         if (UNLIKELY(ptr == nullptr)) {
                 memory_abort("xmalloc");
         }
@@ -169,7 +169,7 @@ nodiscard always_inline void* nonnull xmalloc(size_t size)
 
 nodiscard always_inline void* nonnull xaligned_alloc(size_t alignment, size_t size)
 {
-        void* ptr = aligned_alloc(alignment, size);
+        void* nullable ptr = aligned_alloc(alignment, size);
         if (UNLIKELY(ptr == nullptr)) {
                 memory_abort("xaligned_alloc");
         }
@@ -178,7 +178,7 @@ nodiscard always_inline void* nonnull xaligned_alloc(size_t alignment, size_t si
 
 nodiscard always_inline void* nonnull xcalloc(size_t count, size_t size)
 {
-        void* ptr = calloc(count, size);
+        void* nullable ptr = calloc(count, size);
         if (ptr == nullptr) {
                 memory_abort("xcalloc");
         }
@@ -191,7 +191,7 @@ nodiscard always_inline void* nonnull xrealloc(void* nullable ptr, size_t size)
          * instead of aborting (C23 makes realloc(p, 0) undefined) */
         if (UNLIKELY(size == 0))
                 size = 1;
-        void* new_ptr = realloc(ptr, size);
+        void* nullable new_ptr = realloc(ptr, size);
         if (UNLIKELY(new_ptr == nullptr)) {
                 memory_abort("xrealloc");
         }

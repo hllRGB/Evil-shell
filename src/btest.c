@@ -4,7 +4,7 @@
 #include "arith.h"
 
 /* one-letter file/string test, shared with [[ ]] (-1: not a test) */
-int sh_file_test(char o, const char* arg)
+int sh_file_test(char o, const char* nonnull arg)
 {
         struct stat st;
         switch (o) {
@@ -55,7 +55,7 @@ int sh_file_test(char o, const char* arg)
         }
 }
 
-static int mtim_cmp(const struct stat* a, const struct stat* b)
+static int mtim_cmp(const struct stat* nonnull a, const struct stat* nonnull b)
 {
         if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)
                 return a->st_mtim.tv_sec > b->st_mtim.tv_sec ? 1 : -1;
@@ -65,7 +65,7 @@ static int mtim_cmp(const struct stat* a, const struct stat* b)
 }
 
 /* -nt/-ot/-ef for [[ ]] and test(1) (-1: not a file comparison) */
-int sh_file_cmp(const char* a, const char* op, const char* b)
+int sh_file_cmp(const char* nonnull a, const char* nonnull op, const char* nonnull b)
 {
         if (strcmp(op, "-nt") && strcmp(op, "-ot") && strcmp(op, "-ef"))
                 return -1;
@@ -88,7 +88,7 @@ int sh_file_cmp(const char* a, const char* op, const char* b)
         return mtim_cmp(&sa, &sb) < 0;
 }
 
-static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
+static int t_unary(shell* nonnull sh, int* nonnull errp, const char* nonnull op, const char* nonnull arg)
 {
         int error = 0;
         int sp = shell_unary_special(sh, op, arg, &error);
@@ -102,7 +102,7 @@ static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
                 return -1;
         char o = op[1];
         if (o == 't') {
-                char* end = NULL;
+                char* nullable end = NULL;
                 long fd = strtol(arg, &end, 10);
                 if (!*arg || (end && *end)) {
                         warnx_("%s: integer expected", arg);
@@ -115,9 +115,9 @@ static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
 }
 
 /* strict integer operand for test(1) comparisons (bash) */
-static int test_int(const char* s, intmax_t* out)
+static int test_int(const char* nonnull s, intmax_t* nonnull out)
 {
-        char* end = NULL;
+        char* nullable end = NULL;
         errno = 0;
         intmax_t v = strtoimax(s, &end, 10);
         while (end && *end && isspace((unsigned char)*end))
@@ -128,8 +128,8 @@ static int test_int(const char* s, intmax_t* out)
         return 1;
 }
 
-static int t_binary(shell* sh, const char* cmdname, const char* a, const char* op,
-                    const char* b, int* errp)
+static int t_binary(shell* nonnull sh, const char* nonnull cmdname, const char* nonnull a, const char* nonnull op,
+                    const char* nonnull b, int* nonnull errp)
 {
         if (!strcmp(op, "=") || !strcmp(op, "=="))
                 return !strcmp(a, b);
@@ -166,17 +166,17 @@ static int t_binary(shell* sh, const char* cmdname, const char* a, const char* o
 }
 
 typedef struct {
-        shell* sh;
+        shell* nonnull sh;
         int argc;
-        char** argv;
+        char* nullable* nonnull argv;
         int pos;
         int err;
-        const char* cmdname;
+        const char* nonnull cmdname;
 } texpr;
 
-static int t_or(texpr* t);
+static int t_or(texpr* nonnull t);
 
-static int t_prim(texpr* t)
+static int t_prim(texpr* nonnull t)
 {
         if (t->pos >= t->argc)
                 return 0;
@@ -209,7 +209,7 @@ static int t_prim(texpr* t)
         return v;
 }
 
-static int t_not(texpr* t)
+static int t_not(texpr* nonnull t)
 {
         if (t->pos < t->argc && !strcmp(t->argv[t->pos], "!")) {
                 t->pos++;
@@ -218,7 +218,7 @@ static int t_not(texpr* t)
         return t_prim(t);
 }
 
-static int t_and(texpr* t)
+static int t_and(texpr* nonnull t)
 {
         int v = t_not(t);
         while (t->pos < t->argc) {
@@ -234,7 +234,7 @@ static int t_and(texpr* t)
         return v;
 }
 
-static int t_or(texpr* t)
+static int t_or(texpr* nonnull t)
 {
         int v = t_and(t);
         while (t->pos < t->argc && !strcmp(t->argv[t->pos], "-o")) {
@@ -245,11 +245,11 @@ static int t_or(texpr* t)
         return v;
 }
 
-int bi_test(shell* sh, int argc, char** argv)
+int bi_test(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int is_bracket = !strcmp(argv[0], "[");
         int ac = argc - 1;
-        char** av = argv + 1;
+        char* nullable* nonnull av = argv + 1;
         if (is_bracket) {
                 if (ac < 1 || strcmp(av[ac - 1], "]") != 0) {
                         warnx_("[: missing `]'");
@@ -259,7 +259,7 @@ int bi_test(shell* sh, int argc, char** argv)
         }
         if (ac == 0)
                 return 1;
-        const char* nm = is_bracket ? "[" : "test";
+        const char* nonnull nm = is_bracket ? "[" : "test";
         if (ac == 2) {
                 /* POSIX argument-count rules */
                 if (!strcmp(av[0], "!"))
