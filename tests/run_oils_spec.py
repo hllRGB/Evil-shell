@@ -52,6 +52,13 @@ def is_terminal_only(path):
     return "## suite: needs-terminal" in head or os.path.basename(path).startswith("ble-")
 
 
+def is_ysh(path):
+    """YSH tests use YSH syntax: not a bash-compatibility target."""
+    with open(path, errors="replace") as f:
+        head = f.read(4096)
+    return "## suite: ysh" in head or os.path.basename(path).startswith("ysh-")
+
+
 def run(sh, script, cwd, env):
     try:
         p = subprocess.run(
@@ -82,7 +89,7 @@ def main():
     fails = []
     per_file = {}
     for path in files:
-        if is_terminal_only(path):
+        if is_terminal_only(path) or is_ysh(path):
             continue
         for name, code in cases(path):
             if self_skips_bash(code):
