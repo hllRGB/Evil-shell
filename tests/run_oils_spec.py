@@ -7,7 +7,10 @@ Each case is the shell code following a `#### name` line in
 spec/*.test.sh. A case passes when bash and evil produce the same
 stdout and exit status. Cases where bash itself times out are skipped.
 stderr is ignored (the shells word diagnostics differently).
+
+Cases run in parallel (OILS_JOBS overrides the worker count).
 """
+import concurrent.futures
 import glob
 import os
 import shutil
@@ -16,6 +19,7 @@ import sys
 import tempfile
 
 TIMEOUT = float(os.environ.get("OILS_TIMEOUT", "5"))
+JOBS = int(os.environ.get("OILS_JOBS", os.cpu_count() or 4))
 
 
 def cases(path):
@@ -74,6 +78,40 @@ def run(sh, script, cwd, env):
         return None, b""
 
 
+def run_case(job):
+    """Returns (path, name, kind, reason); kind is pass/skip/fail."""
+    path, name, code, evil, bash, specbin, oils, work = job
+    if self_skips_bash(code):
+        return path, name, "skip", None
+    # both shells run the same script path (the cases may print $0)
+    d = tempfile.mkdtemp(dir=work)
+    script = os.path.join(d, "case.sh")
+    with open(script, "w") as f:
+        f.write(code)
+    base = dict(os.environ)
+    base["PATH"] = specbin + ":" + base.get("PATH", "")
+    base["REPO_ROOT"] = oils
+    base["LC_ALL"] = "C"
+    base["LANG"] = "C"
+    base["HOME"] = d
+    base["TMP"] = d
+    base["SH"] = bash
+    brc, bout = run(bash, script, d, base)
+    if brc is None:
+        return path, name, "skip", None
+    shutil.rmtree(d)
+    os.makedirs(d)
+    with open(script, "w") as f:
+        f.write(code)
+    base["SH"] = evil
+    erc, eout = run(evil, script, d, base)
+    if erc is None:
+        return path, name, "fail", "timeout"
+    if brc == erc and bout == eout:
+        return path, name, "pass", None
+    return path, name, "fail", f"status {brc} vs {erc}"
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -85,51 +123,30 @@ def main():
         sys.exit("bash not found")
     specbin = os.path.join(oils, "spec", "bin")
     work = tempfile.mkdtemp(prefix="oils-spec-")
-    npass = nfail = nskip = 0
-    fails = []
-    per_file = {}
+
+    jobs = []
     for path in files:
         if is_terminal_only(path) or is_ysh(path):
             continue
         for name, code in cases(path):
-            if self_skips_bash(code):
+            jobs.append((path, name, code, evil, bash, specbin, oils, work))
+
+    npass = nfail = nskip = 0
+    fails = []
+    per_file = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:
+        for path, name, kind, why in ex.map(run_case, jobs):
+            if kind == "skip":
                 nskip += 1
-                continue
-            # both shells run the same script path (the cases may print $0)
-            d = tempfile.mkdtemp(dir=work)
-            script = os.path.join(d, "case.sh")
-            with open(script, "w") as f:
-                f.write(code)
-            base = dict(os.environ)
-            base["PATH"] = specbin + ":" + base.get("PATH", "")
-            base["REPO_ROOT"] = oils
-            base["LC_ALL"] = "C"
-            base["LANG"] = "C"
-            base["HOME"] = d
-            base["TMP"] = d
-            base["SH"] = bash
-            brc, bout = run(bash, script, d, base)
-            if brc is None:
-                nskip += 1
-                continue
-            shutil.rmtree(d)
-            os.makedirs(d)
-            with open(script, "w") as f:
-                f.write(code)
-            base["SH"] = evil
-            erc, eout = run(evil, script, d, base)
-            if erc is None:
-                nfail += 1
-                fails.append((path, name, "timeout"))
-            elif brc == erc and bout == eout:
+            elif kind == "pass":
                 npass += 1
-                per_file[path] = per_file.get(path, (0, 0))
-                per_file[path] = (per_file[path][0] + 1, per_file[path][1])
+                ok, bad = per_file.get(path, (0, 0))
+                per_file[path] = (ok + 1, bad)
             else:
                 nfail += 1
-                per_file[path] = per_file.get(path, (0, 0))
-                per_file[path] = (per_file[path][0], per_file[path][1] + 1)
-                fails.append((path, name, f"status {brc} vs {erc}"))
+                ok, bad = per_file.get(path, (0, 0))
+                per_file[path] = (ok, bad + 1)
+                fails.append((path, name, why))
     shutil.rmtree(work, ignore_errors=True)
     print(f"oils spec: PASS={npass} FAIL={nfail} SKIP={nskip}")
     for path, name, why in fails[:60]:
