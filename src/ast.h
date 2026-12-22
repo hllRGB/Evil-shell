@@ -213,7 +213,7 @@ struct command {
                         size_t n;
                 } list;
                 struct {
-                        command* nonnull sub;
+                        command* nullable sub;
                 } group;
                 struct {
                         command* nullable cond;

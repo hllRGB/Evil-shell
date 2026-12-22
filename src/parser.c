@@ -1811,7 +1811,7 @@ static command* nonnull parse_cond(parser* nonnull p)
         /* current tok is COND_START; the cond sub-parser reads the raw
          * input directly and stops at the matching ]] */
         size_t start = p->tok.end;
-        const char* nonnull next = NULL;
+        const char* nullable next = NULL;
         const char* nullable err = NULL;
         cond_node* nullable expr = cond_parse(p->a, p->input + start, p->input + p->len,
                                      p->lx.extglob, cond_compile_operand, p, &next, &err);
@@ -2084,8 +2084,8 @@ static command* nonnull parse_pipeline(parser* nonnull p)
                         first = new_negate(p, first);
                 return first;
         }
-        command* nonnull* nonnull cmds = NULL;
-        unsigned char* nonnull amp = NULL;
+        command* nonnull* nullable cmds = NULL;
+        unsigned char* nullable amp = NULL;
         int n = 0, cap = 0;
         for (;;) {
                 if (n == cap) {
@@ -2113,8 +2113,8 @@ static command* nonnull parse_pipeline(parser* nonnull p)
 
 static command* nonnull parse_and_or(parser* nonnull p)
 {
-        command* nonnull* nonnull cmds = NULL;
-        andor_type* nonnull ops = NULL;
+        command* nonnull* nullable cmds = NULL;
+        andor_type* nullable ops = NULL;
         size_t n = 0, cap = 0;
         for (;;) {
                 command* nonnull c = parse_pipeline(p);
@@ -2141,8 +2141,8 @@ static command* nullable parse_list_ex(parser* nonnull p, const stopset* nullabl
         skip_newlines(p);
         if (at_stop(p, stop))
                 return NULL;
-        command* nonnull* nonnull cmds = NULL;
-        conn_type* nonnull conns = NULL;
+        command* nonnull* nullable cmds = NULL;
+        conn_type* nullable conns = NULL;
         size_t n = 0, cap = 0;
         for (;;) {
                 command* nonnull c = parse_and_or(p);
@@ -2773,7 +2773,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 /* reuse the AST from the boundary scan when possible */
                 const char* nullable at = sub_abs(c, s);
                 if (at) {
-                        const char* nonnull cend = NULL;
+                        const char* nullable cend = NULL;
                         if (sub_cache_find(c->p, at, 0, &ast, &cend)) {
                                 word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                                 part->u.cmdsub.ast = ast;
@@ -2801,7 +2801,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 /* reuse the AST from the boundary scan when possible */
                 const char* nullable at = sub_abs(c, s);
                 if (at) {
-                        const char* nonnull cend = NULL;
+                        const char* nullable cend = NULL;
                         if (sub_cache_find(p, at, 3, &ast, &cend)) {
                                 word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                                 part->u.cmdsub.ast = ast;
@@ -2900,7 +2900,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
         }
 
         if (n == '\'' && !c->in_dq) {
-                const char* nonnull q = NULL;
+                const char* nullable q = NULL;
                 char* nonnull dec = ansi_c_decode(s + 2, end, &q);
                 word_part* nonnull part = cw_emit(c, WE_ANSI_C);
                 part->quoted = 1;
@@ -2978,7 +2978,7 @@ static const char* nonnull compile_procsub(cwctx* nonnull c, const char* nonnull
         /* reuse the AST from the boundary scan when possible */
         const char* nullable at = sub_abs(c, s);
         if (at) {
-                const char* nonnull cend = NULL;
+                const char* nullable cend = NULL;
                 if (sub_cache_find(c->p, at, dir ? 2 : 1, &ast, &cend)) {
                         word_part* nonnull part = cw_emit(c, WE_PROCSUB);
                         part->u.procsub.direction = dir;
