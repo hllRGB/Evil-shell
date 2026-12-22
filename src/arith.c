@@ -212,6 +212,8 @@ static void a_next(ap* nonnull a)
             "=", "+", "-", "*", "/", "%", "!", "~", "^", "&", "|", "<", ">",
             "?", ":", ",", "(", ")", "[", "]", NULL};
         for (size_t i = 0; ops[i]; i++) {
+                if (ops[i][0] != a->p[0])
+                        continue;
                 size_t n = strlen(ops[i]);
                 if (strncmp(a->p, ops[i], n) == 0) {
                         memcpy(a->t.op, ops[i], n + 1);
@@ -227,7 +229,11 @@ static void a_next(ap* nonnull a)
 
 static int a_is_op(ap* nonnull a, const char* nonnull op)
 {
-        return a->t.type == AT_OP && strcmp(a->t.op, op) == 0;
+        if (a->t.type != AT_OP)
+                return 0;
+        if (a->t.op[0] != op[0] || a->t.op[1] != op[1])
+                return 0;
+        return op[1] == 0 || a->t.op[2] == op[2];
 }
 
 static void a_expect_op(ap* nonnull a, const char* nonnull op)

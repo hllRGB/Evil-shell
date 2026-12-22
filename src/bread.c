@@ -4,23 +4,62 @@
 #include "exec.h"
 #include "expand.h"
 
-static int read_one(shell* nonnull sh, int fd, char* nonnull c, int timeout_ms)
+/* buffered source for the read builtin. only regular files are read ahead;
+ * pipes and ttys stay byte-wise so nothing beyond the delimiter is consumed,
+ * and the unused tail of a regular file is seeked back on finish. */
+#define BREAD_BUF_SIZE 8192
+
+typedef struct {
+        int fd;
+        int seekable;
+        size_t pos;
+        size_t len;
+        char buf[BREAD_BUF_SIZE];
+} bread_reader;
+
+static void reader_init(bread_reader* nonnull r, int fd)
+{
+        struct stat st;
+        r->fd = fd;
+        r->pos = 0;
+        r->len = 0;
+        r->seekable = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void reader_finish(bread_reader* nonnull r)
+{
+        if (r->seekable && r->pos < r->len)
+                (void)lseek(r->fd, -(off_t)(r->len - r->pos), SEEK_CUR);
+        r->pos = 0;
+        r->len = 0;
+}
+
+static int read_one(shell* nonnull sh, bread_reader* nonnull r, char* nonnull c, int timeout_ms)
 {
         for (;;) {
+                if (r->pos < r->len) {
+                        *c = r->buf[r->pos++];
+                        return 1;
+                }
                 if (timeout_ms >= 0) {
-                        struct pollfd pfd = {.fd = fd, .events = POLLIN};
-                        int r = poll(&pfd, 1, timeout_ms);
-                        if (r == 0)
+                        struct pollfd pfd = {.fd = r->fd, .events = POLLIN};
+                        int pr = poll(&pfd, 1, timeout_ms);
+                        if (pr == 0)
                                 return -2; /* timeout */
-                        if (r < 0) {
+                        if (pr < 0) {
                                 if (errno != EINTR)
                                         return -1;
                                 goto interrupted;
                         }
                 }
-                ssize_t n = read(fd, c, 1);
-                if (n == 1)
+                size_t want = r->seekable ? sizeof r->buf : 1;
+                ssize_t n = read(r->fd, r->buf, want);
+                if (n > 0) {
+                        r->pos = 0;
+                        r->len = (size_t)n;
+                        *c = r->buf[r->pos++];
                         return 1;
+                }
                 if (n == 0)
                         return 0;
                 if (errno != EINTR)
@@ -341,6 +380,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 int r = poll(&pfd, 1, 0);
                 return r > 0 && (pfd.revents & POLLIN) ? 0 : 1;
         }
+        bread_reader rd;
+        reader_init(&rd, fd);
         if (prompt && isatty(fd)) {
                 fputs(prompt, stderr);
                 fflush(stderr);
@@ -366,7 +407,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 if (maxchars >= 0 && nread >= maxchars)
                         break;
                 char c;
-                int r = read_one(sh, fd, &c, timeout_ms);
+                int r = read_one(sh, &rd, &c, timeout_ms);
                 if (r == -2) {
                         status = 142;
                         break;
@@ -386,7 +427,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 int escaped = 0;
                 if (!raw && c == '\\') {
                         char d;
-                        int r2 = read_one(sh, fd, &d, timeout_ms);
+                        int r2 = read_one(sh, &rd, &d, timeout_ms);
                         if (r2 < -2) {
                                 status = -r2;
                                 break;
@@ -415,7 +456,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         break;
                                 }
                                 char c2;
-                                int r2 = read_one(sh, fd, &c2, timeout_ms);
+                                int r2 = read_one(sh, &rd, &c2, timeout_ms);
                                 if (r2 < -2) {
                                         status = -r2;
                                         break;
@@ -454,6 +495,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 if (exact && nread >= maxchars)
                         break;
         }
+
+        reader_finish(&rd);
 
         if (echo_off)
                 tcsetattr(fd, TCSANOW, &oldt);

@@ -1313,4 +1313,12 @@ echo "== shopt: -o printable output =="
 ( shopt -p extglob; echo "st=$?" )
 ( shopt_save=$(shopt -p -o noglob); set -f; ${shopt_save}; echo "restored st=$?" )
 
+echo "== glob: bracket expressions =="
+( d=$(mktemp -d); cd "$d" || exit; touch abc b 'a[1]'; echo [; echo [a; echo [ab; echo [ab]; echo [!b]; echo '[]a]'; echo '[[:digit:]]'; echo [[:digit:]]; rm -rf "$d" )
+
+echo "== read: no read-ahead past the delimiter =="
+printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
+( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )
+( f=$(mktemp); printf 'no-newline' > "$f"; { read x; echo "x=$x st=$?"; read y; echo "y=$y st=$?"; } < "$f"; rm -f "$f" )
+
 echo done

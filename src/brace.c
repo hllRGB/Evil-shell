@@ -18,6 +18,7 @@ typedef struct brace_piece {
         const char* nonnull p;
         size_t len;
         unsigned has_nested : 1;
+        unsigned nul : 1; /* p is an arena string already NUL-terminated at len */
 } BRACE_PIECE_T;
 
 typedef struct brace_res {
@@ -331,6 +332,7 @@ static BRACE_RES_T* nonnull br_res_text(BRACE_CTX_T* nonnull a, const char* nonn
         r->v[0].p = p;
         r->v[0].len = len;
         r->v[0].has_nested = has_atomic(p, len);
+        r->v[0].nul = 0;
         return r;
 }
 
@@ -499,6 +501,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
                         r->v[0].len = 1;
                 }
                 r->v[0].has_nested = 0;
+                r->v[0].nul = 1;
                 if (k + 1 < out->n)
                         v = (long long)((unsigned long long)v + delta);
         }
@@ -763,6 +766,11 @@ char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, 
 
         char* nonnull* nonnull out = br_alloc(&ctx, (r->n ? r->n : 1) * sizeof(char*));
         for (size_t i = 0; i < r->n; i++) {
+                if (r->v[i].n == 1 && r->v[i].v[0].nul) {
+                        /* already a NUL-terminated arena string: reuse it */
+                        out[i] = (char*)r->v[i].v[0].p;
+                        continue;
+                }
                 size_t total = 0;
                 for (size_t k = 0; k < r->v[i].n; k++)
                         total += r->v[i].v[k].len;

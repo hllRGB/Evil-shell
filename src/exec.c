@@ -2440,6 +2440,21 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
 
 /* ================= pipelines ================= */
 
+/* decimal form of a status; BUF needs 25 bytes. avoids snprintf per command */
+static const char* nonnull status_text(char* nonnull buf, int st)
+{
+        char* nonnull p = buf + 24;
+        *p = 0;
+        unsigned u = st < 0 ? (unsigned)-st : (unsigned)st;
+        do {
+                *--p = (char)('0' + u % 10);
+                u /= 10;
+        } while (u);
+        if (st < 0)
+                *--p = '-';
+        return p;
+}
+
 /* PIPESTATUS=(status of each pipeline element) */
 static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
 {
@@ -2457,12 +2472,15 @@ static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
                 free(v->value);
                 v->value = NULL;
         }
-        v->attrs |= V_ARRAY;
         char buf[32];
-        for (int i = 0; i < n; i++) {
-                snprintf(buf, sizeof(buf), "%d", sts[i]);
-                var_array_set(v, (size_t)i, buf);
-        }
+        /* the common repeat case: same single status, keep the array as is */
+        if (n == 1 && (v->attrs & V_ARRAY) && !(v->attrs & (V_ASSOC | V_READONLY)) &&
+            v->array_len == 1 && !v->sparse && v->array[0] &&
+            strcmp(v->array[0], status_text(buf, sts[0])) == 0)
+                return;
+        v->attrs |= V_ARRAY;
+        for (int i = 0; i < n; i++)
+                var_array_set(v, (size_t)i, status_text(buf, sts[i]));
 }
 
 static int exec_pipeline(shell* nonnull sh, command* nonnull c)
@@ -2808,14 +2826,19 @@ static int valid_var_name(const char* nullable s)
 static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line, int* nonnull err)
 {
         (void)line; /* bash's own $LINENO here is quirky; do not pin it */
-        char* nonnull tmp = expand_to_string(sh, text);
-        const char* nonnull q = tmp;
+        char* nullable tmp = NULL;
+        const char* nonnull src = text;
+        if (expand_text_needs_pass(text)) {
+                tmp = expand_to_string(sh, text);
+                src = tmp;
+        }
+        const char* nonnull q = src;
         while (*q == ' ' || *q == '\t' || *q == '\n')
                 q++;
         /* an empty condition is true (bash) */
-        intmax_t v = *q ? arith_eval(sh, tmp, err) : 1;
+        intmax_t v = *q ? arith_eval(sh, src, err) : 1;
         if (*err)
-                warnx_("%s: arithmetic syntax error", tmp);
+                warnx_("%s: arithmetic syntax error", src);
         free(tmp);
         return v;
 }
@@ -3442,14 +3465,19 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
                 save_stack_push(&sv);
                 saved = 1;
         }
-        char* nonnull exp = expand_to_string(sh, c->u.arith.text);
+        char* nullable exp_owned = NULL;
+        const char* nonnull exp = c->u.arith.text;
+        if (expand_text_needs_pass(exp)) {
+                exp_owned = expand_to_string(sh, exp);
+                exp = exp_owned;
+        }
         int err = 0;
         intmax_t v = arith_eval(sh, exp, &err);
         if (err == 3)
                 warnx_("attempted assignment to non-variable: %s", exp);
         else if (err && err != 4) /* 4: already reported (readonly) */
                 warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
-        free(exp);
+        free(exp_owned);
         if (saved)
                 save_stack_restore(&sv);
         procsub_close(sh, pmark);
@@ -4211,6 +4239,9 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
 {
         strbuf pending;
         sb_init(&pending);
+        /* the completeness probe reuses one arena across lines */
+        arena probe;
+        arena_init(&probe);
         int status = 0;
         int line = sh->current_line > 0 ? sh->current_line : 1;
         for (;;) {
@@ -4221,10 +4252,8 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                         break;
 
                 /* completeness check with a scratch parser */
-                arena a;
-                arena_init(&a);
                 parser p;
-                parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                parser_init_at(&p, &probe, pending.s, pending.len, 1, 1, NULL);
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
@@ -4236,7 +4265,7 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                 int nothing = (!c && !p.err.msg[0]);
                 /* a trailing backslash-newline continues the logical line */
                 int continued = p.tok.type == TOK_EOF && line_continues(&pending);
-                arena_destroy(&a);
+                arena_reset(&probe);
                 if (incomplete || continued)
                         continue;
                 if (nothing) {
@@ -4273,6 +4302,7 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                 if (stop || hard_error)
                         break;
         }
+        arena_destroy(&probe);
         /* an unterminated construct at the boundary still has to report */
         if (pending.len) {
                 input_sync(sh->input);

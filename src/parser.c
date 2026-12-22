@@ -468,7 +468,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 }
 
                 if (lx->pos >= lx->len) {
-                        read_heredocs(lx);
+                        if (lx->hd_len)
+                                read_heredocs(lx);
                         return make_token(lx, TOK_EOF, lx->pos, lx->pos);
                 }
 
@@ -488,7 +489,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
 
                 if (c == '\n') {
                         lx->pos++;
-                        read_heredocs(lx);
+                        if (lx->hd_len)
+                                read_heredocs(lx);
                         return make_token(lx, TOK_NEWLINE, start, lx->pos);
                 }
 
@@ -541,6 +543,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 if (!procsub)
                         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
                                 if ((accept & (token_mask)ops[i].t) == 0u)
+                                        continue;
+                                if (ops[i].op[0] != c)
                                         continue;
                                 size_t n = strlen(ops[i].op);
                                 if (lx->pos + n > lx->len)
@@ -615,6 +619,9 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
                                 token_type kt = keywords[i].tok;
                                 if ((accept & (token_mask)kt) == 0)
+                                        continue;
+                                /* cheap reject; '\\' may start a continuation */
+                                if (tok.text[0] != keywords[i].kw[0] && tok.text[0] != '\\')
                                         continue;
                                 if (!keyword_matches(tok.text, keywords[i].kw))
                                         continue;
@@ -1184,10 +1191,11 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
  * brace expansion applies at all) */
 static word* nullable new_word_braced(parser* nonnull p, const char* nonnull text, int wflags)
 {
-        if (!p->braceexpand)
-                return compile_word(p, text, strlen(text), wflags);
+        size_t tlen = strlen(text);
+        if (!p->braceexpand || !memchr(text, '{', tlen))
+                return compile_word(p, text, tlen, wflags);
         size_t n = 0;
-        char* nonnull* nonnull alts = brace_expand(p->a, text, strlen(text), &n);
+        char* nonnull* nonnull alts = brace_expand(p->a, text, tlen, &n);
         word *nullable head = NULL, *nullable* nonnull tail = &head;
         for (size_t i = 0; i < n; i++) {
                 word* nonnull w = compile_word(p, alts[i], strlen(alts[i]), wflags);

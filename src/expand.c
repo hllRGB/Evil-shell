@@ -1759,8 +1759,13 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
 {
         shell* nonnull sh = e->sh;
         char* nonnull raw = xstrndup(text, len);
-        char* nonnull exp = expand_to_string(sh, raw);
-        free(raw);
+        char* nonnull exp;
+        if (expand_text_needs_pass(raw)) {
+                exp = expand_to_string(sh, raw);
+                free(raw);
+        } else {
+                exp = raw; /* nothing to expand: use as-is */
+        }
         int err = 0;
         intmax_t val = arith_eval(sh, exp, &err);
         if (err == 3)
@@ -1845,12 +1850,44 @@ static void split_one(shell* nonnull sh, xfield* nonnull f, xfields* nonnull out
         }
 }
 
+/* is the '[' at open a complete POSIX bracket expression? an unmatched '['
+ * is a literal, and treating it as a pattern makes glob() scan the cwd. */
+static int bracket_expr_closed(xfield* nonnull f, size_t open)
+{
+        size_t i = open + 1;
+        if (i < f->len && f->q[i] != 1 && (f->s[i] == '!' || f->s[i] == '^'))
+                i++;
+        if (i < f->len && f->q[i] != 1 && f->s[i] == ']')
+                i++; /* a leading ']' is literal */
+        for (; i < f->len; i++) {
+                if (f->q[i] == 1)
+                        continue;
+                if (f->s[i] == '[' && i + 1 < f->len &&
+                    (f->s[i + 1] == ':' || f->s[i + 1] == '.' || f->s[i + 1] == '=')) {
+                        char kind = f->s[i + 1];
+                        size_t j = i + 2;
+                        for (; j + 1 < f->len; j++)
+                                if (f->s[j] == kind && f->s[j + 1] == ']')
+                                        break;
+                        if (j + 1 < f->len) {
+                                i = j + 1;
+                                continue;
+                        }
+                }
+                if (f->s[i] == ']')
+                        return 1;
+        }
+        return 0;
+}
+
 static int has_glob_chars(xfield* nonnull f)
 {
         for (size_t i = 0; i < f->len; i++) {
                 if (f->q[i] == 1)
                         continue;
-                if (f->s[i] == '*' || f->s[i] == '?' || f->s[i] == '[')
+                if (f->s[i] == '*' || f->s[i] == '?')
+                        return 1;
+                if (f->s[i] == '[' && bracket_expr_closed(f, i))
                         return 1;
         }
         return 0;
@@ -2665,6 +2702,15 @@ char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text)
         char* nonnull r = expand_word_to_string_ir(sh, w);
         arena_destroy(&a);
         return r;
+}
+
+int expand_text_needs_pass(const char* nonnull text)
+{
+        for (; *text; text++)
+                if (*text == '$' || *text == '`' || *text == '\\' || *text == '\'' ||
+                    *text == '"' || *text == '#')
+                        return 1;
+        return 0;
 }
 
 void assign_name_value(shell* nonnull sh, const char* nonnull nref, const char* nonnull value)
