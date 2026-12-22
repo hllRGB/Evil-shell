@@ -1288,19 +1288,46 @@ static const char* trap_sig_name(int sig)
         return buf;
 }
 
+/* bash lists EXIT first, then signals ascending, then DEBUG/ERR/RETURN */
+static void trap_list_one(shell* sh, int sig, int raw)
+{
+        const char* act = sh_get_trap(sh, sig);
+        if (!act || act[0] == '-')
+                return;
+        if (raw)
+                printf("%s\n", act);
+        else
+                printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
+}
+
+static void trap_list_all(shell* sh, int raw)
+{
+        trap_list_one(sh, TRAP_EXIT, raw);
+        for (int sig = 1; sig <= SH_MAX_SIG; sig++)
+                trap_list_one(sh, sig, raw);
+        trap_list_one(sh, TRAP_DEBUG, raw);
+        trap_list_one(sh, TRAP_ERR, raw);
+        trap_list_one(sh, TRAP_RETURN, raw);
+}
+
 int bi_trap(shell* sh, int argc, char** argv)
 {
         if (argc == 1) {
-                for (int i = 0; i < sh->ntrap_entries; i++) {
-                        if (!sh->traps[i].action)
-                                continue;
-                        printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
-                }
+                trap_list_all(sh, 0);
                 return 0;
         }
         int argi = 1;
-        if (!strcmp(argv[argi], "--"))
+        int dashdash = 0;
+        if (!strcmp(argv[argi], "--")) {
                 argi++; /* end of options */
+                dashdash = 1;
+        }
+        if (!dashdash && argi < argc && argv[argi][0] == '-' && argv[argi][1] &&
+            strcmp(argv[argi], "-l") && strcmp(argv[argi], "-p") &&
+            strcmp(argv[argi], "-P") && strcmp(argv[argi], "-")) {
+                warnx_("trap: %s: invalid option", argv[argi]);
+                return 2;
+        }
         if (argi < argc && !strcmp(argv[argi], "-l")) {
                 print_signal_table();
                 return 0;
@@ -1308,14 +1335,7 @@ int bi_trap(shell* sh, int argc, char** argv)
         if (argi < argc && (!strcmp(argv[argi], "-p") || !strcmp(argv[argi], "-P"))) {
                 int raw = !strcmp(argv[argi], "-P");
                 if (argi + 1 >= argc) {
-                        for (int i = 0; i < sh->ntrap_entries; i++) {
-                                if (!sh->traps[i].action)
-                                        continue;
-                                if (raw)
-                                        printf("%s\n", sh->traps[i].action);
-                                else
-                                        printf("trap -- '%s' %s\n", sh->traps[i].action, trap_sig_name(sh->traps[i].sig));
-                        }
+                        trap_list_all(sh, raw);
                         return 0;
                 }
                 for (int i = argi + 1; i < argc; i++) {
@@ -1340,22 +1360,47 @@ int bi_trap(shell* sh, int argc, char** argv)
                 }
                 return 0;
         }
-        const char* action = argv[argi];
-        int start = argi + 1;
-        if (argc - argi == 1) {
-                /* trap SIG: reset */
-                action = "-";
-                start = argi;
+        if (argi >= argc) {
+                warnx_("trap: usage: trap [-lp] [[arg] signal_spec ...]");
+                return 2;
         }
-        if (!strcmp(action, "-"))
-                action = NULL; /* remove the trap */
+        /* bash's operand rules (builtins/trap.def):
+         *  - a first operand that is all digits and a valid signal: every
+         *    operand is a signal to reset
+         *  - a single signal-name operand: reset it
+         *  - otherwise it is the action, and the rest are signals */
+        const char* first = argv[argi];
+        int first_sig = -999;
+        if (*first && strspn(first, "0123456789") == strlen(first))
+                first_sig = parse_trap_signal(first);
+        int revert = 0;
+        int start;
+        const char* action = NULL;
+        if (first_sig != -999) {
+                revert = 1;
+                start = argi;
+        } else if (argc - argi == 1 && parse_trap_signal(first) != -999) {
+                revert = 1;
+                start = argi;
+        } else {
+                action = first;
+                start = argi + 1;
+                if (start >= argc) {
+                        warnx_("trap: usage: trap [-lp] [[arg] signal_spec ...]");
+                        return 2;
+                }
+                if (!*action)
+                        action = ""; /* ignore */
+                else if (!strcmp(action, "-"))
+                        revert = 1; /* remove the trap */
+        }
         for (int i = start; i < argc; i++) {
                 int sig = parse_trap_signal(argv[i]);
                 if (sig == -999) {
                         warnx_("trap: %s: invalid signal specification", argv[i]);
                         return 1;
                 }
-                sh_set_trap(sh, sig, action);
+                sh_set_trap(sh, sig, revert ? NULL : action);
         }
         return 0;
 }
