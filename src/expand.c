@@ -482,25 +482,45 @@ static void brace_expand_rec(const char* text, size_t len, strvec* out, int dept
 
 typedef struct pval {
         char** v;
+        intmax_t* idx; /* index of each element (arrays) */
+        int indexed;   /* idx carries array indices */
         size_t n;
         size_t cap;
 } pval;
 
-static void pval_push(pval* p, const char* s)
+static void pval_grow(pval* p)
 {
         if (p->n == p->cap) {
                 p->cap = p->cap ? p->cap * 2 : 4;
                 p->v = xrealloc(p->v, p->cap * sizeof(char*));
+                p->idx = xrealloc(p->idx, p->cap * sizeof(intmax_t));
         }
+}
+
+static void pval_push(pval* p, const char* s)
+{
+        pval_grow(p);
+        p->idx[p->n] = (intmax_t)p->n;
+        p->v[p->n++] = xstrdup(s ? s : "");
+}
+
+/* push with an array index; marks the whole pval as indexed */
+static void pval_push_idx(pval* p, const char* s, intmax_t idx)
+{
+        if (!p->indexed) {
+                p->indexed = 1;
+                for (size_t i = 0; i < p->n; i++)
+                        p->idx[i] = (intmax_t)i;
+        }
+        pval_grow(p);
+        p->idx[p->n] = idx;
         p->v[p->n++] = xstrdup(s ? s : "");
 }
 
 static void pval_push_owned(pval* p, char* s)
 {
-        if (p->n == p->cap) {
-                p->cap = p->cap ? p->cap * 2 : 4;
-                p->v = xrealloc(p->v, p->cap * sizeof(char*));
-        }
+        pval_grow(p);
+        p->idx[p->n] = (intmax_t)p->n;
         p->v[p->n++] = s;
 }
 
@@ -515,6 +535,7 @@ static void pval_free(pval* p)
         for (size_t i = 0; i < p->n; i++)
                 free(p->v[i]);
         free(p->v);
+        free(p->idx);
         memset(p, 0, sizeof(*p));
 }
 
@@ -708,7 +729,7 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
                         char* av;
                         var_array_iter_init(&it, v);
                         while (var_array_iter_next(&it, &ai, &av))
-                                pval_push(&r, av);
+                                pval_push_idx(&r, av, ai);
                 } else if (v->value) {
                         pval_push(&r, v->value);
                 }
@@ -858,7 +879,7 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
                         char* av;
                         var_array_iter_init(&it, v);
                         while (var_array_iter_next(&it, &ai, &av))
-                                pval_push(&r, av);
+                                pval_push_idx(&r, av, ai);
                 } else if (v->value) {
                         pval_push(&r, v->value);
                 }
@@ -1663,7 +1684,7 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                         if (o < 0)
                                 o += len;
                         if (o < 0)
-                                o = 0;
+                                o = len; /* before the start: empty */
                         intmax_t cnt = has_len ? llen : len - o;
                         if (cnt < 0)
                                 cnt = len - o + cnt;
@@ -1677,6 +1698,38 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                         for (intmax_t k = 0; k < cnt; k++)
                                 pval_push(v, tmp.v[o + k]);
                         pval_free(&tmp);
+                        return;
+                }
+                if (v->indexed) {
+                        /* array: bash's array_subrange treats the offset as an
+                         * INDEX, not a position in the element list */
+                        if (v->n == 0)
+                                return;
+                        intmax_t maxidx = v->idx[v->n - 1]; /* ascending */
+                        intmax_t o = off;
+                        if (o < 0)
+                                o += maxidx + 1;
+                        if (o < 0) {
+                                /* before the first index: no elements */
+                                pval_free(v);
+                                return;
+                        }
+                        size_t k0 = 0;
+                        while (k0 < v->n && v->idx[k0] < o)
+                                k0++;
+                        intmax_t avail = (intmax_t)(v->n - k0);
+                        intmax_t cnt = has_len ? llen : avail;
+                        if (cnt < 0) {
+                                cnt = avail + cnt;
+                                if (cnt < 0)
+                                        sh_error(sh, 1, "substring expression < 0");
+                        }
+                        pval tmp = {0};
+                        for (intmax_t k = 0; k < cnt && k0 + (size_t)k < v->n; k++)
+                                pval_push_idx(&tmp, v->v[k0 + (size_t)k],
+                                              v->idx[k0 + (size_t)k]);
+                        pval_free(v);
+                        *v = tmp;
                         return;
                 }
                 if (*at || *star || v->n > 1) {
@@ -1879,7 +1932,7 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                                         while (var_array_iter_next(&it, &ai, &av)) {
                                                 char buf[32];
                                                 snprintf(buf, sizeof(buf), "%jd", ai);
-                                                pval_push(&keys, buf);
+                                                pval_push_idx(&keys, buf, ai);
                                         }
                                 } else if (v->value) {
                                         /* scalar counts as a one-element array */
