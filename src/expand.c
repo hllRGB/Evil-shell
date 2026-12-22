@@ -936,6 +936,34 @@ static int match_exact(shell* sh, const char* pat, const unsigned char* q, const
                                  : sh_match_n(pat, q, s, n);
 }
 
+/* index of OFF in the boundary table, SIZE_MAX if it is not a boundary */
+static size_t bd_find(const size_t* bd, size_t nb, size_t off)
+{
+        size_t lo = 0, hi = nb;
+        while (lo < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (bd[mid] < off)
+                        lo = mid + 1;
+                else
+                        hi = mid;
+        }
+        return lo < nb && bd[lo] == off ? lo : SIZE_MAX;
+}
+
+/* a pattern with no unquoted magic */
+static int pat_literal(const char* pat, const unsigned char* q)
+{
+        for (size_t i = 0; pat[i]; i++) {
+                if (q[i])
+                        continue;
+                if (strchr("*?[\\", pat[i]))
+                        return 0;
+                if (strchr("@+!?", pat[i]) && pat[i + 1] == '(')
+                        return 0;
+        }
+        return 1;
+}
+
 /* byte offsets of every character boundary: nchars+1 entries */
 static size_t* char_boundaries(const char* s, size_t* count_out)
 {
@@ -1074,14 +1102,23 @@ static void replace_pat(shell* sh, char** sp, const char* pat, const unsigned ch
 
         size_t ci = 0;
         int changed = 0;
+        int literal = pat_literal(pat, q);
+        size_t plen = literal ? strlen(pat) : 0;
         while (ci < nb - 1) {
                 size_t i = bd[ci];
                 size_t mcj = 0;
-                for (size_t cj = nb - 1; cj > ci; cj--)
-                        if (match_exact(sh, pat, q, s + i, bd[cj] - i)) {
+                if (literal) {
+                        /* only one end can match */
+                        size_t cj = bd_find(bd, nb, i + plen);
+                        if (cj != SIZE_MAX && cj > ci && match_exact(sh, pat, q, s + i, plen))
                                 mcj = cj;
-                                break;
-                        }
+                } else {
+                        for (size_t cj = nb - 1; cj > ci; cj--)
+                                if (match_exact(sh, pat, q, s + i, bd[cj] - i)) {
+                                        mcj = cj;
+                                        break;
+                                }
+                }
                 if (mcj) {
                         sb_put_repl(&out, repl, s + i, bd[mcj] - i);
                         ci = mcj;
