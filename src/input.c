@@ -1,0 +1,111 @@
+// vim: set sw=8 ts=8 et:
+#include "input.h"
+
+#include <errno.h>
+#include <unistd.h>
+
+void input_push_string(input_source** stack, const char* text, size_t len)
+{
+        input_source* s = xcalloc(1, sizeof(*s));
+        s->kind = INPUT_STRING;
+        s->u.str.text = text;
+        s->u.str.len = len;
+        s->next = *stack;
+        *stack = s;
+}
+
+void input_push_fd(input_source** stack, int fd)
+{
+        input_source* s = xcalloc(1, sizeof(*s));
+        s->kind = INPUT_FD;
+        s->u.fd.fd = fd;
+        s->u.fd.seekable = lseek(fd, 0, SEEK_CUR) >= 0;
+        s->next = *stack;
+        *stack = s;
+}
+
+void input_pop(input_source** stack)
+{
+        if (!*stack)
+                return;
+        input_source* next = (*stack)->next;
+        free(*stack);
+        *stack = next;
+}
+
+void input_free(input_source** stack)
+{
+        while (*stack)
+                input_pop(stack);
+}
+
+static int fd_fill(input_source* s)
+{
+        size_t want = s->u.fd.seekable ? sizeof(s->u.fd.buf) : 1;
+        for (;;) {
+                ssize_t n = read(s->u.fd.fd, s->u.fd.buf, want);
+                if (n < 0 && errno == EINTR)
+                        continue;
+                if (n <= 0) {
+                        s->u.fd.pos = s->u.fd.len = 0;
+                        return 0;
+                }
+                s->u.fd.pos = 0;
+                s->u.fd.len = (size_t)n;
+                return 1;
+        }
+}
+
+static ssize_t fd_getline(input_source* s, strbuf* out)
+{
+        size_t got = 0;
+        for (;;) {
+                if (s->u.fd.pos == s->u.fd.len && !fd_fill(s))
+                        break;
+                char c = s->u.fd.buf[s->u.fd.pos++];
+                sb_putc(out, c);
+                got++;
+                if (c == '\n')
+                        break;
+        }
+        return got ? (ssize_t)got : -1;
+}
+
+ssize_t input_getline(input_source** stack, strbuf* out)
+{
+        for (;;) {
+                input_source* s = *stack;
+                if (!s)
+                        return -1;
+                if (s->kind == INPUT_STRING) {
+                        if (s->u.str.pos >= s->u.str.len) {
+                                input_pop(stack);
+                                continue;
+                        }
+                        size_t got = 0;
+                        while (s->u.str.pos < s->u.str.len) {
+                                char c = s->u.str.text[s->u.str.pos++];
+                                sb_putc(out, c);
+                                got++;
+                                if (c == '\n')
+                                        break;
+                        }
+                        return (ssize_t)got;
+                }
+                ssize_t n = fd_getline(s, out);
+                if (n >= 0)
+                        return n;
+                input_pop(stack);
+        }
+}
+
+void input_sync(input_source* stack)
+{
+        for (input_source* s = stack; s; s = s->next) {
+                if (s->kind != INPUT_FD || s->u.fd.pos >= s->u.fd.len)
+                        continue;
+                if (s->u.fd.seekable)
+                        lseek(s->u.fd.fd, -(off_t)(s->u.fd.len - s->u.fd.pos), SEEK_CUR);
+                s->u.fd.pos = s->u.fd.len = 0;
+        }
+}

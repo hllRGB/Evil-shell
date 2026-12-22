@@ -1,0 +1,47 @@
+// vim: set sw=8 ts=8 et:
+#ifndef SH_INPUT_H
+#define SH_INPUT_H
+
+#include "util.h"
+
+/* A stack of input sources. The shell reads from the top; an exhausted
+ * STRING source is popped, an FD source stays until real EOF. */
+typedef enum {
+        INPUT_STRING,
+        INPUT_FD,
+} input_kind;
+
+typedef struct input_source {
+        input_kind kind;
+        union {
+                struct {
+                        const char* text;
+                        size_t len;
+                        size_t pos;
+                } str;
+                struct {
+                        int fd;
+                        int seekable;
+                        char buf[4096];
+                        size_t pos, len;
+                } fd;
+        } u;
+        struct input_source* next;
+} input_source;
+
+void input_push_string(input_source** stack, const char* text, size_t len);
+void input_push_fd(input_source** stack, int fd);
+/* drop the top source (no-op on an empty stack) */
+void input_pop(input_source** stack);
+/* free the whole stack */
+void input_free(input_source** stack);
+
+/* Append the next line (including its newline, if any) to OUT.
+ * Returns the number of bytes appended, or -1 at end of input. */
+ssize_t input_getline(input_source** stack, strbuf* out);
+
+/* Give unconsumed buffered bytes back to every seekable fd source.
+ * Call before running a command that may read the same fd. */
+void input_sync(input_source* stack);
+
+#endif
