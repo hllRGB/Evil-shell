@@ -1134,6 +1134,40 @@ echo "== case: pattern list lexing =="
 ( case b in a | b ) echo hit;; esac )
 ( shopt -s extglob; case ab in @(a|b)b) echo hit;; esac )
 
+echo "== nested constructs =="
+( case x in x) while false; do :; done; echo cw;; esac )
+( while true; do case a in a) echo wc; break;; esac; done )
+( case a in a) if true; then echo ci; fi;; esac )
+( case a in a) for i in 1 2; do echo "cf$i"; done;; esac )
+( for i in 1; do case $i in 1) echo fc;; esac; done )
+( case a in a) case b in b) echo cc;; esac;; esac )
+( case a in a) [[ a == a ]] && echo cond;; esac )
+( case a in a) f_n(){ echo fn; }; f_n;; esac )
+( case 1 in 1) while [[ -n x ]]; do echo l; break; done;; esac )
+( case a in a) while read l; do echo "r=$l"; done <<< "hi";; esac )
+( if true; then while false; do :; done; echo ifw; fi )
+( while true; do if true; then echo wif; break; fi; done )
+( case a in a) until true; do echo u; break; done;; esac )
+( case a in a) for i in 1; do while false; do :; done; echo fw; done;; esac )
+( { case a in a) echo g;; esac; } )
+( ( case a in a) echo ss;; esac ) )
+( true && case a in a) echo andcase;; esac || echo no )
+( false || while false; do :; done; echo orwhile )
+( case a in a) true | while read x; do echo "pw=$x"; done;; esac )
+( x=$(case a in a) echo cmdsub;; esac); echo "$x" )
+( f_n2(){ case a in a) echo fcase;; esac; }; while false; do :; done; f_n2 )
+( case a in a) (( 1 + 1 )) && echo arith;; esac )
+( while [[ -n x ]]; do case a in a) echo condcase; break;; esac; done )
+( case a in a) { while false; do :; done; echo brace; };; esac )
+( if case a in a) true;; esac; then echo ifcase; fi )
+( for i in 1; do if [ "$i" = 1 ]; then continue; fi; echo no; done; echo cont )
+( while true; do for i in 1 2; do [ $i = 2 ] && break 2; done; done; echo brk )
+( case a in a) cat <<EOF
+hd
+EOF
+;; esac )
+( case a in a) while false; do :; done > /dev/null; echo redir;; esac )
+
 echo "== stdin script shares the stream =="
 "$BASH" <<'EOF'
 read x
