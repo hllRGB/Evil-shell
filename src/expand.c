@@ -1852,6 +1852,8 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
         sh_param_parse(inner, n, &r);
         if (n == 0)
                 sh_error(sh, 1, "bad substitution: ${}");
+        if (!r.name[0])
+                sh_error(sh, 1, "bad substitution: ${%s}", inner);
         if (r.length && r.op_start < n) {
                 char opx[3];
                 sh_param_op(inner, n, r.op_start, opx);
@@ -2001,6 +2003,8 @@ static void expand_param_part(expctx* e, word_part* part)
 {
         if (part->u.param.len == 0)
                 sh_error(e->sh, 1, "bad substitution: ${}");
+        if (!part->u.param.name || !part->u.param.name[0])
+                sh_error(e->sh, 1, "bad substitution: ${%s}", part->u.param.text);
         if (part->u.param.length || part->u.param.indirect) {
                 /* length/indirect logic lives in the text path */
                 expand_param(e, part->u.param.text, part->u.param.len, 1);

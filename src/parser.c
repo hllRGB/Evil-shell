@@ -1316,11 +1316,21 @@ static command* parse_list_ex(parser* p, const stopset* stop, int one_line)
                         advance(p);
                 } else {
                         conns[n++] = CONN_SEMI;
+                        if (one_line && p->tok.type != TOK_EOF)
+                                perror_tok(p, &p->tok,
+                                           "syntax error near unexpected token %s",
+                                           tok_name(&p->tok));
                         break;
                 }
                 conns[n++] = conn;
-                if (one_line && conn == CONN_NEWLINE)
-                        break;
+                if (one_line) {
+                        if (conn == CONN_NEWLINE)
+                                break;
+                        if (p->tok.type == TOK_NEWLINE) {
+                                advance(p); /* triggers heredoc collection */
+                                break;
+                        }
+                }
                 skip_newlines(p);
                 if (at_stop(p, stop))
                         break;

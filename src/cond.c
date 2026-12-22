@@ -601,6 +601,8 @@ static int c_primary(cctx* c)
                 free(a_raw);
                 return r;
         }
+        /* an operator where an operand is expected */
+        c->syntax_error = 1;
         return 0;
 }
 
