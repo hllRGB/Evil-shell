@@ -4256,7 +4256,9 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                 parser_init_at(&p, &probe, pending.s, pending.len, 1, 1, NULL);
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
-                p.braceexpand = sh->opt_braceexpand;
+                /* brace expansion cannot change whether the syntax is complete,
+                 * and expanding {1..N} in a throwaway parse is expensive */
+                p.braceexpand = 0;
                 command* nullable c = parse_script(&p);
                 int incomplete = p.lx.hd_incomplete ||
                                  (!c && p.err.severity == PSEV_INCOMPLETE);
