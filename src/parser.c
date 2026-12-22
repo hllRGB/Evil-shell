@@ -177,9 +177,22 @@ static NORETURN void perror_tok(parser* p, const token* t, const char* fmt, ...)
         va_start(ap, fmt);
         vsnprintf(buf, sizeof(buf), fmt, ap);
         va_end(ap);
-        if (t->type == TOK_EOF || t->type == TOK_LEX_ERROR)
-                p->incomplete = 1;
-        snprintf(p->error, sizeof(p->error), "line %d: %s", t->line, buf);
+        parse_error* e = &p->err;
+        if (e->kind == PERR_NONE)
+                e->kind = PERR_SYNTAX;
+        e->severity = (t->type == TOK_EOF || t->type == TOK_LEX_ERROR) ? PSEV_INCOMPLETE
+                                                                       : PSEV_ERROR;
+        e->start = t->start;
+        e->end = t->end;
+        e->line = t->line;
+        e->column = 1;
+        if (p->input && t->start <= p->len) {
+                size_t ls = t->start;
+                while (ls > 0 && p->input[ls - 1] != '\n')
+                        ls--;
+                e->column = (int)(t->start - ls) + 1;
+        }
+        snprintf(e->msg, sizeof(e->msg), "line %d: %s", t->line, buf);
         /* show 20 characters on each side of the error position */
         if (p->input && p->len) {
                 size_t at = t->start;
@@ -443,8 +456,11 @@ static redirect* parse_redirect(parser* p)
         p->lexer_mask = TOK_WORD_POS;
         p->term_mask = TOK_EOF;
         advance(p);
-        if (p->tok.type != TOK_WORD)
-                perror_tok(p, &p->tok, "expected word after redirection, got %s", tok_name(&p->tok));
+        if (p->tok.type != TOK_WORD) {
+                p->err.kind = PERR_REDIRECT;
+                perror_tok(p, &p->tok, "expected word after redirection, got %s",
+                           tok_name(&p->tok));
+        }
         /* heredoc delimiters and here-strings are not brace-expanded */
         if (r->type == REDIR_HEREDOC)
                 r->target = new_word(p, p->tok.text);
@@ -513,8 +529,10 @@ static command* parse_arith_cmd(parser* p)
         token t2 = peek_token(p);
         size_t start = t2.end;
         size_t end = dparen_end(p, start);
-        if (end == SIZE_MAX)
+        if (end == SIZE_MAX) {
+                p->err.kind = PERR_ARITH;
                 perror_tok(p, &p->tok, "unterminated arithmetic command");
+        }
         command* c = new_cmd(p, CMD_ARITH);
         c->u.arith.text = arena_strndup(p->a, p->input + start, end - start);
         p->have_peek = 0;
@@ -738,8 +756,10 @@ static command* parse_for(parser* p, int is_select)
                 if (t2.type == TOK_LPAREN && t2.start == p->tok.end) {
                         size_t start = t2.end;
                         size_t end = dparen_end(p, start);
-                        if (end == SIZE_MAX)
+                        if (end == SIZE_MAX) {
+                                p->err.kind = PERR_ARITH;
                                 perror_tok(p, &p->tok, "unterminated arithmetic for");
+                        }
                         char* text = arena_strndup(p->a, p->input + start, end - start);
                         p->have_peek = 0;
                         p->lx.pos = end + 2;
@@ -914,6 +934,7 @@ static command* parse_cond(parser* p)
                                 t.line++;
                 if (at >= p->len)
                         t.type = TOK_EOF;
+                p->err.kind = PERR_COND;
                 perror_tok(p, &t, "syntax error in conditional expression");
         }
         size_t end = (size_t)(next - p->input) - 2; /* before the closing ]] */
@@ -1051,8 +1072,10 @@ static command* parse_command(parser* p)
 {
         if (p->tok.type == TOK_LEX_ERROR)
                 perror_tok(p, &p->tok, "syntax error near unexpected end of file");
-        if (p->depth >= p->nest_max)
+        if (p->depth >= p->nest_max) {
+                p->err.kind = PERR_NESTING;
                 perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", p->nest_max);
+        }
         p->depth++;
         command* c = parse_command_impl(p);
         p->depth--;
@@ -1652,7 +1675,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
 
         if (script_mode) {
                 ast = parse_script(&sp);
-                if (!ast && sp.error[0]) {
+                if (!ast && sp.err.msg[0]) {
                         arena_restore(p->a, cp);
                         sub_cache_rewind(p, cache_n);
                         return 0;
@@ -2223,5 +2246,5 @@ command* parse_script(parser* p)
 
 const char* parser_error(parser* p)
 {
-        return p->error[0] ? p->error : "syntax error";
+        return p->err.msg[0] ? p->err.msg : "syntax error";
 }

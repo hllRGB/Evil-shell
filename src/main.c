@@ -200,7 +200,7 @@ static int repl(shell* sh)
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
-                int incomplete = (!c && p.incomplete);
+                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
                 if (incomplete)
                         continue;
@@ -293,7 +293,7 @@ static int run_stream(shell* sh, int fd)
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
-                int incomplete = (!c && p.incomplete);
+                int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
                 if (incomplete)
                         continue;

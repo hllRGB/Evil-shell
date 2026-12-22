@@ -3882,7 +3882,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                         free(subs.v); /* only needed while parsing/compiling */
                         free(subs.hash);
                         if (!c) {
-                                if (q.error[0]) {
+                                if (q.err.msg[0]) {
                                         warnx_("%s", parser_error(&q));
                                         st = 2;
                                 }
@@ -3916,7 +3916,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                 if (c && c->type == CMD_LIST)
                         c->top_list = 1;
                 if (!c) {
-                        if (p.error[0]) {
+                        if (p.err.msg[0]) {
                                 warnx_("%s", parser_error(&p));
                                 st = 2;
                         }

@@ -23,6 +23,33 @@ typedef struct sub_cache {
         size_t hcap;
 } sub_cache;
 
+/* stable classification of a parse failure */
+typedef enum {
+        PERR_NONE = 0,
+        PERR_SYNTAX,           /* generic grammar error */
+        PERR_UNEXPECTED_TOKEN, /* token not allowed here */
+        PERR_EXPECTED_TOKEN,   /* a specific token/keyword was required */
+        PERR_UNTERMINATED,     /* quote/substitution/construct at EOF */
+        PERR_COND,             /* [[ ]] expression */
+        PERR_ARITH,            /* (( )) / $(( )) */
+        PERR_NESTING,          /* EVIL_NEST_MAX */
+        PERR_REDIRECT,         /* redirection target */
+        PERR_HEREDOC,          /* heredoc collection */
+} parse_error_kind;
+
+typedef enum {
+        PSEV_ERROR = 1,
+        PSEV_INCOMPLETE = 2, /* more input could fix it (interactive) */
+} parse_error_severity;
+
+typedef struct parse_error {
+        parse_error_kind kind;
+        parse_error_severity severity;
+        size_t start, end; /* byte range in the parser input */
+        int line, column;
+        char msg[512];
+} parse_error;
+
 typedef struct parser {
         arena* a;
         lexer lx;
@@ -30,8 +57,7 @@ typedef struct parser {
         token peeked;
         int have_peek;
         jmp_buf jb;
-        char error[512];
-        int incomplete;
+        parse_error err;
         int line;
         int braceexpand;
         redirect** hdq;
