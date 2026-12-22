@@ -95,29 +95,29 @@ def main():
             if self_skips_bash(code):
                 nskip += 1
                 continue
-            d1 = tempfile.mkdtemp(dir=work)
-            d2 = tempfile.mkdtemp(dir=work)
-            script = os.path.join(d1, "case.sh")
+            # both shells run the same script path (the cases may print $0)
+            d = tempfile.mkdtemp(dir=work)
+            script = os.path.join(d, "case.sh")
             with open(script, "w") as f:
                 f.write(code)
-            script2 = os.path.join(d2, "case.sh")
-            shutil.copyfile(script, script2)
             base = dict(os.environ)
             base["PATH"] = specbin + ":" + base.get("PATH", "")
             base["REPO_ROOT"] = oils
             base["LC_ALL"] = "C"
             base["LANG"] = "C"
-            base["HOME"] = d1
-            base["TMP"] = d1
+            base["HOME"] = d
+            base["TMP"] = d
             base["SH"] = bash
-            brc, bout = run(bash, script, d1, base)
+            brc, bout = run(bash, script, d, base)
             if brc is None:
                 nskip += 1
                 continue
-            base["HOME"] = d2
-            base["TMP"] = d2
+            shutil.rmtree(d)
+            os.makedirs(d)
+            with open(script, "w") as f:
+                f.write(code)
             base["SH"] = evil
-            erc, eout = run(evil, script2, d2, base)
+            erc, eout = run(evil, script, d, base)
             if erc is None:
                 nfail += 1
                 fails.append((path, name, "timeout"))
