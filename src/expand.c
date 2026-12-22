@@ -3281,7 +3281,14 @@ void expand_word_ir(shell* sh, word* w, int flags, strvec* out)
         if (!w)
                 return;
         if (!w->parts) {
-                expand_word(sh, w->text, flags, out);
+                /* no IR: only an explicit empty word still yields a field */
+                if (w->explicit_empty) {
+                        xfields xf = {0};
+                        xf_new_field(&xf);
+                        xf_mark_quoted(&xf);
+                        finish_fields(sh, &xf, flags, out);
+                        xf_free(&xf);
+                }
                 return;
         }
         xfields xf = {0};
