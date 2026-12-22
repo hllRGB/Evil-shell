@@ -21,6 +21,19 @@ import tempfile
 TIMEOUT = float(os.environ.get("OILS_TIMEOUT", "5"))
 JOBS = int(os.environ.get("OILS_JOBS", os.cpu_count() or 4))
 
+# Adapted cases for behavior we deliberately do not match. The original
+# oils tree is never modified: tests/adapted/<spec>/<case>.sh replaces the
+# case body at run time.
+ADAPTED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "adapted")
+
+
+def adapted_code(path, name):
+    f = os.path.join(ADAPTED_DIR, os.path.basename(path), name.replace("/", "_") + ".sh")
+    if not os.path.exists(f):
+        return None
+    with open(f) as h:
+        return h.read()
+
 
 def cases(path):
     name = None
@@ -79,10 +92,10 @@ def run(sh, script, cwd, env):
 
 
 def run_case(job):
-    """Returns (path, name, kind, reason); kind is pass/skip/fail."""
-    path, name, code, evil, bash, specbin, oils, work = job
+    """Returns (path, name, kind, reason, adapted); kind is pass/skip/fail."""
+    path, name, code, evil, bash, specbin, oils, work, adapted = job
     if self_skips_bash(code):
-        return path, name, "skip", None
+        return path, name, "skip", None, adapted
     # both shells run the same script path (the cases may print $0)
     d = tempfile.mkdtemp(dir=work)
     script = os.path.join(d, "case.sh")
@@ -98,7 +111,7 @@ def run_case(job):
     base["SH"] = bash
     brc, bout = run(bash, script, d, base)
     if brc is None:
-        return path, name, "skip", None
+        return path, name, "skip", None, adapted
     shutil.rmtree(d)
     os.makedirs(d)
     with open(script, "w") as f:
@@ -106,10 +119,10 @@ def run_case(job):
     base["SH"] = evil
     erc, eout = run(evil, script, d, base)
     if erc is None:
-        return path, name, "fail", "timeout"
+        return path, name, "fail", "timeout", adapted
     if brc == erc and bout == eout:
-        return path, name, "pass", None
-    return path, name, "fail", f"status {brc} vs {erc}"
+        return path, name, "pass", None, adapted
+    return path, name, "fail", f"status {brc} vs {erc}", adapted
 
 
 def main():
@@ -129,13 +142,19 @@ def main():
         if is_terminal_only(path) or is_ysh(path):
             continue
         for name, code in cases(path):
-            jobs.append((path, name, code, evil, bash, specbin, oils, work))
+            ad = adapted_code(path, name)
+            jobs.append(
+                (path, name, ad if ad is not None else code,
+                 evil, bash, specbin, oils, work, ad is not None)
+            )
 
-    npass = nfail = nskip = 0
+    npass = nfail = nskip = nadapt = 0
     fails = []
     per_file = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:
-        for path, name, kind, why in ex.map(run_case, jobs):
+        for path, name, kind, why, adapted in ex.map(run_case, jobs):
+            if adapted:
+                nadapt += 1
             if kind == "skip":
                 nskip += 1
             elif kind == "pass":
@@ -148,7 +167,8 @@ def main():
                 per_file[path] = (ok, bad + 1)
                 fails.append((path, name, why))
     shutil.rmtree(work, ignore_errors=True)
-    print(f"oils spec: PASS={npass} FAIL={nfail} SKIP={nskip}")
+    adapted_note = f" ADAPTED={nadapt}" if nadapt else ""
+    print(f"oils spec: PASS={npass} FAIL={nfail} SKIP={nskip}{adapted_note}")
     for path, name, why in fails[:60]:
         print(f"FAIL {os.path.basename(path)} :: {name} ({why})")
     ranked = sorted(per_file.items(), key=lambda kv: -kv[1][1])
