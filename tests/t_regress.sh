@@ -1168,6 +1168,20 @@ EOF
 ;; esac )
 ( case a in a) while false; do :; done > /dev/null; echo redir;; esac )
 
+echo "== nested word constructs =="
+( echo "$(echo "$(echo deep)")" )
+( y=inner; echo ${x:-$(echo "${y:-d}")} )
+( n=2; echo $(( (n+1) * (n-1) )) )
+( x=abc; case $x in a*) echo wc;; esac )
+( shopt -s extglob; case ab in @(a|$(echo b))) echo eg;; esac )
+( echo `echo \`echo bq\`` )
+( x=$(cat <<EOF
+heredoc
+EOF
+); echo "$x" )
+( cat <(echo <(echo inner)) )
+( echo "${x:-"$(echo q)"}" )
+
 echo "== stdin script shares the stream =="
 "$BASH" <<'EOF'
 read x
