@@ -52,10 +52,15 @@ static void rethrow(shell* sh)
 static int run_trap_text(shell* sh, const char* text)
 {
         input_source* limit = sh->input;
+        int save_line = sh->current_line;
+        /* the action is its own input unit; the ERR trap still reports the
+         * triggering line through trap_lineno */
+        sh->current_line = 1;
         input_push_string(&sh->input, text, strlen(text));
         int st = sh_run_input(sh, limit);
         while (sh->input != limit)
                 input_pop(&sh->input);
+        sh->current_line = save_line;
         if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
             sh->exn_kind != EXN_ABORT)
                 rethrow(sh);
@@ -1984,6 +1989,7 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
                 fsaved = 0;
                 if (sh->exn_kind == EXN_RETURN) {
                         st = sh->exn_code;
+                        sh->exn_kind = EXN_NONE; /* handled by this frame */
                 } else {
                         sh->exn = f.prev;
                         sh->loop_depth = save_loop;
@@ -2583,6 +2589,7 @@ static int run_loop_body(shell* sh, command* body, int* st, int catch_arith)
                         rethrow(sh);
                 }
         }
+        sh->exn_kind = EXN_NONE; /* break/continue fully handled here */
         sh->errexit_ignore = save_ei;
         sh->exn = f.prev;
         return res;
@@ -4169,12 +4176,15 @@ int sh_source(shell* sh, const char* path, int argc, char** argv)
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
 
         sh->source_depth++;
+        int save_line = sh->current_line;
+        sh->current_line = 1; /* line numbers are relative to the sourced file */
         input_source* limit = sh->input;
         input_push_fd(&sh->input, fd);
         int st = sh_run_input(sh, limit);
         while (sh->input != limit)
                 input_pop(&sh->input);
         close(fd);
+        sh->current_line = save_line;
         sh->source_depth--;
         if (sh->exn_kind == EXN_RETURN) {
                 st = sh->exn_code;

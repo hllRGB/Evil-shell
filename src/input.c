@@ -18,8 +18,18 @@ void input_push_fd(input_source** stack, int fd)
 {
         input_source* s = xcalloc(1, sizeof(*s));
         s->kind = INPUT_FD;
-        s->u.fd.fd = fd;
-        s->u.fd.seekable = lseek(fd, 0, SEEK_CUR) >= 0;
+        /* keep the shell's script fd away from user redirections; fd 0 is
+         * special (exec < file must still affect the shell's input) */
+        int use = fd;
+        if (fd > 0) {
+                use = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+                if (use < 0)
+                        use = fd;
+                else
+                        s->u.fd.own = 1;
+        }
+        s->u.fd.fd = use;
+        s->u.fd.seekable = lseek(use, 0, SEEK_CUR) >= 0;
         s->next = *stack;
         *stack = s;
 }
@@ -29,6 +39,8 @@ void input_pop(input_source** stack)
         if (!*stack)
                 return;
         input_source* next = (*stack)->next;
+        if ((*stack)->kind == INPUT_FD && (*stack)->u.fd.own)
+                close((*stack)->u.fd.fd);
         free(*stack);
         *stack = next;
 }

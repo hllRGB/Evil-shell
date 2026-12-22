@@ -645,7 +645,8 @@ cond_node* cond_parse(arena* a, const char* start, const char* end, int extglob,
         }
         cond_node* n = cp_or(&c, a);
         if (!n || c.syntax_error || c.type != CT_END || c.hit_end) {
-                *err = c.ts ? c.ts : c.p;
+                /* running out of input is incomplete, not a hard error */
+                *err = c.hit_end ? c.end : (c.ts ? c.ts : c.p);
                 return NULL;
         }
         *next = c.p; /* just past the closing ]] */

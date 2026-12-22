@@ -21,6 +21,7 @@ typedef struct input_source {
                 } str;
                 struct {
                         int fd;
+                        int own; /* duplicated: close when the source pops */
                         int seekable;
                         char buf[4096];
                         size_t pos, len;

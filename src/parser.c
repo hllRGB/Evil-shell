@@ -1920,9 +1920,13 @@ enum { SUB_PARSE_MORE = -1,
 
 static int sub_parse_result(const parser* sp)
 {
-        return (sp->lx.hd_incomplete || sp->err.severity == PSEV_INCOMPLETE)
-                   ? SUB_PARSE_MORE
-                   : SUB_PARSE_ERROR;
+        if (sp->lx.hd_incomplete || sp->err.severity == PSEV_INCOMPLETE)
+                return SUB_PARSE_MORE;
+        /* stopped at physical end with no error: the closing terminator is
+         * simply not in the buffer yet */
+        if (sp->tok.type == TOK_EOF && sp->lx.pos >= sp->lx.len && !sp->err.msg[0])
+                return SUB_PARSE_MORE;
+        return SUB_PARSE_ERROR;
 }
 
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real

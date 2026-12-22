@@ -20,6 +20,7 @@ import tempfile
 
 TIMEOUT = float(os.environ.get("OILS_TIMEOUT", "5"))
 JOBS = int(os.environ.get("OILS_JOBS", os.cpu_count() or 4))
+TOP = int(os.environ.get("OILS_TOP", "15"))
 
 # Adapted cases for behavior we deliberately do not match. The original
 # oils tree is never modified: tests/adapted/<spec>/<case>.sh replaces the
@@ -173,7 +174,7 @@ def main():
         print(f"FAIL {os.path.basename(path)} :: {name} ({why})")
     ranked = sorted(per_file.items(), key=lambda kv: -kv[1][1])
     print("-- worst files --")
-    for path, (ok, bad) in ranked[:15]:
+    for path, (ok, bad) in ranked[:TOP]:
         print(f"{bad:4d} fail / {ok + bad:4d}  {os.path.basename(path)}")
     strict = os.environ.get("OILS_STRICT", "0") == "1"
     sys.exit(0 if (nfail == 0 or not strict) else 1)
