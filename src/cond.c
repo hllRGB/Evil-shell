@@ -159,15 +159,8 @@ static void c_next(cctx* c)
         size_t wl = (size_t)(c->te - c->ts);
         if (regex && pdepth > 0)
                 c->syntax_error = 1; /* unclosed ( ) in a regexp */
-        if (c->cond_mode && wl == 2 && c->ts[0] == ']' && c->ts[1] == ']') {
+        if (c->cond_mode && wl == 2 && c->ts[0] == ']' && c->ts[1] == ']')
                 c->type = CT_END;
-                return;
-        }
-        if (wl == 2 && !strncmp(c->ts, "=~", 2))
-                c->regex_next = 1;
-        else if ((wl == 2 && (!strncmp(c->ts, "==", 2) || !strncmp(c->ts, "!=", 2))) ||
-                 (wl == 1 && c->ts[0] == '='))
-                c->pattern_next = 1;
 }
 
 static char* expand_operand(shell* sh, const char* s, const char* e)
@@ -553,10 +546,28 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 return cp_error(c);
         const char *a_s = c->ts, *a_e = c->te;
         c_next(c);
+        /* bash checks a unary operator before treating the token as the
+         * left side of a binary one: [[ -f == ]] is -f with argument == */
+        if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
+                if (c->type != CT_WORD)
+                        return cp_error(c);
+                const char *g_s = c->ts, *g_e = c->te;
+                c_next(c);
+                cond_node* n = cn_new(a, COND_UNARY);
+                n->u.unary.op = span_dup(a, a_s, a_e);
+                n->u.unary.arg = span_dup(a, g_s, g_e);
+                return n;
+        }
         if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
                 if (c->nl)
                         return cp_error(c);
                 const char *o_s = c->ts, *o_e = c->te;
+                size_t olen = (size_t)(o_e - o_s);
+                if (olen == 2 && !strncmp(o_s, "=~", 2))
+                        c->regex_next = 1; /* regexp word rules for the rhs */
+                else if ((olen == 2 && (!strncmp(o_s, "==", 2) || !strncmp(o_s, "!=", 2))) ||
+                         (olen == 1 && o_s[0] == '='))
+                        c->pattern_next = 1;
                 c_next(c);
                 if (c->type != CT_WORD || c->nl)
                         return cp_error(c);
@@ -579,16 +590,6 @@ static cond_node* cp_primary(cctx* c, arena* a)
                 n->u.binary.lhs = span_dup(a, a_s, a_e);
                 n->u.binary.op = arena_strdup(a, is_lt ? "<" : ">");
                 n->u.binary.rhs = span_dup(a, b_s, b_e);
-                return n;
-        }
-        if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
-                if (c->type != CT_WORD)
-                        return cp_error(c);
-                const char *g_s = c->ts, *g_e = c->te;
-                c_next(c);
-                cond_node* n = cn_new(a, COND_UNARY);
-                n->u.unary.op = span_dup(a, a_s, a_e);
-                n->u.unary.arg = span_dup(a, g_s, g_e);
                 return n;
         }
         cond_node* n = cn_new(a, COND_WORD);
