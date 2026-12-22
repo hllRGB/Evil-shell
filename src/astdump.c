@@ -254,7 +254,7 @@ static void dump_cmd(FILE* o, command* c, int d)
                 dump_body(o, c->u.func.body, d + 1);
                 break;
         case CMD_ARITH:
-                fputs("(arith ", o);
+                fprintf(o, "(arith @%d ", c->line);
                 dstr(o, c->u.arith.text);
                 fputc('\n', o);
                 break;

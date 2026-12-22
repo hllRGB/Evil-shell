@@ -1388,9 +1388,13 @@ static char* str_concat(const char* a, const char* b)
 
 static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
 {
-        if (!strcmp(ai->name, "BASHOPTS") || !strcmp(ai->name, "SHELLOPTS")) {
+        if (!strcmp(ai->name, "BASHOPTS") || !strcmp(ai->name, "SHELLOPTS") ||
+            !strcmp(ai->name, "UID") || !strcmp(ai->name, "EUID") ||
+            !strcmp(ai->name, "PPID") || !strcmp(ai->name, "BASH_VERSINFO")) {
                 /* dynamic and readonly (bash) */
                 warnx_("%s: readonly variable", ai->name);
+                if (scope)
+                        return;
                 sh_throw(sh, EXN_ABORT, 1, 0);
         }
         /* bash's OPTIND hook: any assignment restarts getopts */
@@ -1420,6 +1424,9 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
         if (v && (v->attrs & V_READONLY)) {
                 warnx_("%s: readonly variable", ai->name);
                 free(rsub);
+                /* a temporary assignment is skipped, the command still runs */
+                if (scope)
+                        return;
                 /* an assignment error discards the current input unit;
                  * file-like input resumes at the next command (bash) */
                 sh_throw(sh, EXN_ABORT, 1, 0);
@@ -2651,30 +2658,35 @@ static int valid_var_name(const char* s)
         return 1;
 }
 
+/* evaluate one C-style for header expression */
+static intmax_t for_arith(shell* sh, const char* text, int line, int* err)
+{
+        (void)line; /* bash's own $LINENO here is quirky; do not pin it */
+        char* tmp = expand_to_string(sh, text);
+        const char* q = tmp;
+        while (*q == ' ' || *q == '\t' || *q == '\n')
+                q++;
+        /* an empty condition is true (bash) */
+        intmax_t v = *q ? arith_eval(sh, tmp, err) : 1;
+        if (*err)
+                warnx_("%s: arithmetic syntax error", tmp);
+        free(tmp);
+        return v;
+}
+
 static int exec_for(shell* sh, command* c)
 {
         int st = 0;
         if (c->u.for_cmd.arith) {
                 int err = 0;
-                /* the arithmetic header is expanded like any arithmetic text */
-                char* tmp;
-                if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init) {
-                        tmp = expand_to_string(sh, c->u.for_cmd.arith_init);
-                        arith_eval(sh, tmp, &err);
-                        free(tmp);
-                }
+                int for_line = sh->current_line;
+                if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init)
+                        for_arith(sh, c->u.for_cmd.arith_init, for_line, &err);
                 for (;;) {
                         if (c->u.for_cmd.arith_cond) {
                                 int err2 = 0;
-                                tmp = expand_to_string(sh, c->u.for_cmd.arith_cond);
-                                const char* q = tmp;
-                                while (*q == ' ' || *q == '\t' || *q == '\n')
-                                        q++;
-                                /* an empty condition is true (bash) */
-                                intmax_t cv = *q ? arith_eval(sh, tmp, &err2) : 1;
-                                if (err2)
-                                        warnx_("%s: arithmetic syntax error", tmp);
-                                free(tmp);
+                                intmax_t cv =
+                                    for_arith(sh, c->u.for_cmd.arith_cond, for_line, &err2);
                                 if (err2 || !cv)
                                         break;
                         }
@@ -2688,14 +2700,9 @@ static int exec_for(shell* sh, command* c)
                         }
                         if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
                                 err = 0;
-                                tmp = expand_to_string(sh, c->u.for_cmd.arith_step);
-                                arith_eval(sh, tmp, &err);
-                                if (err) {
-                                        warnx_("%s: arithmetic syntax error", tmp);
-                                        free(tmp);
+                                for_arith(sh, c->u.for_cmd.arith_step, for_line, &err);
+                                if (err)
                                         break;
-                                }
-                                free(tmp);
                         }
                 }
                 return st;

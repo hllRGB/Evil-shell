@@ -347,6 +347,13 @@ static aval a_primary(ap* a)
                 const char* name_span = a->t.name;
                 size_t name_span_len = a->t.name_len;
                 a_next(a);
+                /* dynamic even if an environment variable of that name
+                 * exists (bash) */
+                if (!has_sub && !strcmp(name, "LINENO")) {
+                        r.val = a->sh->trap_lineno > 0 ? a->sh->trap_lineno
+                                                       : a->sh->current_line;
+                        return r;
+                }
                 var* v = var_find(a->sh->scope, name);
                 if (has_sub) {
                         if (v && (v->attrs & V_ASSOC)) {
@@ -405,7 +412,8 @@ static aval a_primary(ap* a)
                                 return r;
                         }
                         if (!strcmp(name, "LINENO")) {
-                                r.val = 0;
+                                r.val = a->sh->trap_lineno > 0 ? a->sh->trap_lineno
+                                                               : a->sh->current_line;
                                 return r;
                         }
                         /* unset variable: plain reference is 0 and does not create it */
