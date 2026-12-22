@@ -3092,25 +3092,13 @@ void expand_word(shell* sh, const char* text, int flags, strvec* out)
         int wflags = WCF_PROCSUB | ((flags & XF_TILDE) ? WCF_TILDE : 0) |
                      ((flags & XF_ASSIGN) ? WCF_ASSIGN : 0);
         word* w = compile_runtime_word(sh, &a, text, wflags, &ok);
-        if (ok) {
-                expand_word_ir(sh, w, flags, out);
+        if (!ok) {
                 arena_destroy(&a);
+                sh_error(sh, 1, "bad substitution: %s", text);
                 return;
         }
+        expand_word_ir(sh, w, flags, out);
         arena_destroy(&a);
-        /* brace expansion happens at parse time (parser.c); no re-scan here */
-        xfields xf = {0};
-        expctx e = {
-            .sh = sh,
-            .xf = &xf,
-            .in_dq = 0,
-            .depth = 0,
-            .tilde_next = (flags & XF_TILDE) ? 1 : 0,
-            .assign_mode = (flags & XF_ASSIGN) ? 1 : 0,
-        };
-        expand_text(&e, text, text + strlen(text));
-        finish_fields(sh, &xf, flags, out);
-        xf_free(&xf);
 }
 
 /* ---- word IR walker ---- */
@@ -3376,17 +3364,13 @@ char* expand_pattern(shell* sh, const char* text, unsigned char** qmask)
         arena_init(&a);
         int ok = 0;
         word* w = compile_runtime_word(sh, &a, text, 0, &ok);
-        if (ok) {
-                char* r = expand_pattern_word(sh, w, qmask);
+        if (!ok) {
                 arena_destroy(&a);
-                return r;
+                sh_error(sh, 1, "bad substitution: %s", text);
+                return xstrdup("");
         }
+        char* r = expand_pattern_word(sh, w, qmask);
         arena_destroy(&a);
-        xfields xf = {0};
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
-        expand_text(&e, text, text + strlen(text));
-        char* r = pattern_from_xfields(&xf, qmask);
-        xf_free(&xf);
         return r;
 }
 
@@ -3408,17 +3392,13 @@ char* expand_assignment_value(shell* sh, const char* rhs)
         arena_init(&a);
         int ok = 0;
         word* w = compile_runtime_word(sh, &a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
-        if (ok) {
-                char* r = expand_word_to_string_ir(sh, w);
+        if (!ok) {
                 arena_destroy(&a);
-                return r;
+                sh_error(sh, 1, "bad substitution: %s", rhs);
+                return xstrdup("");
         }
+        char* r = expand_word_to_string_ir(sh, w);
         arena_destroy(&a);
-        xfields xf = {0};
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .tilde_next = 1, .assign_mode = 1};
-        expand_text(&e, rhs, rhs + strlen(rhs));
-        char* r = join_vals_all(&xf);
-        xf_free(&xf);
         return r;
 }
 
@@ -3429,17 +3409,13 @@ char* expand_to_string(shell* sh, const char* text)
         int ok = 0;
         /* no tilde or process substitution in arithmetic/name contexts */
         word* w = compile_runtime_word(sh, &a, text, 0, &ok);
-        if (ok) {
-                char* r = expand_word_to_string_ir(sh, w);
+        if (!ok) {
                 arena_destroy(&a);
-                return r;
+                sh_error(sh, 1, "bad substitution: %s", text);
+                return xstrdup("");
         }
+        char* r = expand_word_to_string_ir(sh, w);
         arena_destroy(&a);
-        xfields xf = {0};
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .no_procsub = 1};
-        expand_text(&e, text, text + strlen(text));
-        char* r = join_vals_all(&xf);
-        xf_free(&xf);
         return r;
 }
 
