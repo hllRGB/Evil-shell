@@ -7,7 +7,6 @@
 #include "pattern.h"
 
 typedef struct cctx {
-        shell* sh;
         const char* p;
         const char* end;
 
@@ -169,11 +168,6 @@ static void c_next(cctx* c)
         else if ((wl == 2 && (!strncmp(c->ts, "==", 2) || !strncmp(c->ts, "!=", 2))) ||
                  (wl == 1 && c->ts[0] == '='))
                 c->pattern_next = 1;
-}
-
-static char* tok_str(const cctx* c)
-{
-        return xstrndup(c->ts, (size_t)(c->te - c->ts));
 }
 
 static char* expand_operand(shell* sh, const char* s, const char* e)
@@ -467,10 +461,6 @@ static int regex_test(shell* sh, const char* subject, const char* pat, const uns
         return ok;
 }
 
-static int c_or(cctx* c);
-static int c_and(cctx* c);
-static int c_not(cctx* c);
-
 static int is_unary_op(const char* s, size_t n)
 {
         if (n != 2 || s[0] != '-')
@@ -486,165 +476,6 @@ static int is_binary_op(const char* s, size_t n)
                 if (strlen(ops[i]) == n && !strncmp(ops[i], s, n))
                         return 1;
         return 0;
-}
-
-static int c_primary(cctx* c)
-{
-        shell* sh = c->sh;
-        if (c->type == CT_LPAREN) {
-                c_next(c);
-                int v = c_or(c);
-                if (c->type != CT_RPAREN)
-                        return 0;
-                c_next(c);
-                return v;
-        }
-        if (c->type == CT_WORD) {
-                const char *a_s = c->ts, *a_e = c->te;
-                char* a_raw = tok_str(c);
-                c_next(c);
-                if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
-                        if (c->nl) {
-                                /* a newline cannot precede a binary operator */
-                                c->syntax_error = 1;
-                                free(a_raw);
-                                return 0;
-                        }
-                        char* op = tok_str(c);
-                        c_next(c);
-                        if (c->type != CT_WORD || c->nl) {
-                                c->syntax_error = 1;
-                                free(a_raw);
-                                free(op);
-                                return 0;
-                        }
-                        const char *b_s = c->ts, *b_e = c->te;
-                        c_next(c);
-                        char* a = expand_operand(sh, a_s, a_e);
-                        int r = 0;
-                        if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
-                                unsigned char* q = NULL;
-                                char* raw0 = xstrndup(b_s, (size_t)(b_e - b_s));
-                                char* raw = expand_rhs_tilde(sh, raw0);
-                                free(raw0);
-                                char* pat = expand_pattern(sh, raw, &q);
-                                free(raw);
-                                char* pat_l = NULL;
-                                char* a_l = NULL;
-                                const char* pu = pat;
-                                const char* su = a;
-                                if (sh->shopt_nocasematch) {
-                                        pat_l = str_tolower_dup(pat);
-                                        a_l = str_tolower_dup(a);
-                                        pu = pat_l;
-                                        su = a_l;
-                                }
-                                int m = sh_match_extglob(pu, q, su); /* [[ == ]] always uses extglob */
-                                free(pat_l);
-                                free(a_l);
-                                free(pat);
-                                free(q);
-                                r = !strcmp(op, "!=") ? !m : m;
-                        } else if (!strcmp(op, "=~")) {
-                                unsigned char* q = NULL;
-                                char* raw0 = xstrndup(b_s, (size_t)(b_e - b_s));
-                                char* raw = expand_rhs_tilde(sh, raw0);
-                                free(raw0);
-                                char* pat = expand_pattern(sh, raw, &q);
-                                free(raw);
-                                r = regex_test(sh, a, pat, q, &c->error);
-                                free(pat);
-                                free(q);
-                        } else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
-                                char* b = expand_operand(sh, b_s, b_e);
-                                r = file_cmp(a, op, b);
-                                free(b);
-                        } else {
-                                char* b = expand_operand(sh, b_s, b_e);
-                                int ok = 1;
-                                r = arith_cmp(sh, a, op, b, &ok);
-                                if (!ok)
-                                        r = 0;
-                                free(b);
-                        }
-                        free(a);
-                        free(a_raw);
-                        free(op);
-                        return r;
-                }
-                if (c->type == CT_LT || c->type == CT_GT) {
-                        int is_lt = c->type == CT_LT;
-                        c_next(c);
-                        if (c->type != CT_WORD) {
-                                free(a_raw);
-                                return 0;
-                        }
-                        char* a = expand_operand(sh, a_s, a_e);
-                        char* b = expand_operand(sh, c->ts, c->te);
-                        c_next(c);
-                        int r = is_lt ? strcmp(a, b) < 0 : strcmp(a, b) > 0;
-                        free(a);
-                        free(b);
-                        free(a_raw);
-                        return r;
-                }
-                if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
-                        if (c->type != CT_WORD) {
-                                c->syntax_error = 1;
-                                free(a_raw);
-                                return 0;
-                        }
-                        char* arg = expand_operand(sh, c->ts, c->te);
-                        c_next(c);
-                        int r = unary_test(sh, a_raw, arg, &c->error);
-                        free(a_raw);
-                        free(arg);
-                        return r;
-                }
-                char* a = expand_operand(sh, a_s, a_e);
-                int r = a[0] != 0;
-                free(a);
-                free(a_raw);
-                return r;
-        }
-        /* an operator where an operand is expected */
-        c->syntax_error = 1;
-        return 0;
-}
-
-static int c_not(cctx* c)
-{
-        if (c->type == CT_BANG) {
-                c_next(c);
-                if (c->type == CT_END || c->type == CT_RPAREN) {
-                        c->syntax_error = 1;
-                        return 0;
-                }
-                return !c_not(c);
-        }
-        return c_primary(c);
-}
-
-static int c_and(cctx* c)
-{
-        int v = c_not(c);
-        while (c->type == CT_AND) {
-                c_next(c);
-                int r = c_not(c);
-                v = v && r;
-        }
-        return v;
-}
-
-static int c_or(cctx* c)
-{
-        int v = c_and(c);
-        while (c->type == CT_OR) {
-                c_next(c);
-                int r = c_and(c);
-                v = v || r;
-        }
-        return v;
 }
 
 /* ---------------- parse: text -> IR ---------------- */
@@ -947,23 +778,4 @@ int cond_eval_node(shell* sh, cond_node* n)
         ectx e = {sh, 0};
         int v = cn_eval(n, &e);
         return e.error ? 2 : v;
-}
-
-int cond_eval(shell* sh, const char* text)
-{
-        cctx c;
-        memset(&c, 0, sizeof(c));
-        c.sh = sh;
-        c.extglob = sh->shopt_extglob;
-        c.p = text;
-        c.end = text + strlen(text);
-        c_next(&c);
-        if (c.type == CT_END)
-                return 0;
-        int v = c_or(&c);
-        if (c.type != CT_END)
-                c.syntax_error = 1;
-        if (c.syntax_error)
-                return -2;
-        return c.error ? 2 : v;
 }

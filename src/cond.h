@@ -4,10 +4,6 @@
 
 #include "shell.h"
 
-/* Evaluate the text of a [[ ... ]] expression. Returns truth value.
- * Kept as the fallback for expressions the parser could not build. */
-int cond_eval(shell* nonnull sh, const char* nonnull text);
-
 /* Parse a [[ ... ]] expression starting at START (just past `[[`) and
  * ending before END. On success sets *NEXT just past the closing `]]`.
  * Returns NULL on a syntax error and points *ERR at the offending token. */

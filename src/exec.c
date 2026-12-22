@@ -3335,8 +3335,7 @@ static int exec_cond_cmd(shell* sh, command* c)
                 save_stack_push(&sv);
                 saved = 1;
         }
-        int r = c->u.cond.expr ? cond_eval_node(sh, c->u.cond.expr)
-                               : cond_eval(sh, c->u.cond.text);
+        int r = cond_eval_node(sh, c->u.cond.expr);
         if (saved)
                 save_stack_restore(&sv);
         procsub_close(sh, pmark);
