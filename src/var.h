@@ -17,56 +17,56 @@
 #define V_CAPCASE 0x0400
 
 typedef struct assoc_kv {
-        char* key;
-        char* val;
+        char* nonnull key;
+        char* nonnull val;
 } assoc_kv;
 
 /* up to 1 KiB stays in the dense prefix */
 #define V_DENSE_MAX (1024 / sizeof(char*))
 
 typedef struct sparse_node {
-        struct sparse_node* next;
-        struct sparse_node* prev; /* main (sorted) list only */
+        struct sparse_node* nullable next;
+        struct sparse_node* nullable prev; /* main (sorted) list only */
         intmax_t idx;
-        char* val;
+        char* nonnull val;
 } sparse_node;
 
 /* sparse tail of an indexed array: hash for access, sorted list for
  * iteration, pending list merged lazily */
 typedef struct var_sparse {
-        sparse_node** hash; /* open addressing, tombstoned */
+        sparse_node* nullable* nullable hash; /* open addressing, tombstoned */
         size_t cap;
         size_t used;
         size_t count;
-        sparse_node* main_head;
-        sparse_node* main_tail;
-        sparse_node* pending_head;
+        sparse_node* nullable main_head;
+        sparse_node* nullable main_tail;
+        sparse_node* nullable pending_head;
         intmax_t max_idx;
         int dirty;
 } var_sparse;
 
 typedef struct var {
-        char* name;
-        char* value;  /* scalar */
-        char** array; /* indexed array, dense prefix, NULL entries = unset */
+        char* nonnull name;
+        char* nullable value;            /* scalar */
+        char* nullable* nullable array;  /* indexed array, dense prefix, NULL entries = unset */
         size_t array_len;
-        var_sparse* sparse; /* indices >= V_DENSE_MAX */
-        assoc_kv* assoc;    /* associative array */
+        var_sparse* nullable sparse; /* indices >= V_DENSE_MAX */
+        assoc_kv* nullable assoc;    /* associative array */
         size_t assoc_len;
         size_t assoc_cap;
         int attrs;
         int assigned;     /* array/assoc got a compound assignment */
         unsigned long id; /* unique per var, guards stale pointers */
-        struct var* next;
+        struct var* nullable next;
 } var;
 
 typedef struct var_scope {
-        var** buckets;
+        var* nullable* nonnull buckets;
         size_t nbuckets;
         size_t count;
-        struct var_scope* parent;
+        struct var_scope* nullable parent;
         /* one-entry lookup cache (invalidated on removal) */
-        var* cache;
+        var* nullable cache;
         unsigned long cache_hash;
 } var_scope;
 
@@ -80,7 +80,7 @@ var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name
 /* resolve name[sub] through namerefs; *sub_out receives the effective
  * subscript (malloc'ed) or NULL */
 var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
-                          const char* nullable sub, char** nullable sub_out);
+                          const char* nullable sub, char* nullable* nullable sub_out);
 /* set when the last var_resolve hit a nameref whose target already had a
  * subscript while the caller supplied one too (invalid reference) */
 int var_nameref_conflict(void);
@@ -104,13 +104,13 @@ size_t var_array_count(var* nonnull v);
 
 /* iterate set elements in ascending index order */
 typedef struct var_array_iter {
-        var* v;
+        var* nonnull v;
         size_t pos;
-        sparse_node* node;
+        sparse_node* nullable node;
 } var_array_iter;
 void var_array_iter_init(var_array_iter* nonnull it, var* nonnull v);
 int var_array_iter_next(var_array_iter* nonnull it, intmax_t* nonnull idx,
-                        char** nonnull val);
+                        char* nonnull* nonnull val);
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val);
 char* nullable var_assoc_get(var* nonnull v, const char* nonnull key);
 /* bash's attribute letters, in bash's order (aAf(inrtxclu) */

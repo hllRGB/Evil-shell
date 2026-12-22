@@ -4,7 +4,7 @@
 
 #include "shell.h"
 
-void shell_init(shell* nonnull sh, char** nullable envp);
+void shell_init(shell* nonnull sh, char* nullable* nonnull envp);
 int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);
 /* run the input stack until LIMIT is the top source (NULL = empty).
@@ -14,17 +14,20 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit);
 int sh_run_string_input(shell* nonnull sh, const char* nonnull text);
 /* one text unit with a fresh exception frame (restores the outer frame) */
 int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level);
-int sh_run_argv(shell* nonnull sh, int argc, char** nullable argv, int bypass_functions);
-int sh_run_builtin_argv(shell* nonnull sh, int argc, char** nullable argv);
+int sh_run_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv,
+                int bypass_functions);
+int sh_run_builtin_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv);
 char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);
-int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char** nullable argv);
+int sh_source(shell* nonnull sh, const char* nonnull path, int argc,
+              char* nullable* nullable argv);
 void sh_run_exit_trap(shell* nonnull sh);
 /* convert a value for storage in a variable (integer, case attrs) */
 char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* nonnull val,
                                int* nonnull append);
 /* store a value in a variable, an array element or an assoc element */
 int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* nullable key,
-                   intmax_t idx, int append, const char* nonnull val);void sh_run_pending_traps(shell* nonnull sh);
+                   intmax_t idx, int append, const char* nonnull val);
+void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(shell* nonnull sh, int sig);
 int sh_trap_set_depth(shell* nonnull sh, int sig);
@@ -48,7 +51,7 @@ int sh_parse_and_exec(shell* nonnull sh, const char* nonnull text, int interacti
  * resume_top_level: continue at the next top-level command after an
  * arithmetic error (bash file/source semantics). */
 int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_top_level);
-int sh_exec_replace(shell* nonnull sh, int argc, char** nullable argv,
+int sh_exec_replace(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                     int clear_env, const char* nullable exe);
 /* the shell instance owning this process (NULL before initialization) */
 shell* nullable sh_current(void);

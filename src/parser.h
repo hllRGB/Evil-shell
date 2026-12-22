@@ -82,7 +82,7 @@ typedef uint64_t token_mask;
 
 typedef struct token {
         token_type type;
-        char* text; /* WORD / IO_NUMBER raw text (arena) */
+        char* nullable text; /* WORD / IO_NUMBER raw text (arena) */
         size_t start;
         size_t end;
         int line;
@@ -90,26 +90,26 @@ typedef struct token {
 } token;
 
 typedef struct heredoc_spec {
-        char* delim; /* quote-removed delimiter (arena) */
+        char* nonnull delim; /* quote-removed delimiter (arena) */
         int quoted;  /* delimiter was quoted -> no expansion */
         int strip;   /* <<- */
-        char* body;  /* raw body (arena), filled at newline */
+        char* nullable body; /* raw body (arena), filled at newline */
 } heredoc_spec;
 
 /* ================= lexer ================= */
 
 typedef struct lexer {
-        arena* a;
-        const char* input;
+        arena* nonnull a;
+        const char* nonnull input;
         size_t len;
         size_t pos;
         int line;
         size_t line_pos;
 
-        heredoc_spec* hd;
+        heredoc_spec* nullable hd;
         size_t hd_len;
         size_t hd_cap;
-        char** hd_bodies;
+        char* nonnull* nullable hd_bodies;
         size_t hd_bodies_len;
         size_t hd_bodies_cap;
         size_t hd_bodies_taken;
@@ -125,12 +125,12 @@ typedef struct lexer {
 
         /* optional parser hook: returns the absolute offset just past the
          * matching `)' of a `$(` at `start', or 0 when it cannot tell. */
-        void* owner;
-        size_t (*scan_cmdsub)(void* owner, size_t start);
-        size_t (*scan_funsub)(void* owner, size_t start);
+        void* nullable owner;
+        size_t (*nullable scan_cmdsub)(void* nullable owner, size_t start);
+        size_t (*nullable scan_funsub)(void* nullable owner, size_t start);
         /* returns 1 when the word was alias-expanded: the lexer restarts
          * at the (rewritten) current position */
-        int (*alias_check)(void* owner, size_t start, size_t end, int quoted);
+        int (*nullable alias_check)(void* nullable owner, size_t start, size_t end, int quoted);
 } lexer;
 
 /* ================= parser ================= */
@@ -139,17 +139,17 @@ typedef struct lexer {
  * compiled word reuses them instead of parsing the same text again.
  * Shared between nested parser instances. */
 typedef struct sub_parse {
-        const char* at;  /* absolute position of '$' or '<'/'>' */
-        const char* end; /* one past the closing ')' */
-        command* ast;
+        const char* nonnull at;  /* absolute position of '$' or '<'/'>' */
+        const char* nonnull end; /* one past the closing ')' */
+        command* nullable ast;
         unsigned kind; /* 0 cmdsub, 1 procsub in, 2 procsub out */
 } sub_parse;
 
 typedef struct sub_cache {
-        sub_parse* v;
+        sub_parse* nullable v;
         size_t n;
         size_t cap;
-        size_t* hash; /* index+1, open addressing */
+        size_t* nullable hash; /* index+1, open addressing */
         size_t hcap;
 } sub_cache;
 
@@ -183,7 +183,7 @@ typedef struct parse_error {
 /* one alias expansion being read: the name blocks recursion until the
  * inserted text is consumed */
 typedef struct alias_exp {
-        char* name;
+        char* nonnull name;
         size_t end; /* offset just past the inserted text */
         int expand_next;
 } alias_exp;
@@ -197,7 +197,7 @@ typedef struct alias_edit {
 } alias_edit;
 
 typedef struct parser {
-        arena* a;
+        arena* nonnull a;
         lexer lx;
         token tok;
         token peeked;
@@ -207,26 +207,26 @@ typedef struct parser {
         int no_error_output; /* speculative parse: record, do not print */
         int line;
         int braceexpand;
-        redirect** hdq;
+        redirect* nullable* nullable hdq;
         size_t hdq_len;
         size_t hdq_cap;
-        const char* input;
+        const char* nonnull input;
         size_t len;
         int depth;             /* current compound nesting */
         int nest_max;          /* EVIL_NEST_MAX, default 5000 */
         token_mask lexer_mask; /* tokens the caller accepts */
         token_mask term_mask;  /* tokens that end the current construct */
-        sub_cache* subs;       /* shared, owned by the outermost parse */
+        sub_cache* nullable subs; /* shared, owned by the outermost parse */
 
         /* alias expansion */
         int expand_aliases;
-        const char* (*alias_lookup)(const char* name);
+        const char* nullable (*nullable alias_lookup)(const char* nonnull name);
         int alias_next;        /* next word is alias-eligible (trailing space) */
         int alias_after_redir; /* a redirection just ended: a command word may follow */
-        alias_exp* alias_stack;
+        alias_exp* nullable alias_stack;
         size_t alias_n;
         size_t alias_cap;
-        alias_edit* alias_edits;
+        alias_edit* nullable alias_edits;
         size_t alias_edit_n;
         size_t alias_edit_cap;
         size_t consumed;   /* original bytes consumed by the last parse_one */
@@ -237,7 +237,7 @@ void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input,
 /* enable alias expansion (the lookup is a read-only view of the table);
  * re-reads the first token, which was lexed before this call */
 void parser_enable_alias(parser* nonnull p, int expand,
-                         const char* (*nullable lookup)(const char* name));
+                         const char* nullable (*nullable lookup)(const char* nonnull name));
 /* is there unconsumed alias text? the same parser must continue then */
 int parser_alias_pending(const parser* nonnull p);
 /* base_line: line number of the first input line (eval inherits the caller's);

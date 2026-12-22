@@ -5,8 +5,8 @@
 #include "shell.h"
 
 typedef struct builtin {
-        const char* name;
-        int (*fn)(shell* sh, int argc, char** argv);
+        const char* nonnull name;
+        int (*nonnull fn)(shell* nonnull sh, int argc, char* nullable* nonnull argv);
         int special;
 } builtin;
 
@@ -36,7 +36,7 @@ const char* nullable sh_alias_lookup(const char* nonnull name);
 typedef struct getopts_state {
         int pos;
         int ind_last;
-        var* ind_var;
+        var* nullable ind_var;
 } getopts_state;
 getopts_state sh_getopts_save(void);
 void sh_getopts_restore(getopts_state gs);

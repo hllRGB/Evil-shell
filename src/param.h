@@ -17,10 +17,11 @@ typedef struct sh_param_ref {
         size_t arg_start;
 } SH_PARAM_REF;
 
-void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r);
+void sh_param_parse(const char* nonnull s, size_t n, SH_PARAM_REF* nonnull r);
 
 /* Parse the operator at inner[op_start]. Fills op ("", ":-", "##", "//",
  * "@Q", ...) and returns the index of the operator argument. */
-size_t sh_param_op(const char* inner, size_t n, size_t op_start, char op[3]);
+size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start,
+                   char* nonnull op);
 
 #endif

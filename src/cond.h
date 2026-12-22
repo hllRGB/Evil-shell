@@ -5,7 +5,7 @@
 #include "shell.h"
 
 /* Compile one raw operand into word IR (provided by the parser). */
-typedef word* nullable (*cond_word_fn)(void* owner, const char* s, size_t n);
+typedef word* nullable (*cond_word_fn)(void* nullable owner, const char* nonnull s, size_t n);
 
 /* Parse a [[ ... ]] expression starting at START (just past `[[`) and
  * ending before END. On success sets *NEXT just past the closing `]]`.
@@ -13,7 +13,8 @@ typedef word* nullable (*cond_word_fn)(void* owner, const char* s, size_t n);
 cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start,
                                const char* nonnull end, int extglob,
                                cond_word_fn nonnull compile, void* nullable owner,
-                               const char** nonnull next, const char** nonnull err);
+                               const char* nonnull* nonnull next,
+                               const char* nonnull* nonnull err);
 
 /* Evaluate a parsed [[ ]] IR. Returns 0/1, or 2 after a regex error. */
 int cond_eval_node(shell* nonnull sh, cond_node* nonnull n);

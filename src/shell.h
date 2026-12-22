@@ -19,22 +19,22 @@ enum { EXN_NONE = 0,
 
 typedef struct exn_frame {
         jmp_buf jb;
-        struct exn_frame* prev;
+        struct exn_frame* nullable prev;
         int redir_depth; /* active redirect saves to unwind on catch */
         int exec_depth;  /* exec nesting at frame entry */
         int in_err_trap;
 } exn_frame;
 
 typedef struct func_entry {
-        char* name;
-        char* source;      /* file where the function was defined */
-        char* source_text; /* original definition text (persistent copy) */
-        char* body_text;   /* original body text (for environment export) */
-        command* body;
-        redirect* redirs;
+        char* nonnull name;
+        char* nullable source;      /* file where the function was defined */
+        char* nullable source_text; /* original definition text (persistent copy) */
+        char* nullable body_text;   /* original body text (for environment export) */
+        command* nonnull body;
+        redirect* nullable redirs;
         int line;  /* definition line */
         int attrs; /* V_READONLY, ... */
-        struct func_entry* next;
+        struct func_entry* nullable next;
 } func_entry;
 
 typedef struct job {
@@ -44,20 +44,20 @@ typedef struct job {
         int done;
         int stopped;
         int nohup;         /* disown -h: never send SIGHUP */
-        char* cmd;         /* rendered command text */
-        char* coproc_name; /* coprocess variable name, if any */
-        struct job* next;
+        char* nullable cmd;         /* rendered command text */
+        char* nullable coproc_name; /* coprocess variable name, if any */
+        struct job* nullable next;
 } job;
 
 /* cached command -> pathname (the `hash' builtin) */
 typedef struct hashed_cmd {
-        char* name;
-        char* path;
+        char* nonnull name;
+        char* nonnull path;
         unsigned hits;
-        struct hashed_cmd* next;
+        struct hashed_cmd* nullable next;
 } hashed_cmd;
 
-static inline void job_free(job* j)
+static inline void job_free(job* nullable j)
 {
         if (!j)
                 return;
@@ -71,7 +71,7 @@ typedef struct sh_opt_save {
         int depth;
         int errexit, errtrace, nounset, xtrace, verbose, noglob, noexec;
         int allexport, monitor, notify, noclobber, physical, pipefail, onecmd, posix;
-        struct sh_opt_save* next;
+        struct sh_opt_save* nullable next;
 } sh_opt_save;
 
 enum {
@@ -87,7 +87,7 @@ typedef struct trap_entry {
         int sig;
         int set_depth; /* function depth when the trap was set */
         int reset;     /* inherited into a subshell but reset there */
-        char* action;
+        char* nullable action;
 } trap_entry;
 
 typedef struct shell {
@@ -101,12 +101,12 @@ typedef struct shell {
         int pipefail;
         int errexit_ignore;
 
-        char* argv0;
-        char** argv; /* positional parameters */
+        char* nullable argv0;
+        char* nullable* nullable argv; /* positional parameters */
         int argc;
-        char** argv_alloc;    /* owned base of argv (NULL when borrowed) */
+        char* nullable* nullable argv_alloc;    /* owned base of argv (NULL when borrowed) */
         size_t argv_alloc_len; /* entries in argv_alloc, including the NULL */
-        char** saved_argv;
+        char* nullable* nullable saved_argv;
         int saved_argc;
 
         int func_depth;
@@ -115,16 +115,16 @@ typedef struct shell {
         int interactive;
         int in_subshell;
 
-        exn_frame* exn;
+        exn_frame* nullable exn;
         int exn_kind;
         int exn_code;
         int exn_count;
         int exec_depth; /* current exec nesting */
         int nest_max;   /* EVIL_NEST_MAX */
 
-        func_entry* functions;
-        job* jobs;
-        hashed_cmd* hashed;
+        func_entry* nullable functions;
+        job* nullable jobs;
+        hashed_cmd* nullable hashed;
 
         trap_entry traps[SH_MAX_SIG + 8];
         int ntrap_entries;
@@ -154,21 +154,24 @@ typedef struct shell {
         time_t start_time;
 
         /* hooks into exec.c (avoid header cycles) */
-        char* (*cmdsub)(struct shell* sh, const char* text);
-        pid_t (*spawn_text)(struct shell* sh, const char* text, int in_fd, int out_fd);
-        int (*run_text)(struct shell* sh, const char* text);
-        char* (*cmdsub_ast)(struct shell* sh, command* ast);
-        pid_t (*spawn_ast)(struct shell* sh, command* ast, int in_fd, int out_fd);
-        int (*run_ast_capture)(struct shell* sh, command* ast, char** out);
+        char* nonnull (*nullable cmdsub)(struct shell* nonnull sh, const char* nonnull text);
+        pid_t (*nullable spawn_text)(struct shell* nonnull sh, const char* nonnull text,
+                                   int in_fd, int out_fd);
+        int (*nullable run_text)(struct shell* nonnull sh, const char* nonnull text);
+        char* nonnull (*nullable cmdsub_ast)(struct shell* nonnull sh, command* nonnull ast);
+        pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
+                                   int out_fd);
+        int (*nullable run_ast_capture)(struct shell* nonnull sh, command* nonnull ast,
+                                       char* nullable* nonnull out);
 
-        char* last_arg;
-        const char* funcname;
+        char* nullable last_arg;
+        const char* nullable funcname;
         int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
         int optind_assigned;   /* OPTIND was assigned: getopts restarts */
         int expand_failed;     /* failglob: abandon the current command */
         int mode_c;            /* -c: command string */
         int mode_s;            /* -s / stdin input */
-        char* logical_pwd;     /* $PWD as tracked internally (pwd -L) */
+        char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
         int shopt_extdebug;
         int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
         int debug_case;  /* EVIL_DEBUG_CASE: trace case matching */
@@ -187,7 +190,7 @@ typedef struct shell {
         } reaped[64];
         int nreaped;
         int script_mode; /* running a script file (not -c/stdin) */
-        const char* script_path;
+        const char* nullable script_path;
         int main_frames;   /* FUNCNAME 'main' frames currently pushed */
         int resume_top;    /* resume after arithmetic errors at top-level commands */
         int resume_abort;  /* ... and after assignment-abort errors (file units) */
@@ -198,15 +201,15 @@ typedef struct shell {
         int exit_trap_status; /* status that triggered the EXIT trap */
         pid_t shell_pgid;
         int tty_fd;
-        sh_opt_save* opt_saves;
+        sh_opt_save* nullable opt_saves;
 
         /* input source stack (scripts, eval, source, traps, aliases) */
-        input_source* input;
+        input_source* nullable input;
 
         /* misc runtime state */
         int subst_status;
-        var_scope* function_scope;
-        arena* cur_arena;
+        var_scope* nullable function_scope;
+        arena* nullable cur_arena;
         int arena_keep;
         arena main_arena; /* persistent arena for the top-level flow (flushed) */
 } shell;

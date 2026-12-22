@@ -15,7 +15,7 @@ typedef struct input_source {
         input_kind kind;
         union {
                 struct {
-                        const char* text;
+                        const char* nonnull text;
                         size_t len;
                         size_t pos;
                 } str;
@@ -27,27 +27,29 @@ typedef struct input_source {
                         size_t pos, len;
                 } fd;
         } u;
-        struct input_source* next;
+        struct input_source* nullable next;
 } input_source;
 
-void input_push_string(input_source** stack, const char* text, size_t len);
-void input_push_fd(input_source** stack, int fd);
+void input_push_string(input_source* nullable* nonnull stack, const char* nonnull text,
+                       size_t len);
+void input_push_fd(input_source* nullable* nonnull stack, int fd);
 /* drop the top source (no-op on an empty stack) */
-void input_pop(input_source** stack);
+void input_pop(input_source* nullable* nonnull stack);
 /* free the whole stack */
-void input_free(input_source** stack);
+void input_free(input_source* nullable* nonnull stack);
 
 /* Append the next line (including its newline, if any) to OUT.
  * Returns the number of bytes appended, or -1 at end of input.
  * With a non-NULL LIMIT, never reads from LIMIT or below it. */
-ssize_t input_getline_until(input_source** stack, input_source* limit, strbuf* out);
-static inline ssize_t input_getline(input_source** stack, strbuf* out)
+ssize_t input_getline_until(input_source* nullable* nonnull stack,
+                            input_source* nullable limit, strbuf* nonnull out);
+static inline ssize_t input_getline(input_source* nullable* nonnull stack, strbuf* nonnull out)
 {
         return input_getline_until(stack, NULL, out);
 }
 
 /* Give unconsumed buffered bytes back to every seekable fd source.
  * Call before running a command that may read the same fd. */
-void input_sync(input_source* stack);
+void input_sync(input_source* nullable stack);
 
 #endif

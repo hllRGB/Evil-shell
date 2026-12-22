@@ -11,7 +11,7 @@
  * *n_out >= 1 normally; it can be 0 when every candidate is empty
  * (e.g. `{,}`), matching bash's word layer.
  */
-char** nonnull brace_expand(arena* nonnull a, const char* nonnull text, size_t len,
-                            size_t* nonnull n_out);
+char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, size_t len,
+                                    size_t* nonnull n_out);
 
 #endif
