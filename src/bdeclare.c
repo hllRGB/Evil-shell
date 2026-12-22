@@ -981,7 +981,7 @@ int bi_readonly(shell* sh, int argc, char** argv)
         return decl_p_names(sh, argc, argv, 0, 1);
 }
 
-static void unset_element(shell* sh, var* v, const char* sub)
+static int unset_element(shell* sh, var* v, const char* sub)
 {
         if (!(v->attrs & V_ASSOC) && (!strcmp(sub, "@") || !strcmp(sub, "*"))) {
                 /* bash: unset a[@] empties the whole indexed array */
@@ -1004,10 +1004,17 @@ static void unset_element(shell* sh, var* v, const char* sub)
                 char* subexp = expand_to_string(sh, sub);
                 intmax_t idx = arith_eval(sh, subexp, &err);
                 free(subexp);
+                if (idx < 0)
+                        idx += var_array_max(v) + 1;
+                if (idx < 0) {
+                        warnx_("%s[%s]: bad array subscript", v->name, sub);
+                        return 1;
+                }
                 /* handles the dense prefix, the sparse tail and the
                  * recomputed max index */
                 var_array_unset(v, idx);
         }
+        return 0;
 }
 
 static void unset_entry(shell* sh, const char* name, int mode_n)
@@ -1099,7 +1106,7 @@ int bi_unset(shell* sh, int argc, char** argv)
                                 status = 1;
                         } else if (tv) {
                                 if (rsub)
-                                        unset_element(sh, tv, rsub);
+                                        status |= unset_element(sh, tv, rsub);
                                 else
                                         unset_entry(sh, tv->name, 0);
                         }
@@ -1124,7 +1131,7 @@ int bi_unset(shell* sh, int argc, char** argv)
                                         status = 1;
                                 }
                         } else if (sub) {
-                                unset_element(sh, v, sub);
+                                status |= unset_element(sh, v, sub);
                         } else {
                                 unset_entry(sh, name, mode_n);
                         }

@@ -1987,6 +1987,9 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                 if (tmp.n > 0 && tmp.v[0][0])
                         indirect_name = xstrdup(tmp.v[0]);
                 pval_free(&tmp);
+                /* the inner subscript was consumed by the indirection */
+                r.has_sub = 0;
+                r.sub[0] = 0;
                 if (!indirect_name) {
                         /* bash: invalid indirect expansion is a fatal error */
                         sh_error(sh, 1, "%s: invalid indirect expansion", r.name);
