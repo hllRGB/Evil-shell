@@ -797,53 +797,13 @@ static command* parse_for(parser* p, int is_select)
         return c;
 }
 
-/* scan within [from, end) for a top-level '|' separating case patterns.
- * Honors quotes, $(...)/${...}/backticks and extglob parentheses. */
-static size_t scan_pattern_sep(const char* in, size_t from, size_t end)
-{
-        int depth = 0;
-        size_t i = from;
-        while (i < end) {
-                char c = in[i];
-                if (c == '\\' && i + 1 < end) {
-                        i += 2;
-                        continue;
-                }
-                if (c == '\'') {
-                        i = (size_t)(scan_skip_sq(in + i, in + end) - in);
-                        continue;
-                }
-                if (c == '"') {
-                        i = (size_t)(scan_skip_dq(in + i, in + end) - in);
-                        continue;
-                }
-                if (c == '`') {
-                        i = (size_t)(scan_skip_bt(in + i, in + end) - in);
-                        continue;
-                }
-                if (c == '$' && i + 1 < end) {
-                        i = (size_t)(scan_skip_dollar(in + i, in + end) - in);
-                        continue;
-                }
-                if (c == '(') {
-                        depth++;
-                } else if (c == ')') {
-                        depth--;
-                } else if (c == '|' && depth == 0) {
-                        return i;
-                }
-                i++;
-        }
-        return end;
-}
-
 static word_list* parse_case_patterns(parser* p)
 {
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
-        p->lexer_mask = TOK_WORD_POS;
-        p->term_mask = TOK_EOF;
-        if (p->tok.type != TOK_WORD) {
+        p->lexer_mask = TOK_WORD | TOK_LPAREN | TOK_PIPE | TOK_RPAREN | TOK_NEWLINE;
+        p->term_mask = 0;
+        if (p->tok.type != TOK_WORD && p->tok.type != TOK_LPAREN) {
                 /* the pattern start was read under the caller's masks */
                 p->have_peek = 0;
                 p->lx.pos = p->tok.start;
@@ -851,68 +811,30 @@ static word_list* parse_case_patterns(parser* p)
         }
         if (p->tok.type == TOK_LPAREN)
                 advance(p); /* optional leading ( */
-        if (p->tok.type != TOK_WORD)
-                perror_tok(p, &p->tok, "expected case pattern");
-        size_t start = p->tok.start;
-        size_t i = start;
-        int depth = 0;
-        while (i < p->len) {
-                char c = p->input[i];
-                if (c == '\\' && i + 1 < p->len) {
-                        i += 2;
-                        continue;
-                }
-                if (c == '\'') {
-                        i = (size_t)(scan_skip_sq(p->input + i, p->input + p->len) - p->input);
-                        continue;
-                }
-                if (c == '"') {
-                        i = (size_t)(scan_skip_dq(p->input + i, p->input + p->len) - p->input);
-                        continue;
-                }
-                if (c == '`') {
-                        i = (size_t)(scan_skip_bt(p->input + i, p->input + p->len) - p->input);
-                        continue;
-                }
-                if (c == '$' && i + 1 < p->len) {
-                        i = (size_t)(scan_skip_dollar(p->input + i, p->input + p->len) - p->input);
-                        continue;
-                }
-                if (c == '(') {
-                        depth++;
-                } else if (c == ')') {
-                        if (depth == 0)
-                                break;
-                        depth--;
-                }
-                i++;
-        }
-        if (i >= p->len)
-                perror_tok(p, &p->tok, "unexpected end of file in case pattern");
-        size_t end = i;
-
         word_list *head = NULL, **tail = &head;
-        size_t pos = start;
-        while (pos <= end) {
-                size_t sep = scan_pattern_sep(p->input, pos, end);
-                size_t a = pos, b = sep;
-                while (a < b && (p->input[a] == ' ' || p->input[a] == '\t' || p->input[a] == '\n'))
-                        a++;
-                while (b > a && (p->input[b - 1] == ' ' || p->input[b - 1] == '\t' || p->input[b - 1] == '\n'))
-                        b--;
-                word_list* wl = new_word_list(p, new_word_ir(p, arena_strndup(p->a, p->input + a, b - a), WCF_TILDE));
+        for (;;) {
+                if (p->tok.type != TOK_WORD)
+                        perror_tok(p, &p->tok, "expected case pattern");
+                word_list* wl = new_word_list(p, new_word_ir(p, p->tok.text, WCF_TILDE));
                 *tail = wl;
                 tail = &wl->next;
-                if (sep >= end)
+                advance(p);
+                while (p->tok.type == TOK_NEWLINE)
+                        advance(p);
+                if (p->tok.type == TOK_PIPE) {
+                        advance(p);
+                        while (p->tok.type == TOK_NEWLINE)
+                                advance(p);
+                        continue;
+                }
+                if (p->tok.type == TOK_RPAREN) {
+                        p->lexer_mask = save_lex;
+                        p->term_mask = save_term;
+                        advance(p); /* closing ) */
                         break;
-                pos = sep + 1;
+                }
+                perror_tok(p, &p->tok, "expected `|' or `)' in case pattern");
         }
-
-        p->lexer_mask = save_lex;
-        p->term_mask = save_term;
-        p->have_peek = 0;
-        p->lx.pos = end + 1; /* skip closing ) */
-        next_token(p);
         return head;
 }
 

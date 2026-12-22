@@ -1127,6 +1127,13 @@ echo "== keywords in word positions =="
 ( case x in if) echo pat;; (while) echo p2;; esac )
 ( function f_kw { echo fn; }; f_kw )
 
+echo "== case: pattern list lexing =="
+( case b in a|b) echo hit;; esac )
+( case b in (a|b) echo hit;; esac )
+( case "a)b" in "a)b") echo hit;; esac )
+( case b in a | b ) echo hit;; esac )
+( shopt -s extglob; case ab in @(a|b)b) echo hit;; esac )
+
 echo "== stdin script shares the stream =="
 "$BASH" <<'EOF'
 read x
