@@ -465,10 +465,13 @@ static token lexer_next_impl(lexer* lx, token_mask lexer_mask, token_mask term_m
 
                 if (lx->funsub_mode && c == '}') {
                         /* the closing brace of \${ command; } */
-                        lx->pos++;
-                        token tok = make_token(lx, TOK_WORD, start, lx->pos);
-                        tok.text = arena_strndup(lx->a, "}", 1);
-                        return tok;
+                        if (lexer_mask & TOK_RBRACE) {
+                                lx->pos++;
+                                return make_token(lx, TOK_RBRACE, start, lx->pos);
+                        }
+                        if (term_mask & TOK_RBRACE)
+                                return make_token(lx, TOK_EOF, start, start);
+                        /* otherwise it is an ordinary word character */
                 }
 
                 if (c == '\n') {

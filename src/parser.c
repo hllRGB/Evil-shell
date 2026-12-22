@@ -5,10 +5,9 @@
 #include "cond.h"
 #include "param.h"
 
-typedef struct stopset {
-        const char* const* words; /* NULL-terminated, may be NULL */
-        token_mask toks;          /* 0 = none */
-} stopset;
+/* extra tokens a construct accepts while finishing (the keywords it
+ * terminates on are expressed through term_mask instead) */
+typedef token_mask stopset;
 
 /* keywords the grammar accepts at the start of a command; the rest stay
  * plain WORDs until their construct opts in */
@@ -215,13 +214,7 @@ static int at_stop(parser* p, const stopset* s)
                 return 1;
         if (!s)
                 return 0;
-        if (s->words)
-                for (const char* const* w = s->words; *w; w++)
-                        if (is_word(&p->tok, *w))
-                                return 1;
-        if (s->toks & (token_mask)p->tok.type)
-                return 1;
-        return 0;
+        return (*s & (token_mask)p->tok.type) != 0;
 }
 
 static void expect_word(parser* p, const char* w)
@@ -552,7 +545,7 @@ static command* parse_subshell(parser* p)
         p->term_mask = TOK_RPAREN | TOK_EOF;
         /* the first token was read before the masks were set, so the stop
          * set still has to accept a leading ')' */
-        stopset ss = {NULL, TOK_RPAREN};
+        stopset ss = TOK_RPAREN;
         command* sub = parse_list(p, &ss);
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
@@ -574,13 +567,11 @@ static command* parse_subshell(parser* p)
 
 static command* parse_group(parser* p)
 {
-        static const char* const stopw[] = {"}", NULL};
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
-        advance(p); /* { */
         term_open(p, TOK_RBRACE);
-        stopset ss = {stopw, 0};
-        command* sub = parse_list(p, &ss);
+        advance(p); /* { */
+        command* sub = parse_list(p, NULL);
         if (null_list(sub))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
@@ -597,23 +588,25 @@ static command* parse_group(parser* p)
 
 static command* parse_if_impl(parser* p, int top, int after_kw)
 {
-        static const char* const stop_then[] = {"then", NULL};
-        static const char* const stop_elif[] = {"elif", "else", "fi", NULL};
-        static const char* const stop_fi[] = {"fi", NULL};
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
-        if (!after_kw)
-                advance(p); /* if / elif */
         term_open(p, TOK_THEN);
-        stopset s1 = {stop_then, 0};
-        command* cond = parse_list(p, &s1);
+        if (!after_kw) {
+                advance(p); /* if */
+        } else {
+                /* the first token of the elif condition was read under the
+                 * parent's masks: re-read it with `then' as a terminator */
+                p->have_peek = 0;
+                p->lx.pos = p->tok.start;
+                next_token(p);
+        }
+        command* cond = parse_list(p, NULL);
         if (!term_is(p, "then"))
                 perror_tok(p, &p->tok, "expected `then' but got %s", tok_name(&p->tok));
         p->term_mask &= ~(token_mask)TOK_THEN;
         term_open(p, TOK_ELIF | TOK_ELSE | TOK_FI);
         term_consume(p); /* then */
-        stopset s2 = {stop_elif, 0};
-        command* then_part = parse_list(p, &s2);
+        command* then_part = parse_list(p, NULL);
         command* c = new_cmd(p, CMD_IF);
         c->u.if_cmd.cond = cond;
         c->u.if_cmd.then_part = then_part;
@@ -639,8 +632,7 @@ static command* parse_if_impl(parser* p, int top, int after_kw)
                 p->term_mask &= ~(token_mask)TOK_ELSE;
                 term_open(p, TOK_FI);
                 term_consume(p);
-                stopset s3 = {stop_fi, 0};
-                c->u.if_cmd.else_part = parse_list(p, &s3);
+                c->u.if_cmd.else_part = parse_list(p, NULL);
         }
         if (!term_is(p, "fi"))
                 perror_tok(p, &p->tok, "expected `fi' but got %s", tok_name(&p->tok));
@@ -659,14 +651,11 @@ static command* parse_if(parser* p)
 
 static command* parse_loop(parser* p, int until)
 {
-        static const char* const stop_do[] = {"do", NULL};
-        static const char* const stop_done[] = {"done", NULL};
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
-        advance(p); /* while/until */
         term_open(p, TOK_DO);
-        stopset s1 = {stop_do, 0};
-        command* cond = parse_list(p, &s1);
+        advance(p); /* while/until */
+        command* cond = parse_list(p, NULL);
         if (null_list(cond))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
@@ -675,8 +664,7 @@ static command* parse_loop(parser* p, int until)
         p->term_mask &= ~(token_mask)TOK_DO;
         term_open(p, TOK_DONE);
         term_consume(p); /* do */
-        stopset s2 = {stop_done, 0};
-        command* body = parse_list(p, &s2);
+        command* body = parse_list(p, NULL);
         if (null_list(body))
                 perror_tok(p, &p->tok, "syntax error near unexpected token %s",
                            tok_name(&p->tok));
@@ -707,15 +695,12 @@ static command* parse_loop_body(parser* p)
         if (p->tok.type == TOK_SEMI)
                 advance(p);
         skip_newlines(p);
-        static const char* const stop_done[] = {"done", NULL};
-        static const char* const stop_brace[] = {"}", NULL};
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         if (is_word(&p->tok, "do")) {
-                advance(p);
                 term_open(p, TOK_DONE);
-                stopset ss = {stop_done, 0};
-                command* body = parse_list(p, &ss);
+                advance(p);
+                command* body = parse_list(p, NULL);
                 if (!term_is(p, "done"))
                         perror_tok(p, &p->tok, "expected `done' but got %s",
                                    tok_name(&p->tok));
@@ -725,10 +710,9 @@ static command* parse_loop_body(parser* p)
                 return body;
         }
         if (p->tok.type == TOK_LBRACE || is_word(&p->tok, "{")) {
-                advance(p);
                 term_open(p, TOK_RBRACE);
-                stopset ss = {stop_brace, 0};
-                command* body = parse_list(p, &ss);
+                advance(p);
+                command* body = parse_list(p, NULL);
                 if (!term_is(p, "}"))
                         perror_tok(p, &p->tok, "expected `}' but got %s",
                                    tok_name(&p->tok));
@@ -952,7 +936,6 @@ static command* parse_case(parser* p)
         p->term_mask = subj_term;
 
         case_clause *head = NULL, **tail = &head;
-        static const char* const stopw[] = {"esac", NULL};
         token_mask stopt = TOK_DSEMI | TOK_SEMI_AND | TOK_DSEMI_AND;
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
@@ -965,7 +948,7 @@ static command* parse_case(parser* p)
                 case_clause* cl = arena_alloc(p->a, sizeof(*cl));
                 memset(cl, 0, sizeof(*cl));
                 cl->patterns = pats;
-                stopset ss = {stopw, stopt};
+                stopset ss = stopt;
                 cl->body = parse_list(p, &ss);
                 if (p->tok.type == TOK_DSEMI) {
                         cl->term = 0;
@@ -1757,7 +1740,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 return 1;
         }
 
-        stopset ss = {NULL, TOK_RPAREN};
+        stopset ss = TOK_RPAREN;
         sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
         sp.term_mask = TOK_RPAREN | TOK_EOF;
         if (setjmp(sp.jb)) {
@@ -1790,15 +1773,19 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
                        p->subs);
         sp.braceexpand = p->braceexpand;
         sp.lx.funsub_mode = 1;
-        static const char* const stopw[] = {"}", NULL};
-        stopset ss = {stopw, 0};
+        sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
+        sp.term_mask = TOK_RBRACE | TOK_EOF;
+        /* the first token was read before the masks were set */
+        sp.have_peek = 0;
+        sp.lx.pos = sp.tok.start;
+        next_token(&sp);
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return 0;
         }
-        command* ast = parse_list(&sp, &ss);
-        if (!is_word(&sp.tok, "}")) {
+        command* ast = parse_list(&sp, NULL);
+        if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return 0;
