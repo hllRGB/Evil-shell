@@ -13,6 +13,14 @@ static int is_meta(char c)
                c == '|' || c == '(' || c == ')' || c == '<' || c == '>';
 }
 
+/* did a quoted run starting at P and ending at Q actually close? Q == END
+ * happens both when the closing quote is the last byte and when it is
+ * missing; the opener itself must not count as the closer. */
+static int quote_ended(const char* p, const char* q, const char* end, char close)
+{
+        return q < end || (end > p + 1 && end[-1] == close);
+}
+
 /* bytes that end the ordinary fast path of a word */
 static const unsigned char word_stop[256] = {
     [' '] = 1,
@@ -200,7 +208,7 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                                 p += (p + 1 < end) ? 2 : 1;
                 } else if (c == '\'') {
                         const char* q = scan_skip_sq(p, end);
-                        if (q == end && end[-1] != '\'')
+                        if (!quote_ended(p, q, end, '\''))
                                 lx->error = 1;
                         p = q;
                 } else if (c == '"') {
@@ -227,12 +235,12 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                                 }
                                 t++;
                         }
-                        if (q == end && end[-1] != '"')
+                        if (!quote_ended(p, q, end, '"'))
                                 lx->error = 1;
                         p = q;
                 } else if (c == '`') {
                         const char* q = scan_skip_bt(p, end);
-                        if (q == end && end[-1] != '`')
+                        if (!quote_ended(p, q, end, '`'))
                                 lx->error = 1;
                         p = q;
                 } else if (c == '$') {

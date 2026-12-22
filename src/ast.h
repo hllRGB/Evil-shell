@@ -23,7 +23,6 @@ typedef enum {
         WE_PROCSUB,  /* <(...) / >(...): child AST */
         WE_ANSI_C,   /* $'...': decoded text, always quoted */
         WE_TILDE,    /* ~ / ~user */
-        WE_RAW,      /* fallback: raw text expanded by the runtime scanner */
 } we_type;
 
 typedef struct word_part {
@@ -65,10 +64,6 @@ typedef struct word_part {
                 struct {
                         char* text; /* "~" or "~user" */
                 } tilde;
-                struct {
-                        char* text;
-                        size_t len;
-                } raw;
         } u;
 } word_part;
 

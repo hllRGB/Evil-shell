@@ -171,7 +171,7 @@ static const char* tok_name(const token* t)
         return "token";
 }
 
-static void perror_tok(parser* p, const token* t, const char* fmt, ...)
+static NORETURN void perror_tok(parser* p, const token* t, const char* fmt, ...)
 {
         va_list ap;
         char buf[300];
@@ -1936,11 +1936,7 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                         part->u.cmdsub.ast = ast;
                         return s + close + 1;
                 }
-                const char* q = scan_skip_group(s + 2, end, '(', ')');
-                word_part* part = cw_emit(c, WE_RAW);
-                part->u.raw.len = (size_t)(q - s);
-                part->u.raw.text = arena_strndup(p->a, s, part->u.raw.len);
-                return q;
+                perror_tok(p, &p->tok, "syntax error near unexpected end of file");
         }
 
         if (n == '{' && s + 2 < end && funsub_char((unsigned char)s[2])) {
@@ -2094,7 +2090,9 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
 static const char* compile_backtick(cwctx* c, const char* s, const char* end)
 {
         const char* q = scan_skip_bt(s, end);
-        const char* ce = (q > s + 1 && q <= end && q[-1] == '`') ? q - 1 : q;
+        if (!(q > s + 1 && q <= end && q[-1] == '`'))
+                perror_tok(c->p, &c->p->tok, "unexpected EOF while looking for matching ``'");
+        const char* ce = q - 1;
         strbuf b;
         sb_init(&b);
         for (const char* t = s + 1; t < ce; t++) {
@@ -2108,14 +2106,10 @@ static const char* compile_backtick(cwctx* c, const char* s, const char* end)
         char* code = sb_finish(&b);
         size_t close = 0;
         command* ast = NULL;
-        if (parse_sub_ast(c->p, code, strlen(code), 0, &close, 1, &ast)) {
-                word_part* part = cw_emit(c, WE_BACKTICK);
-                part->u.cmdsub.ast = ast;
-        } else {
-                word_part* part = cw_emit(c, WE_RAW);
-                part->u.raw.len = (size_t)(q - s);
-                part->u.raw.text = arena_strndup(c->p->a, s, part->u.raw.len);
-        }
+        if (!parse_sub_ast(c->p, code, strlen(code), 0, &close, 1, &ast))
+                perror_tok(c->p, &c->p->tok, "syntax error near unexpected end of file");
+        word_part* part = cw_emit(c, WE_BACKTICK);
+        part->u.cmdsub.ast = ast;
         free(code);
         return q;
 }
@@ -2142,11 +2136,7 @@ static const char* compile_procsub(cwctx* c, const char* s, const char* end)
                 part->u.procsub.ast = ast;
                 return s + close + 1;
         }
-        const char* q = scan_skip_group(s + 2, end, '(', ')');
-        word_part* part = cw_emit(c, WE_RAW);
-        part->u.raw.len = (size_t)(q - s);
-        part->u.raw.text = arena_strndup(c->p->a, s, part->u.raw.len);
-        return q;
+        perror_tok(c->p, &c->p->tok, "syntax error near unexpected end of file");
 }
 
 static void compile_range(cwctx* c, const char* s, const char* end)

@@ -3271,11 +3271,6 @@ static void expand_parts(expctx* e, word_part* parts)
                 case WE_TILDE:
                         expand_tilde_part(e, parts->u.tilde.text);
                         break;
-                case WE_RAW: {
-                        expctx sub = *e;
-                        expand_text(&sub, parts->u.raw.text, parts->u.raw.text + parts->u.raw.len);
-                        break;
-                }
                 }
                 e->in_dq = save;
         }
