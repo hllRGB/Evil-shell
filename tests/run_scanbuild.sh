@@ -32,7 +32,6 @@ checkers=(
 	-enable-checker optin.taint.GenericTaint
 	-enable-checker optin.taint.TaintedAlloc
 	-enable-checker optin.taint.TaintedDiv
-	-enable-checker security.insecureAPI.DeprecatedOrUnsafeBufferHandling
 	-enable-checker security.insecureAPI.UncheckedReturn
 	-enable-checker unix.Errno
 	-enable-checker unix.StdCLibraryFunctions

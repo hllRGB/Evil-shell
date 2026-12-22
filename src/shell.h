@@ -91,8 +91,8 @@ typedef struct trap_entry {
 } trap_entry;
 
 typedef struct shell {
-        var_scope* globals;
-        var_scope* scope;
+        var_scope* nonnull globals;
+        var_scope* nonnull scope;
 
         int last_status;
         pid_t last_bg_pid;

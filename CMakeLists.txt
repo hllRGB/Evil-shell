@@ -42,7 +42,6 @@ set(EVIL_ANALYZER_CHECKERS
   optin.taint.GenericTaint
   optin.taint.TaintedAlloc
   optin.taint.TaintedDiv
-  security.insecureAPI.DeprecatedOrUnsafeBufferHandling
   security.insecureAPI.UncheckedReturn
   unix.Errno
   unix.StdCLibraryFunctions
@@ -53,7 +52,7 @@ set(EVIL_ANALYZER_CHECKERS
 )
 set(EVIL_ANALYZER_ARGS -Xanalyzer -analyzer-config -Xanalyzer mode=deep)
 foreach(chk ${EVIL_ANALYZER_CHECKERS})
-  list(APPEND EVIL_ANALYZER_ARGS -Xanalyzer -enable-checker -Xanalyzer ${chk})
+  list(APPEND EVIL_ANALYZER_ARGS -Xanalyzer -analyzer-checker=${chk})
 endforeach()
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text

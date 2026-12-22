@@ -21,7 +21,7 @@ typedef struct brace_piece {
 } BRACE_PIECE_T;
 
 typedef struct brace_res {
-        BRACE_PIECE_T* v;
+        BRACE_PIECE_T* nonnull v;
         size_t n;
 } BRACE_RES_T;
 
@@ -300,7 +300,7 @@ static bool amble_has_comma(const char* s, size_t n)
 
 /* ------------------------------------------------------------------ 分配 */
 
-static void* br_alloc(BRACE_CTX_T* a, size_t size)
+static void* nonnull br_alloc(BRACE_CTX_T* a, size_t size)
 {
         return stalignalloc(a->ast, size, BR_ALIGN);
 }
@@ -309,7 +309,8 @@ static BRACE_RES_T* br_res_new(BRACE_CTX_T* a, size_t npieces)
 {
         BRACE_RES_T* r = br_alloc(a, sizeof(BRACE_RES_T));
         r->n = npieces;
-        r->v = npieces ? br_alloc(a, npieces * sizeof(BRACE_PIECE_T)) : (BRACE_PIECE_T*)NULL;
+        /* always allocate: v stays non-null even for an empty result */
+        r->v = br_alloc(a, (npieces ? npieces : 1) * sizeof(BRACE_PIECE_T));
         return r;
 }
 
