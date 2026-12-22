@@ -16,7 +16,6 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w);
 char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsigned char** nonnull qmask);
 char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned char** nonnull qmask);
 char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs);
-char* nonnull expand_heredoc(shell* nonnull sh, const char* nonnull body);
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text);
 /* assign value to name or name[sub], following namerefs */
 void assign_name_value(shell* nonnull sh, const char* nonnull name_with_sub, const char* nonnull value);

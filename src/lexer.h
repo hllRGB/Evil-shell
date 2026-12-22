@@ -123,6 +123,9 @@ typedef struct lexer {
         void* owner;
         size_t (*scan_cmdsub)(void* owner, size_t start);
         size_t (*scan_funsub)(void* owner, size_t start);
+        /* returns 1 when the word was alias-expanded: the lexer restarts
+         * at the (rewritten) current position */
+        int (*alias_check)(void* owner, size_t start, size_t end, int quoted);
 } lexer;
 
 void lexer_init(lexer* nonnull lx, arena* nonnull a, const char* nonnull input, size_t len);

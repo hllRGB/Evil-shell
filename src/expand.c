@@ -569,8 +569,6 @@ static void register_procsub_fd(shell* sh, int fd)
                 sh->procsub_fds[sh->procsub_n++] = fd;
 }
 
-static void expand_text(expctx* e, const char* p, const char* end);
-
 /* $- : the enabled flags in bash's table order */
 static char* option_string(shell* sh)
 {
@@ -1211,8 +1209,6 @@ static void append_pval(expctx* e, pval* v, int at, int star)
 static void check_nounset(expctx* e, const char* name, const char* inner, size_t n,
                           size_t op_start, pval* v, int at, int star);
 
-static void expand_param(expctx* e, const char* inner, size_t n, int terminated);
-
 static int top_level_colon(const char* s, size_t n, size_t from)
 {
         int depth = 0;
@@ -1253,23 +1249,17 @@ static int top_level_colon(const char* s, size_t n, size_t from)
 
 static char* oparg_string(expctx* e, word* argword, const char* fallback, size_t n)
 {
-        if (argword)
-                return expand_word_to_string_ir(e->sh, argword);
-        char* t = xstrndup(fallback, n);
-        char* r = expand_to_string(e->sh, t);
-        free(t);
-        return r;
+        (void)fallback;
+        (void)n;
+        return expand_word_to_string_ir(e->sh, argword);
 }
 
 static char* oparg_pattern(expctx* e, word* argword, const char* fallback, size_t n,
                            unsigned char** q)
 {
-        if (argword)
-                return expand_pattern_word(e->sh, argword, q);
-        char* t = xstrndup(fallback, n);
-        char* r = expand_pattern(e->sh, t, q);
-        free(t);
-        return r;
+        (void)fallback;
+        (void)n;
+        return expand_pattern_word(e->sh, argword, q);
 }
 
 /* convert one multibyte character (upper/lower); *adv = bytes consumed */
@@ -1580,9 +1570,6 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                                         expand_parts(e, argword->parts);
                                         if (argword->explicit_empty)
                                                 xf_mark_quoted(e->xf);
-                                } else {
-                                        expctx sub = *e;
-                                        expand_text(&sub, inner + i, inner + n);
                                 }
                                 e->force_dq = save_fdq;
                                 e->oparg = save_oparg;
@@ -1637,40 +1624,8 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                 unsigned char* q = NULL;
                 char* pat;
                 char* repl;
-                char* patraw = NULL;
-                if (argword) {
-                        pat = expand_pattern_word(sh, argword, &q);
-                        repl = replword ? expand_word_to_string_ir(sh, replword) : xstrdup("");
-                } else {
-                        /* split arg into pattern/replacement at first unescaped top-level '/' */
-                        size_t arglen = n - i;
-                        size_t split = SIZE_MAX;
-                        int depth = 0;
-                        for (size_t k = 0; k < arglen; k++) {
-                                char c = inner[i + k];
-                                if (c == '\\' && k + 1 < arglen) {
-                                        k++;
-                                        continue;
-                                }
-                                if (c == '[') {
-                                        depth++;
-                                } else if (c == ']') {
-                                        depth--;
-                                } else if (c == '/' && depth == 0) {
-                                        split = k;
-                                        break;
-                                }
-                        }
-                        const char* replraw = "";
-                        if (split == SIZE_MAX) {
-                                patraw = xstrndup(inner + i, arglen);
-                        } else {
-                                patraw = xstrndup(inner + i, split);
-                                replraw = inner + i + split + 1;
-                        }
-                        pat = expand_pattern(sh, patraw, &q);
-                        repl = expand_to_string(sh, replraw);
-                }
+                pat = expand_pattern_word(sh, argword, &q);
+                repl = replword ? expand_word_to_string_ir(sh, replword) : xstrdup("");
                 int global = op[1] == '/';
                 int mode = 0;
                 if (op[1] == '#')
@@ -1682,7 +1637,6 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                 free(pat);
                 free(q);
                 free(repl);
-                free(patraw);
                 return;
         }
 
@@ -1934,68 +1888,78 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
         }
 }
 
-static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
+/* expand a compiled ${...} part: the argument word comes from the IR */
+/* set -u: error on unset parameter unless an operator supplies a default */
+static void check_nounset(expctx* e, const char* name, const char* inner, size_t n,
+                          size_t op_start, pval* v, int at, int star)
+{
+        if (!e->sh->opt_nounset || v->n > 0 || at || star)
+                return;
+        char op[3] = {0};
+        if (inner)
+                sh_param_op(inner, n, op_start, op);
+        if (op[0] == '-' || op[0] == '=' || op[0] == '+' || (op[0] == ':' && op[1]))
+                return;
+        sh_error(e->sh, 127, "%s: unbound variable", name);
+}
+
+static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
+                      int* at, int* star)
 {
         shell* sh = e->sh;
-        if (!terminated)
-                sh_error(sh, 2, "bad substitution: `${%s'", inner);
-        pref r;
-        sh_param_parse(inner, n, &r);
-        if (n == 0)
-                sh_error(sh, 1, "bad substitution: ${}");
-        if (!r.name[0])
-                sh_error(sh, 1, "bad substitution: ${%s}", inner);
-        if (r.length && r.op_start < n) {
+        *at = *star = 0;
+        memset(v, 0, sizeof(*v));
+        if (r->length && r->op_start < n) {
                 char opx[3];
-                sh_param_op(inner, n, r.op_start, opx);
+                sh_param_op(inner, n, r->op_start, opx);
                 if (opx[0])
                         sh_error(sh, 1, "bad substitution: ${%s}", inner);
         }
-        int at = 0, star = 0;
         char* indirect_name = NULL;
 
-        if (r.indirect) {
-                if (r.has_sub && (!strcmp(r.sub, "@") || !strcmp(r.sub, "*"))) {
-                        var* v = var_find(sh->scope, r.name);
+        if (r->indirect) {
+                if (r->has_sub && (!strcmp(r->sub, "@") || !strcmp(r->sub, "*"))) {
+                        var* av = var_find(sh->scope, r->name);
                         pval keys = {0};
-                        if (v) {
-                                if (v->attrs & V_ASSOC) {
-                                        for (size_t k = 0; k < v->assoc_len; k++)
-                                                pval_push(&keys, v->assoc[k].key);
-                                } else if (v->attrs & V_ARRAY) {
+                        if (av) {
+                                if (av->attrs & V_ASSOC) {
+                                        for (size_t k = 0; k < av->assoc_len; k++)
+                                                pval_push(&keys, av->assoc[k].key);
+                                } else if (av->attrs & V_ARRAY) {
                                         var_array_iter it;
                                         intmax_t ai;
-                                        char* av;
-                                        var_array_iter_init(&it, v);
-                                        while (var_array_iter_next(&it, &ai, &av)) {
+                                        char* el;
+                                        var_array_iter_init(&it, av);
+                                        while (var_array_iter_next(&it, &ai, &el)) {
                                                 char buf[32];
                                                 snprintf(buf, sizeof(buf), "%jd", ai);
                                                 pval_push_idx(&keys, buf, ai);
                                         }
-                                } else if (v->value) {
+                                } else if (av->value) {
                                         /* scalar counts as a one-element array */
                                         pval_push(&keys, "0");
                                 }
                         }
-                        at = !strcmp(r.sub, "@");
-                        star = !at;
-                        append_pval(e, &keys, at, star);
+                        *at = !strcmp(r->sub, "@");
+                        *star = !*at;
+                        append_pval(e, &keys, *at, *star);
                         pval_free(&keys);
-                        return;
+                        return 1;
                 }
-                if (!r.has_sub && r.op_start < n && (inner[r.op_start] == '@' || inner[r.op_start] == '*') &&
-                    r.op_start + 1 == n) {
+                if (!r->has_sub && r->op_start < n &&
+                    (inner[r->op_start] == '@' || inner[r->op_start] == '*') &&
+                    r->op_start + 1 == n) {
                         pval names = {0};
-                        collect_prefix_names(sh, r.name, &names);
-                        at = inner[r.op_start] == '@';
-                        star = !at;
-                        append_pval(e, &names, at, star);
+                        collect_prefix_names(sh, r->name, &names);
+                        *at = inner[r->op_start] == '@';
+                        *star = !*at;
+                        append_pval(e, &names, *at, *star);
                         pval_free(&names);
-                        return;
+                        return 1;
                 }
                 /* ${!ref} on a nameref yields the final referenced name */
-                var* rawv = var_find_raw(sh->scope, r.name);
-                if (rawv && (rawv->attrs & V_NAMEREF) && !r.has_sub) {
+                var* rawv = var_find_raw(sh->scope, r->name);
+                if (rawv && (rawv->attrs & V_NAMEREF) && !r->has_sub) {
                         const char* nm = rawv->value ? rawv->value : "";
                         var* cur = rawv;
                         int guard = 0;
@@ -2017,30 +1981,30 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                         pval_push(&nv, nm);
                         append_pval(e, &nv, 0, 0);
                         pval_free(&nv);
-                        return;
+                        return 1;
                 }
                 /* indirect: value of name is the real name */
                 int a0, s0;
-                pval tmp = get_named(sh, r.name, r.has_sub ? r.sub : NULL, &a0, &s0);
+                pval tmp = get_named(sh, r->name, r->has_sub ? r->sub : NULL, &a0, &s0);
                 if (tmp.n > 0 && tmp.v[0][0])
                         indirect_name = xstrdup(tmp.v[0]);
                 pval_free(&tmp);
                 /* the inner subscript was consumed by the indirection */
-                r.has_sub = 0;
-                r.sub[0] = 0;
+                r->has_sub = 0;
+                r->sub[0] = 0;
                 if (!indirect_name) {
                         /* unset target: a command error (bash) */
-                        sh_cmd_error(sh, 1, "%s: invalid indirect expansion", r.name);
+                        sh_cmd_error(sh, 1, "%s: invalid indirect expansion", r->name);
                 }
                 /* ${!ref} where the value is name[sub] */
-                if (!r.has_sub) {
+                if (!r->has_sub) {
                         char* br = strchr(indirect_name, '[');
                         char* rb = br ? strrchr(br, ']') : NULL;
                         if (br && rb) {
                                 *rb = 0;
-                                snprintf(r.sub, sizeof(r.sub), "%s", br + 1);
+                                snprintf(r->sub, sizeof(r->sub), "%s", br + 1);
                                 *br = 0;
-                                r.has_sub = 1;
+                                r->has_sub = 1;
                         }
                 }
                 /* a name with spaces, slashes, ... is an error (bash) */
@@ -2050,52 +2014,30 @@ static void expand_param(expctx* e, const char* inner, size_t n, int terminated)
                         sh_cmd_error(sh, 1, "%s: invalid variable name", indirect_name);
         }
 
-        const char* name = indirect_name ? indirect_name : r.name;
-        pval v = get_named(sh, name, r.has_sub ? r.sub : NULL, &at, &star);
-        check_nounset(e, name, inner, n, r.op_start, &v, at, star);
+        const char* name = indirect_name ? indirect_name : r->name;
+        *v = get_named(sh, name, r->has_sub ? r->sub : NULL, at, star);
+        check_nounset(e, name, inner, n, r->op_start, v, *at, *star);
 
-        if (r.length) {
+        if (r->length) {
                 char* s;
-                if (at || star)
-                        s = itoa_s((intmax_t)v.n);
+                if (*at || *star)
+                        s = itoa_s((intmax_t)v->n);
                 else
-                        s = itoa_s((intmax_t)mb_str_len(v.n ? v.v[0] : ""));
+                        s = itoa_s((intmax_t)mb_str_len(v->n ? v->v[0] : ""));
                 xf_puts(e->xf, s, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
                 free(s);
-                pval_free(&v);
+                pval_free(v);
                 free(indirect_name);
-                return;
+                return 1;
         }
 
         /* operators need the original name for assignment side effects */
-        char save_name[sizeof(r.name)];
-        memcpy(save_name, r.name, sizeof(r.name));
         if (indirect_name)
-                snprintf(r.name, sizeof(r.name), "%s", indirect_name);
-
-        int emitted = 0;
-        apply_ops(e, &r, inner, n, NULL, NULL, &v, &at, &star, &emitted);
-        if (!emitted)
-                append_pval(e, &v, at, star);
-        pval_free(&v);
+                snprintf(r->name, sizeof(r->name), "%s", indirect_name);
         free(indirect_name);
-}
-
-/* expand a compiled ${...} part: the argument word comes from the IR */
-/* set -u: error on unset parameter unless an operator supplies a default */
-static void check_nounset(expctx* e, const char* name, const char* inner, size_t n,
-                          size_t op_start, pval* v, int at, int star)
-{
-        if (!e->sh->opt_nounset || v->n > 0 || at || star)
-                return;
-        char op[3] = {0};
-        if (inner)
-                sh_param_op(inner, n, op_start, op);
-        if (op[0] == '-' || op[0] == '=' || op[0] == '+' || (op[0] == ':' && op[1]))
-                return;
-        sh_error(e->sh, 127, "%s: unbound variable", name);
+        return 0;
 }
 
 static void expand_param_part(expctx* e, word_part* part)
@@ -2104,11 +2046,6 @@ static void expand_param_part(expctx* e, word_part* part)
                 sh_error(e->sh, 1, "bad substitution: ${}");
         if (!part->u.param.name || !part->u.param.name[0])
                 sh_error(e->sh, 1, "bad substitution: ${%s}", part->u.param.text);
-        if (part->u.param.length || part->u.param.indirect) {
-                /* length/indirect logic lives in the text path */
-                expand_param(e, part->u.param.text, part->u.param.len, 1);
-                return;
-        }
         pref r;
         memset(&r, 0, sizeof(r));
         if (part->u.param.name)
@@ -2117,12 +2054,15 @@ static void expand_param_part(expctx* e, word_part* part)
                 snprintf(r.sub, sizeof(r.sub), "%s", part->u.param.sub);
                 r.has_sub = 1;
         }
+        r.length = (int)part->u.param.length;
+        r.indirect = (int)part->u.param.indirect;
         r.op_start = part->u.param.op_start;
         r.arg_start = part->u.param.arg_start;
 
         int at = 0, star = 0;
-        pval v = get_named(e->sh, r.name, r.has_sub ? r.sub : NULL, &at, &star);
-        check_nounset(e, r.name, part->u.param.text, part->u.param.len, r.op_start, &v, at, star);
+        pval v = {0};
+        if (expand_ref(e, &r, part->u.param.text, part->u.param.len, &v, &at, &star))
+                return;
         int emitted = 0;
         apply_ops(e, &r, part->u.param.text, part->u.param.len, part->u.param.argword,
                   part->u.param.replword, &v, &at, &star, &emitted);
@@ -2132,79 +2072,6 @@ static void expand_param_part(expctx* e, word_part* part)
 }
 
 /* ================= dollar expansions ================= */
-
-/* $(<file) reads the file without forking a subshell (bash optimization).
- * Returns NULL if the text is not a pure input redirection. */
-static char* try_read_file_subst(shell* sh, const char* text)
-{
-        const char* p = text;
-        while (*p == ' ' || *p == '\t' || *p == '\n')
-                p++;
-        while (isdigit((unsigned char)*p))
-                p++;
-        if (*p != '<')
-                return NULL;
-        p++;
-        while (*p == ' ' || *p == '\t' || *p == '\n')
-                p++;
-        const char* end = p + strlen(p);
-        while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n'))
-                end--;
-        if (end == p)
-                return NULL;
-        for (const char* t = p; t < end; t++) {
-                char c = *t;
-                if (c == '\\' && t + 1 < end) {
-                        t++;
-                        continue;
-                }
-                if (c == '\'' || c == '"') {
-                        const char* r = (c == '\'') ? scan_skip_sq(t, end) : scan_skip_dq(t, end);
-                        t = r - 1;
-                        continue;
-                }
-                if ((c == '<' || c == '>') && t + 1 < end && t[1] == '(') {
-                        /* process substitution is a valid redirect target */
-                        t = scan_skip_group(t + 2, end, '(', ')') - 1;
-                        continue;
-                }
-                if (c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '|' || c == '&' ||
-                    c == '>' || c == '<' || c == '(' || c == ')')
-                        return NULL;
-        }
-        char* raw = xstrndup(p, (size_t)(end - p));
-        strvec v;
-        sv_init(&v);
-        expand_word(sh, raw, XF_TILDE, &v);
-        free(raw);
-        if (v.len != 1) {
-                sv_free(&v);
-                return NULL;
-        }
-        int fd = open(v.v[0], O_RDONLY);
-        sv_free(&v);
-        if (fd < 0) {
-                sh->subst_status = 1;
-                return xstrdup("");
-        }
-        strbuf b;
-        sb_init(&b);
-        char buf[4096];
-        for (;;) {
-                ssize_t n = read(fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
-        close(fd);
-        char* r = sb_finish(&b);
-        size_t len = strlen(r);
-        while (len && r[len - 1] == '\n')
-                r[--len] = 0;
-        return r;
-}
 
 static void expand_arith_part(expctx* e, const char* text, size_t len)
 {
@@ -2228,313 +2095,6 @@ static void expand_arith_part(expctx* e, const char* text, size_t len)
         if (e->in_dq)
                 xf_mark_quoted(e->xf);
         free(s);
-}
-
-static const char* expand_dollar(expctx* e, const char* p, const char* end)
-{
-        shell* sh = e->sh;
-        if (p + 1 >= end) {
-                xf_putc(e->xf, '$', e->in_dq);
-                return p + 1;
-        }
-        char n = p[1];
-
-        if (n == '[') {
-                /* $[expr]: the old arithmetic expansion syntax */
-                const char* close = scan_skip_group(p + 2, end, '[', ']');
-                if (close == end && end[-1] != ']') {
-                        xf_putc(e->xf, '$', e->in_dq);
-                        return p + 1;
-                }
-                expand_arith_part(e, p + 2, (size_t)(close - p - 3));
-                return close;
-        }
-        if (n == '(') {
-                if (p + 2 < end && p[2] == '(') {
-                        const char* close = scan_dparen_end(p + 3, end);
-                        if (!close) {
-                                xf_putc(e->xf, '$', e->in_dq);
-                                return p + 1;
-                        }
-                        expand_arith_part(e, p + 3, (size_t)(close - p - 3));
-                        return close + 2;
-                }
-                const char* close = scan_skip_group(p + 2, end, '(', ')');
-                size_t tlen = close > p + 2 ? (size_t)(close - p - 3) : 0;
-                char* text = xstrndup(p + 2, tlen);
-                char* fast = try_read_file_subst(sh, text);
-                char* res = fast ? fast : (sh->cmdsub ? sh->cmdsub(sh, text) : xstrdup(""));
-                free(text);
-                xf_puts(e->xf, res, e->in_dq);
-                if (e->in_dq)
-                        xf_mark_quoted(e->xf);
-                free(res);
-                return close;
-        }
-        if (n == '{') {
-                const char* close = p + 2;
-                /* find matching } */
-                int depth = 0;
-                while (close < end) {
-                        if (*close == '\\' && close + 1 < end) {
-                                close += 2;
-                                continue;
-                        }
-                        if (*close == '\'' || *close == '"') {
-                                const char* q = (*close == '\'') ? scan_skip_sq(close, end) : scan_skip_dq(close, end);
-                                close = q;
-                                continue;
-                        }
-                        if (*close == '$' && close + 1 < end && (*close == '{' || *close == '(')) {
-                                close = scan_skip_dollar(close, end);
-                                continue;
-                        }
-                        if (*close == '{')
-                                depth++;
-                        else if (*close == '}') {
-                                if (depth == 0)
-                                        break;
-                                depth--;
-                        }
-                        close++;
-                }
-                int terminated = close < end;
-                if (terminated && p + 2 < end && funsub_char((unsigned char)p[2])) {
-                        /* ${ command; }: command substitution */
-                        size_t ioff = p[2] == '|' ? 3 : 2;
-                        char* text = xstrndup(p + ioff, (size_t)(close - (p + ioff)));
-                        char* res = sh->cmdsub ? sh->cmdsub(sh, text) : xstrdup("");
-                        free(text);
-                        xf_puts(e->xf, res, e->in_dq);
-                        if (e->in_dq)
-                                xf_mark_quoted(e->xf);
-                        free(res);
-                        return close + 1;
-                }
-                char* inner = xstrndup(p + 2, (size_t)(close - p - 2));
-                expand_param(e, inner, strlen(inner), terminated);
-                free(inner);
-                return terminated ? close + 1 : close;
-        }
-        if (n == '\'' && !e->in_dq) {
-                const char* q;
-                char* s = ansi_c_decode(p + 2, end, &q);
-                xf_puts(e->xf, s, 1);
-                xf_mark_quoted(e->xf);
-                free(s);
-                return q;
-        }
-        if (n == '"' && !e->in_dq) {
-                const char* q = scan_skip_dq(p + 1, end);
-                const char* ce = (q > p + 2 && q <= end && q[-1] == '"') ? q - 1 : q;
-                expctx sub = *e;
-                sub.in_dq = 1;
-                expand_text(&sub, p + 2, ce);
-                if (ce == p + 2)
-                        xf_mark_quoted(e->xf);
-                return q;
-        }
-        if (n == '#' || n == '?' || n == '$' || n == '!' || n == '-' || n == '*' || n == '@') {
-                char name[2] = {n, 0};
-                int at = 0, star = 0;
-                pval v = get_named(sh, name, NULL, &at, &star);
-                append_pval(e, &v, at, star);
-                pval_free(&v);
-                return p + 2;
-        }
-        if (isdigit((unsigned char)n)) {
-                char name[2] = {n, 0};
-                int at = 0, star = 0;
-                pval v = get_named(sh, name, NULL, &at, &star);
-                append_pval(e, &v, at, star);
-                pval_free(&v);
-                return p + 2;
-        }
-        if (isalpha((unsigned char)n) || n == '_') {
-                const char* q = p + 1;
-                while (q < end && (isalnum((unsigned char)*q) || *q == '_'))
-                        q++;
-                char* name = xstrndup(p + 1, (size_t)(q - p - 1));
-                int at = 0, star = 0;
-                pval v = get_named(sh, name, NULL, &at, &star);
-                check_nounset(e, name, NULL, 0, 0, &v, at, star);
-                append_pval(e, &v, at, star);
-                pval_free(&v);
-                free(name);
-                return q;
-        }
-        xf_putc(e->xf, '$', e->in_dq);
-        return p + 1;
-}
-
-/* backtick command substitution */
-static const char* expand_backtick(expctx* e, const char* p, const char* end)
-{
-        const char* q = scan_skip_bt(p, end);
-        const char* ce = (q > p + 1 && q <= end && q[-1] == '`') ? q - 1 : q;
-        strbuf b;
-        sb_init(&b);
-        for (const char* t = p + 1; t < ce; t++) {
-                if (*t == '\\' && t + 1 < ce && (t[1] == '$' || t[1] == '`' || t[1] == '\\')) {
-                        sb_putc(&b, t[1]);
-                        t++;
-                } else {
-                        sb_putc(&b, *t);
-                }
-        }
-        char* text = sb_finish(&b);
-        char* res = e->sh->cmdsub ? e->sh->cmdsub(e->sh, text) : xstrdup("");
-        free(text);
-        xf_puts(e->xf, res, e->in_dq);
-        if (e->in_dq)
-                xf_mark_quoted(e->xf);
-        free(res);
-        return q;
-}
-
-static int try_tilde(expctx* e, const char** pp, const char* end)
-{
-        const char* p = *pp;
-        const char* q = p + 1;
-        while (q < end && *q != '/' && *q != ':')
-                q++;
-        char* user = xstrndup(p + 1, (size_t)(q - p - 1));
-        const char* home = NULL;
-        if (!*user)
-                home = var_get_str(e->sh->scope, "HOME");
-        else if (!strcmp(user, "+"))
-                home = var_get_str(e->sh->scope, "PWD");
-        else if (!strcmp(user, "-"))
-                home = var_get_str(e->sh->scope, "OLDPWD");
-        else {
-                struct passwd* pw = getpwnam(user);
-                if (pw)
-                        home = pw->pw_dir;
-        }
-        free(user);
-        if (!home)
-                return 0;
-        xf_puts(e->xf, home, 1);
-        *pp = q;
-        return 1;
-}
-
-static void expand_text(expctx* e, const char* p, const char* end)
-{
-        if (e->depth > 64) {
-                sh_error(e->sh, 1, "expression recursion level exceeded");
-                return;
-        }
-        while (p < end) {
-                char c = *p;
-                if (c == '\\') {
-                        if (p + 1 >= end) {
-                                xf_putc(e->xf, '\\', e->in_dq);
-                                p++;
-                                continue;
-                        }
-                        char n = p[1];
-                        if (n == '\n') {
-                                p += 2;
-                                continue;
-                        }
-                        if (e->in_dq) {
-                                if (n == '$' || n == '`' || n == '"' || n == '\\') {
-                                        xf_putc(e->xf, n, 1);
-                                        p += 2;
-                                } else {
-                                        xf_putc(e->xf, '\\', 1);
-                                        p++;
-                                }
-                        } else {
-                                xf_putc(e->xf, n, 1);
-                                p += 2;
-                        }
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (!e->in_dq && c == '\'') {
-                        const char* q = scan_skip_sq(p, end);
-                        const char* ce = (q > p + 1 && q <= end && q[-1] == '\'') ? q - 1 : q;
-                        for (const char* t = p + 1; t < ce; t++)
-                                xf_putc(e->xf, *t, 1);
-                        xf_mark_quoted(e->xf);
-                        p = q;
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (c == '"') {
-                        const char* q = scan_skip_dq(p, end);
-                        const char* ce = (q > p + 1 && q <= end && q[-1] == '"') ? q - 1 : q;
-                        expctx sub = *e;
-                        sub.in_dq = 1;
-                        sub.depth = e->depth + 1;
-                        expand_text(&sub, p + 1, ce);
-                        if (ce == p + 1)
-                                xf_mark_quoted(e->xf);
-                        p = q;
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (c == '`') {
-                        p = expand_backtick(e, p, end);
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (c == '$') {
-                        p = expand_dollar(e, p, end);
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (!e->in_dq && !e->no_procsub && (c == '<' || c == '>') && p + 1 < end && p[1] == '(') {
-                        const char* q = scan_skip_group(p + 2, end, '(', ')');
-                        size_t tlen = q > p + 2 ? (size_t)(q - p - 3) : 0;
-                        char* text = xstrndup(p + 2, tlen);
-                        int rfd = -1, wfd = -1;
-                        int fds[2];
-                        if (pipe(fds) == 0) {
-                                if (c == '<') {
-                                        rfd = fds[0];
-                                        wfd = fds[1];
-                                } else {
-                                        rfd = fds[1];
-                                        wfd = fds[0];
-                                }
-                                /* for <(...): child writes to pipe write end; parent reads
-                                 * for >(...): child reads from pipe read end; parent writes */
-                                int child_out = (c == '<') ? fds[1] : -1;
-                                int child_in = (c == '>') ? fds[0] : -1;
-                                if (e->sh->spawn_text)
-                                        e->sh->spawn_text(e->sh, text, child_in, child_out);
-                                if (c == '<')
-                                        close(fds[1]);
-                                else
-                                        close(fds[0]);
-                                register_procsub_fd(e->sh, c == '<' ? fds[0] : fds[1]);
-                        }
-                        char buf[64];
-                        snprintf(buf, sizeof(buf), "/dev/fd/%d", c == '<' ? rfd : wfd);
-                        xf_puts(e->xf, buf, 1);
-                        free(text);
-                        p = q;
-                        e->tilde_next = 0;
-                        continue;
-                }
-                if (!e->in_dq && c == '~' && e->tilde_next) {
-                        if (try_tilde(e, &p, end)) {
-                                e->tilde_next = 0;
-                                continue;
-                        }
-                }
-                /* 2 = literal source text: glob-active but never split */
-                xf_putc(e->xf, c,
-                        (e->in_dq || e->force_dq) ? 1 : (e->oparg ? 0 : 2));
-                if (e->assign_mode && (c == ':' || c == '='))
-                        e->tilde_next = 1;
-                else
-                        e->tilde_next = 0;
-                p++;
-        }
 }
 
 /* ================= splitting / globbing ================= */
@@ -3466,44 +3026,4 @@ void assign_name_value(shell* sh, const char* nref, const char* value)
         }
         free(rsub);
         free(name);
-}
-
-char* expand_heredoc(shell* sh, const char* body)
-{
-        xfields xf = {0};
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 1, .depth = 0};
-        const char* p = body;
-        const char* end = body + strlen(body);
-        while (p < end) {
-                if (*p == '\\') {
-                        if (p + 1 < end) {
-                                char n = p[1];
-                                if (n == '$' || n == '`' || n == '\\') {
-                                        xf_putc(&xf, n, 1);
-                                        p += 2;
-                                        continue;
-                                }
-                                if (n == '\n') {
-                                        p += 2;
-                                        continue;
-                                }
-                        }
-                        xf_putc(&xf, '\\', 1);
-                        p++;
-                        continue;
-                }
-                if (*p == '`') {
-                        p = expand_backtick(&e, p, end);
-                        continue;
-                }
-                if (*p == '$') {
-                        p = expand_dollar(&e, p, end);
-                        continue;
-                }
-                xf_putc(&xf, *p, 1);
-                p++;
-        }
-        char* r = join_vals_all(&xf);
-        xf_free(&xf);
-        return r;
 }

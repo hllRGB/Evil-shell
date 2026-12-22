@@ -1246,7 +1246,7 @@ static int apply_redirects(shell* sh, redirect* r, redir_save* sv)
                         } else if (r->hdoc_ir)
                                 body = expand_word_to_string_ir(sh, r->hdoc_ir);
                         else
-                                body = expand_heredoc(sh, r->hdoc_body ? r->hdoc_body : "");
+                                body = xstrdup(""); /* resolve always sets IR or error */
                         target = target < 0 ? 0 : target;
                         save_fd(sv, target);
                         fd = memfd_content(body);

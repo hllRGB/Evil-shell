@@ -1955,7 +1955,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 sub_cache_rewind(p, cache_n);
                 return 0;
         }
-        *close_out = inner_off + sp.tok.start;
+        *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
         return 1;
 }
@@ -1989,7 +1989,7 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
                 sub_cache_rewind(p, cache_n);
                 return 0;
         }
-        *close_out = inner_off + sp.tok.start;
+        *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
         return 1;
 }

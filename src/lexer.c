@@ -596,6 +596,9 @@ static token lexer_next_impl(lexer* lx, token_mask lexer_mask, token_mask term_m
                         lx->expect_hd_strip = 0;
                         return tok; /* a heredoc delimiter is never a keyword */
                 }
+                if (lx->alias_check &&
+                    lx->alias_check(lx->owner, start, start + wlen, tok.quoted))
+                        continue; /* input rewritten: restart at the same spot */
                 if (!tok.quoted) {
                         for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
                                 token_type kt = keywords[i].tok;
