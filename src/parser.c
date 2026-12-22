@@ -13,7 +13,7 @@ typedef struct stopset {
  * plain WORDs until their construct opts in */
 #define TOK_CMD_START                                                       \
         (TOK_IF | TOK_WHILE | TOK_UNTIL | TOK_FOR | TOK_SELECT | TOK_CASE | \
-         TOK_LBRACE)
+         TOK_LBRACE | TOK_COND_START | TOK_TIME | TOK_BANG)
 
 /* positions that only ever hold a word: no keyword is classified there
  * (name, case subject/pattern, heredoc-free redirect target, ...) */
@@ -1133,6 +1133,39 @@ static command* parse_coproc(parser* p)
         return c;
 }
 
+static command* parse_time(parser* p)
+{
+        advance(p); /* time */
+        int posix = 0;
+        int time_opt = 0;
+        for (;;) {
+                if (is_word(&p->tok, "-p") && !time_opt) {
+                        posix = 1;
+                        time_opt = 1;
+                        advance(p);
+                        continue;
+                }
+                if (is_word(&p->tok, "--")) {
+                        /* bash: -- also selects posix format */
+                        posix = 1;
+                        advance(p);
+                        break;
+                }
+                break;
+        }
+        /* repeated time prefixes time the pipeline once */
+        while (p->tok.type == TOK_TIME)
+                advance(p);
+        command* c = new_cmd(p, CMD_TIME);
+        c->u.time_cmd.posix = posix;
+        if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
+            p->tok.type == TOK_AMP || p->tok.type == TOK_EOF)
+                c->u.time_cmd.cmd = NULL;
+        else
+                c->u.time_cmd.cmd = parse_pipeline(p);
+        return c;
+}
+
 static command* parse_command(parser* p)
 {
         if (p->tok.type == TOK_LEX_ERROR)
@@ -1174,52 +1207,23 @@ static command* parse_command_impl(parser* p)
                 return parse_case(p);
         case TOK_LBRACE:
                 return parse_group(p);
+        case TOK_COND_START:
+                return parse_cond(p);
+        case TOK_TIME:
+                return parse_time(p);
         case TOK_WORD: {
                 const char* w = p->tok.text;
-                if (word_is(w, "[["))
-                        return parse_cond(p);
                 if (word_is(w, "function"))
                         return parse_function_keyword(p);
                 if (word_is(w, "coproc"))
                         return parse_coproc(p);
-                if (word_is(w, "time")) {
-                        advance(p);
-                        int posix = 0;
-                        int time_opt = 0;
-                        for (;;) {
-                                if (is_word(&p->tok, "-p") && !time_opt) {
-                                        posix = 1;
-                                        time_opt = 1;
-                                        advance(p);
-                                        continue;
-                                }
-                                if (is_word(&p->tok, "--")) {
-                                        /* bash: -- also selects posix format */
-                                        posix = 1;
-                                        advance(p);
-                                        break;
-                                }
-                                break;
-                        }
-                        /* repeated time prefixes time the pipeline once */
-                        while (is_word(&p->tok, "time"))
-                                advance(p);
-                        command* c = new_cmd(p, CMD_TIME);
-                        c->u.time_cmd.posix = posix;
-                        if (p->tok.type == TOK_NEWLINE || p->tok.type == TOK_SEMI ||
-                            p->tok.type == TOK_AMP || p->tok.type == TOK_EOF)
-                                c->u.time_cmd.cmd = NULL;
-                        else
-                                c->u.time_cmd.cmd = parse_pipeline(p);
-                        return c;
-                }
                 if (word_is(w, "then") || word_is(w, "else") || word_is(w, "elif") ||
                     word_is(w, "fi") || word_is(w, "do") || word_is(w, "done") ||
                     word_is(w, "esac") || word_is(w, "}"))
                         perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
                 /* function definition: name ( ) */
                 token_mask save_lex = p->lexer_mask;
-                p->lexer_mask |= TOK_RPAREN; /* `()' of the definition */
+                p->lexer_mask = TOK_WORD_POS; /* do not classify keywords here */
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && strchr(w, '=') == NULL) {
                         /* only if it looks like a plain name */
@@ -1237,6 +1241,7 @@ static command* parse_command_impl(parser* p)
                                 advance(p); /* ( */
                                 if (p->tok.type != TOK_RPAREN)
                                         perror_tok(p, &p->tok, "unexpected %s after function name", tok_name(&p->tok));
+                                p->lexer_mask = save_lex;
                                 advance(p);
                                 skip_newlines(p);
                                 size_t bstart = p->tok.start;
@@ -1247,7 +1252,6 @@ static command* parse_command_impl(parser* p)
                                 c->u.func.body = body;
                                 c->u.func.src_text = capture_span(p, fstart, p->tok.start);
                                 c->u.func.body_text = capture_span(p, bstart, p->tok.start);
-                                p->lexer_mask = save_lex;
                                 return c;
                         }
                 }
@@ -1262,7 +1266,7 @@ static command* parse_command_impl(parser* p)
 static command* parse_pipeline(parser* p)
 {
         int negate = 0, bangs = 0;
-        while (is_word(&p->tok, "!")) {
+        while (p->tok.type == TOK_BANG) {
                 negate = !negate;
                 bangs++;
                 advance(p);
@@ -1304,7 +1308,7 @@ static command* parse_pipeline(parser* p)
                 amp[n - 1] = (unsigned char)is_amp;
                 advance(p);
                 skip_newlines(p);
-                if (is_word(&p->tok, "!"))
+                if (p->tok.type == TOK_BANG)
                         perror_tok(p, &p->tok,
                                    "syntax error near unexpected token %s",
                                    tok_name(&p->tok));
