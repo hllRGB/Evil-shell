@@ -417,10 +417,16 @@ int main(int argc, char** argv)
                 sh.argc = argc - i;
         }
 
-        sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
+        if (sh.shopt_extdebug)
+                sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
         if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
                 interactive = 1;
         sh.interactive = interactive;
+        if (interactive && !var_find(sh.globals, "PS1")) {
+                /* bash only gives PS1 a default in interactive shells */
+                var* ps1 = var_create(sh.globals, "PS1");
+                ps1->value = xstrdup("\\s-\\v\\$ ");
+        }
         if (interactive && sh.opt_monitor == 0)
                 sh.opt_monitor = 1; /* bash enables job control interactively */
 

@@ -13,7 +13,7 @@ enum { EXN_NONE = 0,
        EXN_CONTINUE,
        EXN_ERREXIT,
        EXN_FATAL,
-       EXN_CMDERR,
+       EXN_EXPAND, /* expansion error: discard the command (bash) */
        EXN_ARITH,
        EXN_ABORT };
 
@@ -104,6 +104,8 @@ typedef struct shell {
         char* argv0;
         char** argv; /* positional parameters */
         int argc;
+        char** argv_alloc;    /* owned base of argv (NULL when borrowed) */
+        size_t argv_alloc_len; /* entries in argv_alloc, including the NULL */
         char** saved_argv;
         int saved_argc;
 
@@ -167,6 +169,7 @@ typedef struct shell {
         int mode_s;            /* -s / stdin input */
         char* logical_pwd;     /* $PWD as tracked internally (pwd -L) */
         int shopt_extdebug;
+        int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
         int shopt_xpg_echo;
         int shopt_execfail;
         int shopt_shift_verbose;
@@ -208,7 +211,7 @@ typedef struct shell {
 /* implemented in exec.c: print error and abort current command */
 void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
 /* like sh_error but only aborts the current command, not the shell */
-void sh_cmd_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
 /* arithmetic error: aborts the current input unit (bash semantics) */
 void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...) PRINTF_FMT(2, 3);
 

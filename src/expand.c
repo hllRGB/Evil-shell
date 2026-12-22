@@ -695,9 +695,11 @@ static pval get_named(shell* sh, const char* name, const char* sub, int* at, int
 {
         pval r = {0};
         *at = *star = 0;
+        /* bash initializes the BASH_ARGC/BASH_ARGV main frame lazily on the
+         * first top-level read when extdebug is off */
         if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
-            !sh->shopt_extdebug)
-                return r; /* only available with extdebug (bash) */
+            !sh->shopt_extdebug && sh->func_depth == 0 && !sh->args_seeded)
+                sh_args_init(sh);
         if (sub) {
                 if (!strcmp(sub, "@"))
                         *at = 1;
@@ -1837,11 +1839,14 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                         pval_push_owned(v, res);
                         return;
                 }
+                /* an invalid transform only errors when the parameter has a
+                 * value (bash: `${unset@Z}` is silently empty) */
+                if (v->n > 0 && !strchr("QEUuL", op[1]))
+                        sh_expand_error(sh, 1, "bad substitution: ${%s}", inner);
                 for (size_t k = 0; k < v->n; k++) {
                         char* s = v->v[k];
                         char* ns = NULL;
-                        switch (op[1]) {
-                        case 'Q': {
+                        switch (op[1]) {                        case 'Q': {
                                 int ctrl = 0;
                                 for (const char* sp = s; *sp; sp++)
                                         if ((unsigned char)*sp < 0x20 || *sp == 0x7f) {
@@ -1900,7 +1905,7 @@ static void check_nounset(expctx* e, const char* name, const char* inner, size_t
                 sh_param_op(inner, n, op_start, op);
         if (op[0] == '-' || op[0] == '=' || op[0] == '+' || (op[0] == ':' && op[1]))
                 return;
-        sh_error(e->sh, 127, "%s: unbound variable", name);
+        sh_error(e->sh, 1, "%s: unbound variable", name);
 }
 
 static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
@@ -1909,11 +1914,16 @@ static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
         shell* sh = e->sh;
         *at = *star = 0;
         memset(v, 0, sizeof(*v));
-        if (r->length && r->op_start < n) {
+        if (r->op_start < n) {
                 char opx[3];
                 sh_param_op(inner, n, r->op_start, opx);
-                if (opx[0])
-                        sh_error(sh, 1, "bad substitution: ${%s}", inner);
+                /* ${!prefix*} / ${!prefix@}: name listing, not an operator */
+                int names = r->indirect && !r->has_sub && r->op_start + 1 == n &&
+                            (inner[r->op_start] == '@' || inner[r->op_start] == '*');
+                if (!opx[0] && !names)
+                        sh_expand_error(sh, 1, "bad substitution: ${%s}", inner);
+                if (r->length && opx[0])
+                        sh_expand_error(sh, 1, "bad substitution: ${%s}", inner);
         }
         char* indirect_name = NULL;
 
@@ -1994,7 +2004,7 @@ static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
                 r->sub[0] = 0;
                 if (!indirect_name) {
                         /* unset target: a command error (bash) */
-                        sh_cmd_error(sh, 1, "%s: invalid indirect expansion", r->name);
+                        sh_expand_error(sh, 1, "%s: invalid indirect expansion", r->name);
                 }
                 /* ${!ref} where the value is name[sub] */
                 if (!r->has_sub) {
@@ -2011,7 +2021,7 @@ static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
                 if (strspn(indirect_name,
                            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
                            "0123456789_@*#?$!") != strlen(indirect_name))
-                        sh_cmd_error(sh, 1, "%s: invalid variable name", indirect_name);
+                        sh_expand_error(sh, 1, "%s: invalid variable name", indirect_name);
         }
 
         const char* name = indirect_name ? indirect_name : r->name;
@@ -2043,9 +2053,9 @@ static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
 static void expand_param_part(expctx* e, word_part* part)
 {
         if (part->u.param.len == 0)
-                sh_error(e->sh, 1, "bad substitution: ${}");
+                sh_expand_error(e->sh, 1, "bad substitution: ${}");
         if (!part->u.param.name || !part->u.param.name[0])
-                sh_error(e->sh, 1, "bad substitution: ${%s}", part->u.param.text);
+                sh_expand_error(e->sh, 1, "bad substitution: ${%s}", part->u.param.text);
         pref r;
         memset(&r, 0, sizeof(r));
         if (part->u.param.name)
@@ -2654,7 +2664,7 @@ void expand_word(shell* sh, const char* text, int flags, strvec* out)
         word* w = compile_runtime_word(sh, &a, text, wflags, &ok);
         if (!ok) {
                 arena_destroy(&a);
-                sh_error(sh, 1, "bad substitution: %s", text);
+                sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return;
         }
         expand_word_ir(sh, w, flags, out);
@@ -2926,7 +2936,7 @@ char* expand_pattern(shell* sh, const char* text, unsigned char** qmask)
         word* w = compile_runtime_word(sh, &a, text, 0, &ok);
         if (!ok) {
                 arena_destroy(&a);
-                sh_error(sh, 1, "bad substitution: %s", text);
+                sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
         if (!w->parts) {
@@ -2966,7 +2976,7 @@ char* expand_assignment_value(shell* sh, const char* rhs)
         word* w = compile_runtime_word(sh, &a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
         if (!ok) {
                 arena_destroy(&a);
-                sh_error(sh, 1, "bad substitution: %s", rhs);
+                sh_expand_error(sh, 1, "bad substitution: %s", rhs);
                 return xstrdup("");
         }
         char* r = expand_word_to_string_ir(sh, w);
@@ -2983,7 +2993,7 @@ char* expand_to_string(shell* sh, const char* text)
         word* w = compile_runtime_word(sh, &a, text, 0, &ok);
         if (!ok) {
                 arena_destroy(&a);
-                sh_error(sh, 1, "bad substitution: %s", text);
+                sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
         char* r = expand_word_to_string_ir(sh, w);
@@ -3021,6 +3031,9 @@ void assign_name_value(shell* sh, const char* nref, const char* value)
                         int err = 0;
                         char* se = expand_to_string(sh, eff);
                         intmax_t idx = arith_eval(sh, se, &err);
+                        if (err)
+                                sh_arith_error(sh, "%s: %s", se,
+                                               err == 2 ? "division by 0" : "arithmetic syntax error");
                         free(se);
                         if (idx < 0)
                                 idx += var_array_max(v) + 1;

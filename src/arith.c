@@ -267,6 +267,11 @@ static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_asso
                 if (idx == 0)
                         s = v->value;
         } else if (has_idx || (v->attrs & V_ARRAY)) {
+                if (has_idx && idx < 0) {
+                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : -1;
+                        if (idx + max + 1 < 0)
+                                warnx_("%s: bad array subscript", v->name);
+                }
                 s = var_array_get(v, idx);
         } else if (v->attrs & V_ASSOC) {
                 s = var_assoc_get(v, "0");
@@ -280,6 +285,11 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
 {
         if (a->noeval)
                 return;
+        /* a negative subscript out of range does not create the variable */
+        if (!l->v && l->name && l->has_idx && !l->is_assoc && l->idx < 0) {
+                warnx_("%.*s[%jd]: bad array subscript", (int)l->name_len, l->name, l->idx);
+                return;
+        }
         if (!l->v && l->name) {
                 char nbuf[256];
                 size_t n = l->name_len < sizeof(nbuf) - 1 ? l->name_len
@@ -304,14 +314,24 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
         } else if (l->has_idx || (v->attrs & (V_ARRAY | V_ASSOC))) {
                 /* a subscripted assignment always makes an array (bash) */
                 intmax_t i = l->idx;
+                if (i < 0) {
+                        /* a scalar still has element 0 for writes (bash) */
+                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : 0;
+                        i += max + 1;
+                }
                 if (i < 0)
-                        i += var_array_max(v) + 1;
-                if (i < 0)
-                        return; /* out of range: no write (bash: bad subscript) */
-                if (v->attrs & V_ASSOC)
-                        var_assoc_set(v, buf, buf); /* unusual path */
-                else
+                        return; /* the read of the element already warned */
+                if (!(v->attrs & (V_ARRAY | V_ASSOC)) && !l->has_idx) {
+                        /* plain assignment to a scalar */
+                        free(v->value);
+                        v->value = xstrdup(buf);
+                } else if (v->attrs & V_ASSOC) {
+                        /* no subscript on an associative variable: key "0" */
+                        var_assoc_set(v, l->has_idx ? buf : "0", buf);
+                } else {
+                        /* an explicit subscript always makes an array (bash) */
                         var_array_set(v, (size_t)i, buf);
+                }
         } else {
                 free(v->value);
                 v->value = xstrdup(buf);
@@ -510,6 +530,23 @@ static intmax_t ipow(intmax_t b, intmax_t e)
         return r;
 }
 
+/* shift count the way the hardware/bash does: only the low bits count.
+ * Masking keeps the C operation defined for negative or huge counts. */
+static unsigned shift_count(intmax_t n)
+{
+        return (unsigned)n & (unsigned)(sizeof(intmax_t) * CHAR_BIT - 1);
+}
+
+static intmax_t shift_left(intmax_t l, intmax_t r)
+{
+        return (intmax_t)((uintmax_t)l << shift_count(r));
+}
+
+static intmax_t shift_right(intmax_t l, intmax_t r)
+{
+        return l >> shift_count(r);
+}
+
 static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
 {
         switch (c0) {
@@ -547,11 +584,11 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                 return (intmax_t)((uintmax_t)l - (uintmax_t)r);
         case '<':
                 if (c1 == '<')
-                        return (intmax_t)((uintmax_t)l << r);
+                        return shift_left(l, r);
                 return c1 == '=' ? l <= r : l < r;
         case '>':
                 if (c1 == '>')
-                        return l >> r;
+                        return shift_right(l, r);
                 return c1 == '=' ? l >= r : l > r;
         case '=':
                 return l == r;
@@ -683,14 +720,15 @@ static aval a_assign(ap* a)
                 if (!strcmp(op, "=")) {
                         nv = r.val;
                 } else if (!strcmp(op, "+=")) {
-                        nv = l.val + r.val;
+                        nv = (intmax_t)((uintmax_t)l.val + (uintmax_t)r.val);
                 } else if (!strcmp(op, "-=")) {
-                        nv = l.val - r.val;
+                        nv = (intmax_t)((uintmax_t)l.val - (uintmax_t)r.val);
                 } else if (!strcmp(op, "*=")) {
-                        nv = l.val * r.val;
+                        nv = (intmax_t)((uintmax_t)l.val * (uintmax_t)r.val);
                 } else if (!strcmp(op, "/=")) {
                         if (r.val == 0) {
-                                a->err = 1;
+                                if (!a->err && !a->noeval)
+                                        a->err = 2; /* division by 0 */
                                 nv = 0;
                         } else if (l.val == INTMAX_MIN && r.val == -1) {
                                 nv = INTMAX_MIN; /* avoid SIGFPE; bash wraps */
@@ -699,7 +737,8 @@ static aval a_assign(ap* a)
                         }
                 } else if (!strcmp(op, "%=")) {
                         if (r.val == 0) {
-                                a->err = 1;
+                                if (!a->err && !a->noeval)
+                                        a->err = 2; /* division by 0 */
                                 nv = 0;
                         } else if (l.val == INTMAX_MIN && r.val == -1) {
                                 nv = 0; /* bash: INTMAX_MIN % -1 == 0 */
@@ -707,9 +746,9 @@ static aval a_assign(ap* a)
                                 nv = l.val % r.val;
                         }
                 } else if (!strcmp(op, "<<=")) {
-                        nv = (intmax_t)((uintmax_t)l.val << r.val);
+                        nv = shift_left(l.val, r.val);
                 } else if (!strcmp(op, ">>=")) {
-                        nv = l.val >> r.val;
+                        nv = shift_right(l.val, r.val);
                 } else if (!strcmp(op, "&=")) {
                         nv = l.val & r.val;
                 } else if (!strcmp(op, "^=")) {
@@ -749,8 +788,13 @@ static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err)
 {
         ap a = {.sh = sh, .p = expr, .depth = depth};
         a_next(&a);
-        if (a.t.type == AT_END)
-                return 0; /* empty expression is 0 */
+        if (a.t.type == AT_END) {
+                /* empty expression is 0, but an invalid leading character
+                 * is a syntax error */
+                if (err)
+                        *err = a.err;
+                return 0;
+        }
         intmax_t v = a_comma(&a);
         if (a.t.type != AT_END)
                 a.err = 1;

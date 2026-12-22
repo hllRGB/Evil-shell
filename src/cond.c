@@ -60,8 +60,10 @@ static void c_next(cctx* c)
         }
         char ch = *c->p;
         c->ts = c->p;
-        /* inside =~ or == RHS the whole token is a regex/pattern word */
-        int regex = c->regex_next || c->pattern_next;
+        /* inside =~ the whole token is a regex: ( ) | and spaces in a
+         * group belong to it. A == RHS is a pattern word, which still
+         * stops at those characters. */
+        int regex = c->regex_next;
         c->regex_next = 0;
         c->pattern_next = 0;
         if (!regex && ch == '(') {
@@ -177,7 +179,6 @@ static void c_next(cctx* c)
 static int file_test(const char* op, const char* arg)
 {
         struct stat st;
-        int ok = 0;
         char o = op[1];
         switch (o) {
         case 'a':
@@ -222,17 +223,7 @@ static int file_test(const char* op, const char* arg)
                 return arg[0] != 0;
         case 'z':
                 return arg[0] == 0;
-        case 't': {
-                long fd = strtol(arg, NULL, 10);
-                return isatty((int)fd) == 1;
-        }
-        case 'R': {
-                var* v = var_find(0, arg);
-                (void)v;
-                return 0;
-        }
         default:
-                (void)ok;
                 return 0;
         }
 }

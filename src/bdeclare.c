@@ -1003,6 +1003,9 @@ static int unset_element(shell* sh, var* v, const char* sub)
                 int err = 0;
                 char* subexp = expand_to_string(sh, sub);
                 intmax_t idx = arith_eval(sh, subexp, &err);
+                if (err)
+                        sh_arith_error(sh, "%s: %s", subexp,
+                                       err == 2 ? "division by 0" : "arithmetic syntax error");
                 free(subexp);
                 if (idx < 0)
                         idx += var_array_max(v) + 1;
@@ -1085,7 +1088,9 @@ int bi_unset(shell* sh, int argc, char** argv)
                         status = 1;
                         continue;
                 }
-                if (!mode_f && !sub && (!strcmp(name, "UID") || !strcmp(name, "EUID") || !strcmp(name, "PPID") || !strcmp(name, "BASH_VERSINFO"))) {
+                if (!mode_f && !sub && (!strcmp(name, "UID") || !strcmp(name, "EUID") ||
+                                        !strcmp(name, "PPID") || !strcmp(name, "BASH_VERSINFO") ||
+                                        !strcmp(name, "SHELLOPTS") || !strcmp(name, "BASHOPTS"))) {
                         warnx_("%s: cannot unset: readonly variable", name);
                         status = 1;
                         continue;

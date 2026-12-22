@@ -445,28 +445,33 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
                 to = (long long)(unsigned char)*t;
         }
         /* direction comes from from/to; magnitude from |step| */
-        step = (to >= from ? 1 : -1) * (step < 0 ? -step : step);
-
-        long long cnt;
-        long long mag = step < 0 ? -step : step;
-        if (mag == 0)
+        /* magnitude of step without overflowing on LLONG_MIN */
+        unsigned long long umag = step < 0 ? (unsigned long long)(-(step + 1)) + 1
+                                          : (unsigned long long)step;
+        if (umag == 0)
                 return NULL;
-        if (to >= from) {
-                cnt = (to - from) / mag + 1;
-        } else {
-                cnt = (from - to) / mag + 1;
+        int up = to >= from;
+        unsigned long long diff = up ? (unsigned long long)to - (unsigned long long)from
+                                     : (unsigned long long)from - (unsigned long long)to;
+        unsigned long long ucnt = diff / umag + 1;
+        if (ucnt > (unsigned long long)LLONG_MAX)
+                return NULL;
+        if (a->max_results && ucnt > (unsigned long long)a->max_results) {
+                a->overflow = 1;
+                return NULL;
         }
-        if (cnt <= 0)
-                return NULL;
-        if (a->max_results && (unsigned long long)cnt > (unsigned long long)a->max_results) {
+        if ((size_t)ucnt > SIZE_MAX / sizeof(BRACE_RES_T)) {
                 a->overflow = 1;
                 return NULL;
         }
 
-        out->v = br_alloc(a, (size_t)cnt * sizeof(BRACE_RES_T));
-        out->n = (size_t)cnt;
-        for (long long k = 0; k < cnt; k++) {
-                long long v = from + k * step;
+        out->v = br_alloc(a, (size_t)ucnt * sizeof(BRACE_RES_T));
+        out->n = (size_t)ucnt;
+        /* walk the values incrementally: from + k*step can overflow even
+         * when every value itself is in range */
+        unsigned long long delta = up ? umag : (0 - umag);
+        long long v = from;
+        for (size_t k = 0; k < out->n; k++) {
                 BRACE_RES_T* r = &out->v[k];
                 r->v = br_alloc(a, sizeof(BRACE_PIECE_T));
                 r->n = 1;
@@ -498,6 +503,8 @@ static BRACE_LIST_T* expand_seqterm(BRACE_CTX_T* a, const char* s, size_t n)
                         r->v[0].len = 1;
                 }
                 r->v[0].has_nested = 0;
+                if (k + 1 < out->n)
+                        v = (long long)((unsigned long long)v + delta);
         }
         return out;
 }

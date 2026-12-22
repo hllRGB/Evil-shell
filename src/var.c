@@ -458,7 +458,9 @@ static unsigned long var_id_counter;
 
 var* var_create(var_scope* s, const char* name)
 {
-        var* v = var_find_local(s, name);
+        /* raw: a nameref already present in s is the variable to return,
+         * not its target in some other scope */
+        var* v = var_find_local_raw(s, name);
         if (v)
                 return v;
         unsigned long h = hash_str(name) % s->nbuckets;
@@ -549,8 +551,19 @@ void var_array_set(var* v, size_t idx, const char* val)
 {
         v->assigned = 1;
         if (!(v->attrs & V_ARRAY)) {
-                /* convert scalar to array */
+                /* convert scalar/assoc to array */
                 char* old = v->value;
+                if (v->attrs & V_ASSOC) {
+                        /* the assoc contents are replaced: free them now */
+                        for (size_t i = 0; i < v->assoc_len; i++) {
+                                free(v->assoc[i].key);
+                                free(v->assoc[i].val);
+                        }
+                        free(v->assoc);
+                        v->assoc = NULL;
+                        v->assoc_len = 0;
+                        v->assoc_cap = 0;
+                }
                 v->attrs |= V_ARRAY;
                 v->attrs &= ~V_ASSOC;
                 v->value = NULL;

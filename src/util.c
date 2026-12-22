@@ -121,11 +121,17 @@ void sb_init(strbuf* b)
 
 static void sb_grow(strbuf* b, size_t extra)
 {
-        if (b->len + extra + 1 <= b->cap)
+        if (extra > SIZE_MAX - b->len - 1)
+                die("string buffer size overflow");
+        size_t need = b->len + extra + 1;
+        if (need <= b->cap)
                 return;
         size_t nc = b->cap ? b->cap : 64;
-        while (nc < b->len + extra + 1)
+        while (nc < need) {
+                if (nc > SIZE_MAX / 2)
+                        die("string buffer size overflow");
                 nc *= 2;
+        }
         b->s = xrealloc(b->s, nc);
         b->cap = nc;
 }
@@ -316,7 +322,13 @@ char* decode_escapes(const char* s)
                                 s++;
                                 k++;
                         }
-                        sb_putc(&b, v);
+                        if (k == 0) {
+                                /* no hex digits: the escape is literal (bash) */
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, 'x');
+                        } else {
+                                sb_putc(&b, v);
+                        }
                         break;
                 }
                 case 'u':
@@ -328,6 +340,12 @@ char* decode_escapes(const char* s)
                                 v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
                                 s++;
                                 k++;
+                        }
+                        if (k == 0) {
+                                /* no hex digits: the escape is literal (bash) */
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, c);
+                                break;
                         }
                         /* utf-8 encode (single-byte locales keep \uXXXX) */
                         if (v < 0x80) {

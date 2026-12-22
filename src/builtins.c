@@ -17,13 +17,21 @@ static void set_var_value(shell* sh, const char* name, const char* value)
 
 static void set_positional(shell* sh, int argc, char** argv)
 {
+        /* the previous positional list is ours to free; entries shifted
+         * away are still part of the allocation */
+        if (sh->argv_alloc) {
+                for (size_t i = 0; i < sh->argv_alloc_len; i++)
+                        free(sh->argv_alloc[i]);
+                free(sh->argv_alloc);
+        }
         char** nv = xmalloc(((size_t)argc + 1) * sizeof(char*));
         for (int i = 0; i < argc; i++)
                 nv[i] = xstrdup(argv[i]);
         nv[argc] = NULL;
-        /* old array may be owned elsewhere; leak to stay safe */
         sh->argv = nv;
         sh->argc = argc;
+        sh->argv_alloc = nv;
+        sh->argv_alloc_len = (size_t)argc + 1;
 }
 
 static char* search_path_mode(shell* sh, const char* name, int mode)
@@ -1251,6 +1259,8 @@ int bi_shopt(shell* sh, int argc, char** argv)
                 }
                 if (action == 1) {
                         *p = 1;
+                        if (p == &sh->shopt_extdebug && !sh->args_seeded)
+                                sh_args_init(sh); /* bash seeds the main frame */
                 } else if (action == 2) {
                         *p = 0;
                 } else if (quiet) {
@@ -1617,7 +1627,11 @@ int bi_wait(shell* sh, int argc, char** argv)
                         j->done = 1;
                         sh_coproc_reap(sh, j);
                 }
-                sh->jobs = NULL;
+                while (sh->jobs) {
+                        job* j = sh->jobs;
+                        sh->jobs = j->next;
+                        job_free(j);
+                }
                 return 0; /* bash: wait without arguments returns 0 */
         }
         for (; i < argc; i++) {
@@ -2272,26 +2286,23 @@ int bi_type(shell* sh, int argc, char** argv)
         int status = 0;
         for (; i < argc; i++) {
                 if (p_mode || P_mode) {
-                        /* -P forces a PATH search; -p only reports the disk
-                         * file that would be executed, if any */
+                        /* -P always searches PATH; -p does the same but skips
+                         * names that resolve to builtins/functions/aliases */
                         if (P_mode) {
                                 if (!print_path_matches(sh, argv[i], all))
                                         status = 1;
                         } else {
                                 char* path = NULL;
                                 const char* kind = command_desc(sh, argv[i], &path);
-                                if (!kind) {
-                                        status = 1;
-                                } else if (!strcmp(kind, "file") ||
-                                           !strcmp(kind, "hashed")) {
-                                        if (all)
-                                                print_path_matches(sh, argv[i], 1);
-                                        else
-                                                printf("%s\n", path);
+                                free(path);
+                                int search = !kind || !strcmp(kind, "file") ||
+                                             !strcmp(kind, "hashed");
+                                if (search) {
+                                        if (!print_path_matches(sh, argv[i], all))
+                                                status = 1;
                                 } else if (all) {
                                         print_path_matches(sh, argv[i], 1);
                                 }
-                                free(path);
                         }
                         continue;
                 }
@@ -3497,15 +3508,26 @@ int bi_popd(shell* sh, int argc, char** argv)
         dirs_list(sh, &l);
         if (have_index) {
                 long idx = index < 0 ? (long)l.len - 1 + index : index;
-                if (idx <= 0 || (size_t)idx >= l.len) {
+                if (idx < 0 || (size_t)idx >= l.len) {
                         warnx_("popd: %d: directory stack index out of range", index);
                         sv_free(&l);
                         return 1;
                 }
+                /* +0 removes the current directory and cds to the new top */
+                char* cd_to = idx == 0 && l.len > 1 ? xstrdup(l.v[1]) : NULL;
                 free(l.v[idx]);
                 memmove(l.v + idx, l.v + idx + 1,
                         (l.len - idx - 1) * sizeof(char*));
                 l.len--;
+                if (cd_to) {
+                        char* args[2] = {(char*)"popd", cd_to};
+                        if (bi_cd(sh, 2, args) != 0) {
+                                free(cd_to);
+                                sv_free(&l);
+                                return 1;
+                        }
+                        free(cd_to);
+                }
                 dirs_set_stack(&l);
         } else if (l.len < 2) {
                 warnx_("popd: directory stack empty");
@@ -3613,29 +3635,13 @@ int bi_disown(shell* sh, int argc, char** argv)
         return status;
 }
 
-static job* job_by_spec(shell* sh, const char* spec)
-{
-        if (!spec || !*spec)
-                return sh->jobs;
-        if (spec[0] == '%')
-                spec++;
-        if (isdigit((unsigned char)spec[0])) {
-                int n = atoi(spec);
-                int k = 1;
-                for (job* j = sh->jobs; j; j = j->next, k++)
-                        if (k == n)
-                                return j;
-        }
-        return NULL;
-}
-
 static void job_remove(shell* sh, job* target)
 {
         job** pp = &sh->jobs;
         while (*pp) {
                 if (*pp == target) {
                         *pp = target->next;
-                        free(target);
+                        job_free(target);
                         return;
                 }
                 pp = &(*pp)->next;
@@ -3648,13 +3654,14 @@ int bi_bg(shell* sh, int argc, char** argv)
                 warnx_("bg: no job control");
                 return 1;
         }
-        job* j = job_by_spec(sh, argc > 1 ? argv[1] : NULL);
+        job* j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->jobs;
         if (!j) {
                 warnx_("bg: no such job");
                 return 1;
         }
         sh_job_bg(sh, j);
-        printf("[1]+ %s &\n", j->cmd ? j->cmd : "");
+        printf("[%d]%c %s &\n", sh_job_number(sh, j), j == sh->jobs ? '+' : '-',
+               j->cmd ? j->cmd : "");
         return 0;
 }
 
@@ -3664,7 +3671,7 @@ int bi_fg(shell* sh, int argc, char** argv)
                 warnx_("fg: no job control");
                 return 1;
         }
-        job* j = job_by_spec(sh, argc > 1 ? argv[1] : NULL);
+        job* j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->jobs;
         if (!j) {
                 warnx_("fg: no such job");
                 return 1;

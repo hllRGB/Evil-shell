@@ -1235,4 +1235,67 @@ echo "== parse: unterminated words =="
 ( eval "echo '" ); echo "st=$?"
 ( eval 'echo "' ); echo "st=$?"
 
+echo "== declare: readonly arrays keep their value =="
+( declare -a -r C=(x y z); declare -p C )
+( declare -A -g -r M=([k]=v); declare -p M )
+( readonly R=(1 2); declare -p R )
+( export -a E=(3 4); declare -p E )
+( f_ro() { local -r L=(x y); declare -p L; }; f_ro )
+( B=(1 2); readonly B; declare -r B=(3 4); echo "st=$? B=${B[*]}" )
+
+echo "== array assignment only where allowed =="
+( eval 'echo a=(1 2)'; echo "st=$?" )
+( a=(1 2); echo "${a[*]}" )
+( declare -a d=(1 2); echo "${d[*]}" )
+( declare -A m=([k]=v); echo "${m[k]}" )
+
+echo "== source frames in BASH_ARGC/BASH_ARGV =="
+printf 'echo "src: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"\n' > ${TMPDIR:-/tmp}/evil_regress_ac.sh
+( shopt -s extdebug; source ${TMPDIR:-/tmp}/evil_regress_ac.sh )
+( shopt -s extdebug; source ${TMPDIR:-/tmp}/evil_regress_ac.sh A B )
+( shopt -s extdebug; f_ac() { source ${TMPDIR:-/tmp}/evil_regress_ac.sh; }; f_ac )
+( shopt -s extdebug; f_ac2() { g_ac() { echo "g: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"; }; g_ac x y; }; f_ac2 p q )
+rm -f ${TMPDIR:-/tmp}/evil_regress_ac.sh
+
+echo "== redirect: failed list rolls back =="
+( : > ${TMPDIR:-/tmp}/evil_regress_ok; x=1 > ${TMPDIR:-/tmp}/evil_regress_ok 2> /nonexistent/x; echo "still-here st=$?"; echo "file=[$(cat ${TMPDIR:-/tmp}/evil_regress_ok)]" )
+rm -f ${TMPDIR:-/tmp}/evil_regress_ok
+
+echo "== arith: shifts, compound assignment, subscripts =="
+echo $((1<<64)) $((1<<-1)) $((8>>64)) $((8>>-1)) $((-8>>1))
+echo $((4<<=1)) $((7>>=1))
+( y=5; (( y[-1]=9 )); echo "st=$? y=$y" )
+( a=(1 2 3); (( a[-5]=9 )); echo "st=$? a=${a[*]}" )
+( a=(1 2 3); echo "read=$(( a[-5] ))" )
+( y=5; (( y[1]=9 )); declare -p y )
+( declare -A m; ((m=5)); declare -p m )
+( x=8; (( x/=0 )); echo "st=$?" )
+
+echo "== param: bad substitution and escape decoding =="
+( set -u; f_ns() { local x; echo "$x"; }; f_ns ); echo "st=$?"
+( a=(1 2); eval 'echo ${a[0]x}'; echo "st=$?" )
+( a=(1 2); eval 'echo ${a[0][1]}'; echo "st=$?" )
+( x=abc; eval 'echo ${x@Z}'; echo "st=$?" )
+( x=abc; echo "${x@Q} ${x@a}" )
+( x='a\u b'; echo "${x@E}" )
+( x='a\x b'; echo "${x@E}" )
+
+echo "== cond: pattern vs regex word scanning =="
+( [[ (1 == 1) ]] && echo group )
+( shopt -s extglob; [[ x == @(x) ]] && echo extglob )
+( [[ x =~ (x) ]] && echo regex-group )
+( [[ x =~ a|b ]] && echo regex-alt )
+( eval '[[ 1 == a(b) ]]'; echo "st=$?" )
+( eval '[[ 1 == 1) ]]'; echo "st=$?" )
+( eval '[[ x == a|b ]]'; echo "st=$?" )
+
+echo "== expansion errors discard the command =="
+( echo ${#x:-3}; echo same-line )
+echo next-line
+( f_be() { echo ${#x:-3}; echo in-f; }; f_be; echo same-line )
+( eval 'echo ${#x:-3}; echo in-eval' )
+( unset x; echo "[${x@Z}]" )
+( x=abc; echo "[${x@Z}]" )
+( x="a b"; echo ${!x}; echo same-line )
+
 echo done

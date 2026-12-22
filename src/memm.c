@@ -72,12 +72,19 @@ void stclear(STAREA_T* nonnull area)
         area->flush_size = 0;
 }
 
-/* no size overflow handling: triggering it is too hard. */
+/* does [FROM, FROM+size) fit inside B? Written as a subtraction so the
+ * comparison itself cannot overflow. */
+static int block_fits(const STBLOCK_T* b, const uint8_t* from, size_t size)
+{
+        return from >= b->body && from <= b->capa && size <= (size_t)(b->capa - from);
+}
+
+/* no size overflow handling needed: block_fits() makes the arithmetic safe */
 nodiscard void* nonnull stalloc(STAREA_T* nonnull area, size_t size)
 {
-        if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
+        if (UNLIKELY(!block_fits(area->lastblock, area->lastblock->top, size))) {
                 if (UNLIKELY(area->lastblock->next) &&
-                    LIKELY(area->lastblock->next->body + size <= area->lastblock->next->capa)) {
+                    LIKELY(block_fits(area->lastblock->next, area->lastblock->next->body, size))) {
                         // for checkpoint: every block passed by strewind has
                         // top == body (strewind guarantees this), so a rewound
                         // block can be reused from its start
@@ -123,7 +130,7 @@ void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp)
  * That region is already size + newrequired, so do not stgrow again. */
 nodiscard void* nullable stgrow(STAREA_T* nonnull area, size_t size)
 {
-        if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
+        if (UNLIKELY(!block_fits(area->lastblock, area->lastblock->top, size))) {
                 return nullptr;
         }
         auto ptr = area->lastblock->top;
