@@ -21,6 +21,7 @@ typedef struct exn_frame {
         struct exn_frame* prev;
         int redir_depth; /* active redirect saves to unwind on catch */
         int exec_depth;  /* exec nesting at frame entry */
+        int in_err_trap;
 } exn_frame;
 
 typedef struct func_entry {
@@ -133,6 +134,7 @@ typedef struct shell {
         int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
         int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace, opt_functrace;
         int in_trap;
+        int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
         volatile sig_atomic_t last_signal;
         int exit_trap_armed; /* caught fatal signals to run EXIT trap */
 
