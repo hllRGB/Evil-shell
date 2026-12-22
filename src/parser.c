@@ -284,17 +284,6 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
         return p;
 }
 
-static void lexer_init(lexer* nonnull lx, arena* nonnull a, parse_input* nonnull src, size_t start,
-                       size_t len)
-{
-        memset(lx, 0, sizeof(*lx));
-        lx->a = a;
-        lx->src = src;
-        lx->start = start;
-        lx->len = len;
-        lx->line = 1;
-}
-
 /* current slice of the shared input; re-fetch after any refill */
 static const char* nonnull lx_text(lexer* nonnull lx)
 {
@@ -304,6 +293,51 @@ static const char* nonnull lx_text(lexer* nonnull lx)
 static const char* nonnull p_text(parser* nonnull p)
 {
         return lx_text(&p->lx);
+}
+
+/* append N bytes to the shared input */
+int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t n)
+{
+        if (pi->len + n > pi->cap) {
+                size_t nc = pi->cap ? pi->cap : 4096;
+                while (nc < pi->len + n)
+                        nc *= 2;
+                char* nonnull ns = pi->a ? arena_alloc(pi->a, nc) : xrealloc(pi->s, nc);
+                if (pi->s && pi->len)
+                        memcpy(ns, pi->s, pi->len);
+                pi->s = ns;
+                pi->cap = nc;
+        }
+        memcpy(pi->s + pi->len, data, n);
+        pi->len += n;
+        return 1;
+}
+
+/* ask the input for more text; returns 1 if the slice grew */
+static int lexer_fetch(lexer* nonnull lx)
+{
+        parse_input* nonnull pi = lx->src;
+        if (!pi->fetch)
+                return 0;
+        size_t before = pi->len;
+        if (!pi->fetch(pi, pi->ctx) || pi->len == before)
+                return 0;
+        lx->len = pi->len - lx->start;
+        /* cached sub-parse spans point into the old buffer: drop them */
+        parser* nullable p = lx->owner;
+        if (p && p->subs) {
+                free(p->subs->hash);
+                p->subs->hash = NULL;
+                p->subs->hcap = 0;
+                p->subs->n = 0;
+        }
+        return 1;
+}
+
+/* refresh a parser's slice length after a nested parse may have fetched */
+static void pi_sync(parser* nonnull p)
+{
+        p->lx.len = p->lx.src->len - p->lx.start;
 }
 
 static void update_line(lexer* nonnull lx, size_t tok_start)
@@ -384,8 +418,11 @@ static void read_heredocs(lexer* nonnull lx)
                 size_t dlen = strlen(sp->delim);
                 int found = 0;
                 for (;;) {
-                        if (lx->pos >= lx->len)
+                        if (lx->pos >= lx->len) {
+                                if (lexer_fetch(lx))
+                                        continue;
                                 break; /* delimited by EOF */
+                        }
                         const char* nonnull ls = lx_text(lx) + lx->pos;
                         const char* nullable le = memchr(ls, '\n', lx->len - lx->pos);
                         size_t linelen;
@@ -483,6 +520,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 }
 
                 if (lx->pos >= lx->len) {
+                        if (lexer_fetch(lx))
+                                continue;
                         if (lx->hd_len)
                                 read_heredocs(lx);
                         return make_token(lx, TOK_EOF, lx->pos, lx->pos);
@@ -585,9 +624,18 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         return make_token(lx, tt, start, lx->pos);
                 }
 
-                /* word */
+                /* word: rescan from the start if a refill extended the buffer */
                 const char* nonnull wp = lx_text(lx) + lx->pos;
-                const char* nonnull we = scan_word_end(lx, wp, lx_text(lx) + lx->len);
+                const char* nonnull we;
+                for (;;) {
+                        we = scan_word_end(lx, wp, lx_text(lx) + lx->len);
+                        if ((size_t)(we - wp) + lx->pos < lx->len)
+                                break;
+                        if (!lexer_fetch(lx))
+                                break;
+                        lx->error = 0;
+                        wp = lx_text(lx) + lx->pos;
+                }
                 size_t wlen = (size_t)(we - wp);
                 if (lx->error) {
                         lx->error = 0;
@@ -833,6 +881,9 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->local_src.s = buf;
         p->local_src.len = nlen;
         p->local_src.cap = nlen;
+        p->local_src.a = p->a;
+        p->local_src.fetch = p->lx.src->fetch;
+        p->local_src.ctx = p->lx.src->ctx;
         p->lx.src = &p->local_src;
         p->lx.start = 0;
         p->lx.len = nlen;
@@ -908,7 +959,7 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         parser hp = *p;
         hp.no_error_output = 1;
         size_t blen = strlen(body);
-        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .owned = 0};
+        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a};
         hp.lx.src = &hp.local_src;
         hp.lx.start = 0;
         hp.lx.len = blen;
@@ -1281,6 +1332,7 @@ static command* nonnull new_negate(parser* nonnull p, command* nullable sub)
 /* ---------- forward decls ---------- */
 
 static command* nullable parse_list(parser* nonnull p, const stopset* nullable stop);
+static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t start, int extglob);
 static command* nonnull parse_and_or(parser* nonnull p);
 static command* nonnull parse_pipeline(parser* nonnull p);
 static command* nonnull parse_command(parser* nonnull p);
@@ -1431,9 +1483,14 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 /* find index of the closing `))` for an arithmetic context starting at i */
 static size_t dparen_end(parser* nonnull p, size_t i)
 {
-        const char* nonnull in = p_text(p);
-        const char* nullable r = scan_dparen_end(in + i, in + p->lx.len);
-        return r ? (size_t)(r - in) : SIZE_MAX;
+        for (;;) {
+                const char* nonnull in = p_text(p);
+                const char* nullable r = scan_dparen_end(in + i, in + p->lx.len);
+                if (r)
+                        return (size_t)(r - in);
+                if (!lexer_fetch(&p->lx))
+                        return SIZE_MAX;
+        }
 }
 
 static command* nonnull parse_arith_cmd(parser* nonnull p)
@@ -1842,19 +1899,30 @@ static command* nonnull parse_cond(parser* nonnull p)
         size_t start = p->tok.end;
         const char* nullable next = NULL;
         const char* nullable err = NULL;
-        cond_node* nullable expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
-                                     p->lx.extglob, cond_compile_operand, p, &next, &err);
-        if (!expr) {
+        cond_node* nullable expr = NULL;
+        for (;;) {
+                arena_checkpoint cp = arena_save(p->a);
+                next = NULL;
+                err = NULL;
+                expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
+                                  p->lx.extglob, cond_compile_operand, p, &next, &err);
+                if (expr)
+                        break;
                 size_t at = err ? (size_t)(err - p_text(p)) : start;
-                token t = p->tok;
-                t.start = t.end = at;
-                for (size_t i = start; i < at && i < p->lx.len; i++)
-                        if (p_text(p)[i] == '\n')
-                                t.line++;
-                if (at >= p->lx.len)
-                        t.type = TOK_EOF;
-                p->err.kind = PERR_COND;
-                perror_tok(p, &t, "syntax error in conditional expression");
+                /* the expression stopped at the end of the buffer: more
+                 * input may complete it */
+                if (at < p->lx.len || !lexer_fetch(&p->lx)) {
+                        token t = p->tok;
+                        t.start = t.end = at;
+                        for (size_t i = start; i < at && i < p->lx.len; i++)
+                                if (p_text(p)[i] == '\n')
+                                        t.line++;
+                        if (at >= p->lx.len)
+                                t.type = TOK_EOF;
+                        p->err.kind = PERR_COND;
+                        perror_tok(p, &t, "syntax error in conditional expression");
+                }
+                arena_restore(p->a, cp);
         }
         size_t end = (size_t)(next - p_text(p)) - 2; /* before the closing ]] */
         command* nonnull c = new_cmd(p, CMD_COND);
@@ -2687,6 +2755,42 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         return SUB_PARSE_OK;
 }
 
+/* live-input variant of parse_sub_ast for the boundary scan: the nested
+ * parser shares P's buffer, so a refill inside it is visible to P too. */
+static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
+                              size_t* nonnull close_out, command* nullable* nonnull ast_out)
+{
+        arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
+        parser sp;
+        parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
+        sp.no_error_output = 1;
+        sp.braceexpand = p->braceexpand;
+        stopset ss = TOK_RPAREN;
+        sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
+        sp.term_mask = TOK_RPAREN | TOK_EOF;
+        if (setjmp(sp.jb)) {
+                int res = sub_parse_result(&sp);
+                pi_sync(p);
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return res;
+        }
+        command* nullable ast = parse_list(&sp, &ss);
+        if (!(sp.tok.type == TOK_RPAREN ||
+              (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
+                int res = sub_parse_result(&sp);
+                pi_sync(p);
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return res;
+        }
+        *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
+        *ast_out = ast;
+        pi_sync(p);
+        return SUB_PARSE_OK;
+}
+
 /* lexer hook: speculatively parse a $(...) to find its real end.
  * The arena is rewound; the ast is discarded (compile_word re-parses). */
 static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
@@ -2696,7 +2800,7 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
         size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* nullable ast = NULL;
-        int ok = parse_sub_ast(p, p_text(p) + start, p->lx.len - start, 2, &close, 0, &ast);
+        int ok = parse_sub_ast_live(p, start, 2, &close, &ast);
         if (ok != SUB_PARSE_OK) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
@@ -2713,6 +2817,42 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
 }
 
 /* lexer hook: same for the ${ command; } form */
+/* live-input variant of parse_sub_ast_funsub for the boundary scan */
+static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
+                                    size_t* nonnull close_out, command* nullable* nonnull ast_out)
+{
+        arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
+        parser sp;
+        parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
+        sp.no_error_output = 1;
+        sp.braceexpand = p->braceexpand;
+        sp.lx.funsub_mode = 1;
+        sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
+        sp.term_mask = TOK_RBRACE | TOK_EOF;
+        /* the first token was read before the masks were set */
+        sp.have_peek = 0;
+        sp.lx.pos = sp.tok.start;
+        next_token(&sp);
+        if (setjmp(sp.jb)) {
+                pi_sync(p);
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return SUB_PARSE_ERROR;
+        }
+        command* nullable ast = parse_list(&sp, NULL);
+        if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
+                pi_sync(p);
+                arena_restore(p->a, cp);
+                sub_cache_rewind(p, cache_n);
+                return SUB_PARSE_ERROR;
+        }
+        *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
+        *ast_out = ast;
+        pi_sync(p);
+        return SUB_PARSE_OK;
+}
+
 static size_t parser_scan_funsub(void* nonnull owner, size_t start)
 {
         parser* nonnull p = owner;
@@ -2721,7 +2861,7 @@ static size_t parser_scan_funsub(void* nonnull owner, size_t start)
         size_t close = 0;
         command* nullable ast = NULL;
         size_t inner = (start + 2 < p->lx.len && p_text(p)[start + 2] == '|') ? 3 : 2;
-        int ok = parse_sub_ast_funsub(p, p_text(p) + start, p->lx.len - start, inner, &close, &ast);
+        int ok = parse_sub_ast_funsub_live(p, start, inner, &close, &ast);
         if (!ok) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
@@ -3183,6 +3323,39 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
 
 /* ---------- entry ---------- */
 
+/* shared init: the caller sets the input slice and starts lexing */
+static void parser_init_common(parser* nonnull p, arena* nonnull a, int base_line, int extglob,
+                               sub_cache* nullable subs)
+{
+        memset(p, 0, sizeof(*p));
+        p->a = a;
+        p->subs = subs; /* before the first token is read */
+        p->braceexpand = 1;
+        p->nest_max = 5000;
+        p->lexer_mask = TOK_DEFAULT | TOK_CMD_START;
+        p->term_mask = TOK_DEFAULT;
+        p->lx.a = a;
+        p->lx.line = base_line > 1 ? base_line : 1; /* line numbers inherit from the caller */
+        p->lx.extglob = extglob;
+        p->lx.owner = p;
+        p->lx.scan_cmdsub = parser_scan_cmdsub;
+        p->lx.scan_funsub = parser_scan_funsub;
+}
+
+/* nested parser on P's live input, starting at START */
+static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t start, int extglob)
+{
+        parser_init_common(p, parent->a, 1, extglob, parent->subs);
+        p->lx.src = parent->lx.src;
+        p->lx.start = parent->lx.start + start;
+        p->lx.len = parent->lx.len - start;
+        p->braceexpand = parent->braceexpand;
+        p->expand_aliases = parent->expand_aliases;
+        p->alias_lookup = parent->alias_lookup;
+        p->lx.alias_check = parent->lx.alias_check;
+        next_token(p);
+}
+
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len)
 {
         parser_init_at(p, a, input, len, 1, 0, NULL);
@@ -3191,21 +3364,21 @@ void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input,
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len, int base_line,
                     int extglob, sub_cache* nullable subs)
 {
-        memset(p, 0, sizeof(*p));
-        p->a = a;
-        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .owned = 0};
-        p->subs = subs; /* before the first token is read */
-        p->braceexpand = 1;
-        p->nest_max = 5000;
-        p->lexer_mask = TOK_DEFAULT | TOK_CMD_START;
-        p->term_mask = TOK_DEFAULT;
-        lexer_init(&p->lx, a, &p->local_src, 0, len);
-        if (base_line > 1)
-                p->lx.line = base_line; /* line numbers inherit from the caller */
-        p->lx.extglob = extglob;
-        p->lx.owner = p;
-        p->lx.scan_cmdsub = parser_scan_cmdsub;
-        p->lx.scan_funsub = parser_scan_funsub;
+        parser_init_common(p, a, base_line, extglob, subs);
+        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a};
+        p->lx.src = &p->local_src;
+        p->lx.start = 0;
+        p->lx.len = len;
+        next_token(p);
+}
+
+void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull src,
+                    size_t start, int base_line, int extglob, sub_cache* nullable subs)
+{
+        parser_init_common(p, a, base_line, extglob, subs);
+        p->lx.src = src;
+        p->lx.start = start;
+        p->lx.len = src->len - start;
         next_token(p);
 }
 

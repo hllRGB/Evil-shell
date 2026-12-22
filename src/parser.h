@@ -106,7 +106,7 @@ typedef struct parse_input {
         char* nullable s;
         size_t len;
         size_t cap;
-        int owned; /* s is heap-allocated and may grow */
+        arena* nullable a; /* allocate growth here; NULL = xrealloc */
         int (*nullable fetch)(struct parse_input* nonnull pi, void* nonnull ctx);
         void* nullable ctx;
 } parse_input;
@@ -247,6 +247,8 @@ typedef struct parser {
 } parser;
 
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);
+/* append N bytes to the shared input (fetch callbacks use this) */
+int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t n);
 /* enable alias expansion (the lookup is a read-only view of the table);
  * re-reads the first token, which was lexed before this call */
 void parser_enable_alias(parser* nonnull p, int expand,
@@ -257,6 +259,9 @@ int parser_alias_pending(const parser* nonnull p);
  * extglob: shopt extglob state for word scanning */
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input,
                     size_t len, int base_line, int extglob, sub_cache* nullable subs);
+/* init on a slice [START, src->len) of a shared, fetchable input */
+void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull src,
+                    size_t start, int base_line, int extglob, sub_cache* nullable subs);
 command* nullable parse_script(parser* nonnull p);
 /* parse one line's worth of commands (a compound may span lines) */
 command* nullable parse_one(parser* nonnull p);

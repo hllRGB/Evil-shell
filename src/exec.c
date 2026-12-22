@@ -4219,73 +4219,165 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
         return status;
 }
 
-/* does the pending text end with an escaped newline? */
-static int line_continues(const strbuf* nonnull b)
+/* fetch callback for the reader: append the next line from the input
+ * stack to the parser buffer */
+typedef struct reader_ctx {
+        shell* nonnull sh;
+        input_source* nullable limit;
+        strbuf chunk;
+        int eof;
+} reader_ctx;
+
+static int reader_fetch(parse_input* nonnull pi, void* nonnull ctx)
 {
-        if (b->len == 0 || b->s[b->len - 1] != '\n')
+        reader_ctx* nonnull rc = ctx;
+        if (rc->eof)
                 return 0;
-        size_t k = b->len - 1;
-        int bs = 0;
-        while (k > 0 && b->s[k - 1] == '\\') {
-                bs++;
-                k--;
+        for (;;) {
+                sb_free(&rc->chunk);
+                sb_init(&rc->chunk);
+                ssize_t n = input_getline_until(&rc->sh->input, rc->limit, &rc->chunk);
+                if (n < 0) {
+                        rc->eof = 1;
+                        return 0;
+                }
+                if (rc->chunk.len == 0)
+                        continue;
+                parse_input_append(pi, rc->chunk.s, rc->chunk.len);
+                return 1;
         }
-        return bs % 2 == 1;
 }
 
-/* Read and run commands from the input stack, one complete command at a
- * time, until LIMIT is reached. */
+/* Parse and run one unit from PI at *POS. The parser fetches more text
+ * while a construct is incomplete, so its stack is never unwound to the
+ * reader. Sets *END when the input is exhausted or a syntax error stops
+ * the reader. */
+static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnull pos,
+                       int* nonnull line, int* nonnull end)
+{
+        int st = 0;
+        sub_cache subs = {0};
+        parser q;
+
+        /* a nested reader (eval/source) must not reset the arena the
+         * enclosing command is still executing from */
+        int top = sh->exn == NULL;
+        arena local;
+        arena* nonnull a = &sh->main_arena;
+        if (!top) {
+                arena_init(&local);
+                a = &local;
+        }
+        int save_keep = sh->arena_keep;
+        arena* nullable save_arena = sh->cur_arena;
+        sh->cur_arena = a;
+        sh->arena_keep = 0;
+
+        exn_frame f;
+        f.prev = sh->exn;
+        f.redir_depth = g_save_n;
+        f.exec_depth = sh->exec_depth;
+        f.in_err_trap = sh->in_err_trap;
+        sh->exn = &f;
+        int save_resume = sh->resume_top;
+        int save_abort = sh->resume_abort;
+        sh->resume_top = 1;
+        sh->resume_abort = 1;
+        if (setjmp(f.jb) == 0) {
+                parser_init_pi(&q, a, pi, *pos, *line, 1, &subs);
+                parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
+                q.nest_max = nest_limit(sh);
+                sh->nest_max = q.nest_max;
+                q.braceexpand = sh->opt_braceexpand;
+                for (;;) {
+                        command* nullable c = NULL;
+                        if (setjmp(q.jb) == 0)
+                                c = parse_one(&q);
+                        size_t used = q.consumed;
+                        if (used > pi->len - *pos)
+                                used = pi->len - *pos;
+                        if (!c) {
+                                if (q.err.msg[0]) {
+                                        warnx_("%s", parser_error(&q));
+                                        st = 2;
+                                        *end = 1;
+                                } else if (used == 0) {
+                                        *end = 1; /* end of input */
+                                } else {
+                                        /* blank or comment: skip it */
+                                        for (size_t k = *pos; k < *pos + used; k++)
+                                                if (pi->s[k] == '\n')
+                                                        (*line)++;
+                                        *pos += used;
+                                }
+                                break;
+                        }
+                        if (sh->debug_ast) {
+                                fflush(stdout);
+                                ast_dump(c, stderr);
+                        }
+                        input_sync(sh->input);
+                        sh->current_line = *line;
+                        st = exec_list_resume(sh, c);
+                        if (!parser_alias_pending(&q)) {
+                                for (size_t k = *pos; k < *pos + used; k++)
+                                        if (pi->s[k] == '\n')
+                                                (*line)++;
+                                *pos += used;
+                                break;
+                        }
+                        /* an alias may inject several commands: keep
+                         * reading from the same (rewritten) input */
+                }
+        } else {
+                unwind_redirects(f.redir_depth);
+                sh->exec_depth = f.exec_depth;
+                sh->in_err_trap = f.in_err_trap;
+                switch (sh->exn_kind) {
+                case EXN_EXIT:
+                case EXN_RETURN:
+                case EXN_ERREXIT:
+                case EXN_FATAL:
+                case EXN_EXPAND:
+                case EXN_ARITH:
+                case EXN_ABORT:
+                        st = sh->exn_code;
+                        break;
+                default:
+                        st = sh->last_status;
+                        break;
+                }
+        }
+        sh->exn = f.prev;
+        sh->resume_top = save_resume;
+        sh->resume_abort = save_abort;
+        free(subs.v);
+        free(subs.hash);
+        if (top) {
+                if (sh->arena_keep)
+                        stinit(&sh->main_arena); /* function bodies live on */
+                else
+                        arena_reset(&sh->main_arena);
+        } else if (!sh->arena_keep) {
+                arena_destroy(&local);
+        }
+        sh->cur_arena = save_arena;
+        sh->arena_keep = save_keep;
+        return st;
+}
+
+/* Read and run commands from the input stack until LIMIT is reached. */
 int sh_run_input(shell* nonnull sh, input_source* nullable limit)
 {
-        strbuf pending;
-        sb_init(&pending);
-        /* the completeness probe reuses one arena across lines */
-        arena probe;
-        arena_init(&probe);
+        reader_ctx rc = {.sh = sh, .limit = limit};
+        sb_init(&rc.chunk);
+        parse_input pi = {.fetch = reader_fetch, .ctx = &rc};
         int status = 0;
         int line = sh->current_line > 0 ? sh->current_line : 1;
+        size_t pos = 0;
         for (;;) {
-                if (sh->input == limit)
-                        break;
-                ssize_t n = input_getline_until(&sh->input, limit, &pending);
-                if (n < 0)
-                        break;
-
-                /* completeness check with a scratch parser */
-                parser p;
-                parser_init_at(&p, &probe, pending.s, pending.len, 1, 1, NULL);
-                p.no_error_output = 1; /* completeness probe */
-                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
-                /* brace expansion cannot change whether the syntax is complete,
-                 * and expanding {1..N} in a throwaway parse is expensive */
-                p.braceexpand = 0;
-                command* nullable c = parse_script(&p);
-                int incomplete = p.lx.hd_incomplete ||
-                                 (!c && p.err.severity == PSEV_INCOMPLETE);
-                /* a real syntax error aborts the input, like bash */
-                int hard_error = (!c && !incomplete && p.err.msg[0]);
-                int nothing = (!c && !p.err.msg[0]);
-                /* a trailing backslash-newline continues the logical line */
-                int continued = p.tok.type == TOK_EOF && line_continues(&pending);
-                arena_reset(&probe);
-                if (incomplete || continued)
-                        continue;
-                if (nothing) {
-                        for (size_t k = 0; k < pending.len; k++)
-                                if (pending.s[k] == '\n')
-                                        line++;
-                        sb_free(&pending);
-                        sb_init(&pending);
-                        continue;
-                }
-                input_sync(sh->input);
-                sh->current_line = line;
-                status = sh_run_top(sh, pending.s, 1);
-                for (size_t k = 0; k < pending.len; k++)
-                        if (pending.s[k] == '\n')
-                                line++;
-                sb_free(&pending);
-                sb_init(&pending);
+                int end = 0;
+                status = reader_unit(sh, &pi, &pos, &line, &end);
                 /* an expansion error discards the current top-level command
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts
@@ -4301,17 +4393,17 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                            sh->exn_kind == EXN_FATAL || sh->exn_kind == EXN_EXPAND ||
                            (sh->exn_kind == EXN_RETURN &&
                             (sh->func_depth > 0 || sh->source_depth > 0));
-                if (stop || hard_error)
+                if (stop || end)
                         break;
+                /* drop the consumed prefix now and then */
+                if (pos > 65536) {
+                        memmove(pi.s, pi.s + pos, pi.len - pos);
+                        pi.len -= pos;
+                        pos = 0;
+                }
         }
-        arena_destroy(&probe);
-        /* an unterminated construct at the boundary still has to report */
-        if (pending.len) {
-                input_sync(sh->input);
-                sh->current_line = line;
-                status = sh_run_top(sh, pending.s, 1);
-        }
-        sb_free(&pending);
+        free(pi.s);
+        sb_free(&rc.chunk);
         return status;
 }
 
