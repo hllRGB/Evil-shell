@@ -28,8 +28,10 @@ void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r)
                 i++;
         }
         size_t nl = i - ns;
-        if (nl >= sizeof(r->name))
+        if (nl >= sizeof(r->name)) {
+                r->overflow = 1;
                 nl = sizeof(r->name) - 1;
+        }
         memcpy(r->name, s + ns, nl);
         r->name[nl] = 0;
 
@@ -58,8 +60,10 @@ void sh_param_parse(const char* s, size_t n, SH_PARAM_REF* r)
                         j++;
                 }
                 size_t sl = j - st;
-                if (sl >= sizeof(r->sub))
+                if (sl >= sizeof(r->sub)) {
+                        r->overflow = 1;
                         sl = sizeof(r->sub) - 1;
+                }
                 memcpy(r->sub, s + st, sl);
                 r->sub[sl] = 0;
                 r->has_sub = 1;

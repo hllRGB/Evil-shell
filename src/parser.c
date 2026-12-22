@@ -293,6 +293,14 @@ static void lexer_init(lexer* lx, arena* a, const char* input, size_t len)
 
 static void update_line(lexer* lx, size_t tok_start)
 {
+        if (tok_start < lx->line_pos) {
+                /* the input was rewound: uncount the lines we skip back over */
+                for (size_t i = tok_start; i < lx->line_pos; i++)
+                        if (lx->input[i] == '\n')
+                                lx->line--;
+                lx->line_pos = tok_start;
+                return;
+        }
         for (size_t i = lx->line_pos; i < tok_start; i++)
                 if (lx->input[i] == '\n')
                         lx->line++;
@@ -968,7 +976,10 @@ static int is_word(const token* t, const char* s)
 
 static const char* tok_name(const token* t)
 {
-        static char buf[160];
+        /* rotating buffers: several names can be live in one message */
+        static char bufs[4][512];
+        static unsigned next;
+        char* buf = bufs[next++ % 4];
         switch (t->type) {
         case TOK_LEX_ERROR:
                 return "end of file";
@@ -979,10 +990,10 @@ static const char* tok_name(const token* t)
         case TOK_NEWLINE:
                 return "newline";
         case TOK_WORD:
-                snprintf(buf, sizeof(buf), "`%s'", t->text);
+                snprintf(buf, sizeof(bufs[0]), "`%s'", t->text);
                 return buf;
         case TOK_IO_NUMBER:
-                snprintf(buf, sizeof(buf), "`%s'", t->text);
+                snprintf(buf, sizeof(bufs[0]), "`%s'", t->text);
                 return buf;
         case TOK_SEMI:
                 return "`;'";
@@ -1035,7 +1046,7 @@ static const char* tok_name(const token* t)
         }
         const char* kw = token_keyword_text(t->type);
         if (kw) {
-                snprintf(buf, sizeof(buf), "`%s'", kw);
+                snprintf(buf, sizeof(bufs[0]), "`%s'", kw);
                 return buf;
         }
         return "token";
@@ -2322,17 +2333,15 @@ static command* parse_simple_command(parser* p)
         elem *head = NULL, **tail = &head;
         int have_cmd = 0;
         const char* cmdtext = NULL;
+        command* c = new_cmd(p, CMD_SIMPLE);
+        redirect** rtail = &c->redirs;
         for (;;) {
                 if (p->tok.type == TOK_LEX_ERROR)
                         perror_tok(p, &p->tok, "syntax error near unexpected end of file");
                 if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
                         redirect* r = parse_redirect(p);
-                        elem* e = arena_alloc(p->a, sizeof(*e));
-                        memset(e, 0, sizeof(*e));
-                        e->type = ELEM_REDIR;
-                        e->u.r = r;
-                        *tail = e;
-                        tail = &e->next;
+                        *rtail = r;
+                        rtail = &r->next;
                         continue;
                 }
                 if (p->tok.type == TOK_WORD) {
@@ -2352,12 +2361,8 @@ static command* parse_simple_command(parser* p)
                                 advance(p);
                                 redirect* r = parse_redirect(p);
                                 r->fd_var = arena_strndup(p->a, cur.text + 1, curlen - 2);
-                                elem* e = arena_alloc(p->a, sizeof(*e));
-                                memset(e, 0, sizeof(*e));
-                                e->type = ELEM_REDIR;
-                                e->u.r = r;
-                                *tail = e;
-                                tail = &e->next;
+                                *rtail = r;
+                                rtail = &r->next;
                                 continue;
                         }
                         if (pk.type == TOK_LPAREN && pk.start == cur.end &&
@@ -2397,9 +2402,8 @@ static command* parse_simple_command(parser* p)
         p->term_mask = save_term;
         if (p->tok.type == TOK_WORD && p->tok.start == p->tok.end)
                 next_token(p); /* re-read the terminator with the caller's masks */
-        if (!head)
+        if (!head && !c->redirs)
                 perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
-        command* c = new_cmd(p, CMD_SIMPLE);
         c->u.simple.elems = head;
         c->assign_ok = cmdtext && is_assign_builtin(cmdtext);
         return c;
@@ -2588,11 +2592,11 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
                 if (!ast && sp.err.msg[0]) {
                         arena_restore(p->a, cp);
                         sub_cache_rewind(p, cache_n);
-                        return 0;
+                        return SUB_PARSE_ERROR;
                 }
                 *close_out = len;
                 *ast_out = ast;
-                return 1;
+                return SUB_PARSE_OK;
         }
 
         stopset ss = TOK_RPAREN;
@@ -2641,17 +2645,17 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
         if (setjmp(sp.jb)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return SUB_PARSE_ERROR;
         }
         command* ast = parse_list(&sp, NULL);
         if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return SUB_PARSE_ERROR;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
-        return 1;
+        return SUB_PARSE_OK;
 }
 
 /* lexer hook: speculatively parse a $(...) to find its real end.
@@ -2845,6 +2849,8 @@ static const char* compile_dollar(cwctx* c, const char* s, const char* end)
                 part->u.param.len = inner_len;
                 SH_PARAM_REF pr;
                 sh_param_parse(part->u.param.text, inner_len, &pr);
+                if (pr.overflow)
+                        perror_tok(p, &p->tok, "bad substitution: ${%s}", part->u.param.text);
                 part->u.param.name = arena_strdup(p->a, pr.name);
                 if (pr.has_sub)
                         part->u.param.sub = arena_strdup(p->a, pr.sub);

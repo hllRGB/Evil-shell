@@ -19,11 +19,18 @@ int sh_run_builtin_argv(shell* nonnull sh, int argc, char** nullable argv);
 char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);
 int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char** nullable argv);
 void sh_run_exit_trap(shell* nonnull sh);
-void sh_run_pending_traps(shell* nonnull sh);
+/* convert a value for storage in a variable (integer, case attrs) */
+char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* nonnull val,
+                               int* nonnull append);
+/* store a value in a variable, an array element or an assoc element */
+int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* nullable key,
+                   intmax_t idx, int append, const char* nonnull val);void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(shell* nonnull sh, int sig);
 int sh_trap_set_depth(shell* nonnull sh, int sig);
 int sh_is_special_builtin(const char* nonnull name);
+/* names a restricted shell refuses to assign or unset (bash) */
+int sh_restricted_name(shell* nonnull sh, const char* nonnull name);
 func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name);
 int sh_unset_function(shell* nonnull sh, const char* nonnull name);
 void sh_print_func_def(func_entry* nonnull f);

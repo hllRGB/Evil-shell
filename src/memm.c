@@ -5,14 +5,8 @@
 
 static void memory_abort(const char* nonnull name)
 {
-        perror(name);
-        abort();
-}
-
-static void memory_error(const char* nonnull msg)
-{
-        fputs(msg, stderr);
-        abort();
+        /* one OOM policy for the whole shell (see xstrdup in util.c) */
+        die("%s: out of memory", name);
 }
 
 /* discard ok */ static size_t stfreeblocks(STBLOCK_T* nonnull block)
@@ -193,9 +187,10 @@ nodiscard always_inline void* nonnull xcalloc(size_t count, size_t size)
 
 nodiscard always_inline void* nonnull xrealloc(void* nullable ptr, size_t size)
 {
-        if (UNLIKELY(size == 0)) {
-                memory_error("xmalloc: size cannot be zero.");
-        }
+        /* callers never want a zero-size block; keep the non-null contract
+         * instead of aborting (C23 makes realloc(p, 0) undefined) */
+        if (UNLIKELY(size == 0))
+                size = 1;
         void* new_ptr = realloc(ptr, size);
         if (UNLIKELY(new_ptr == nullptr)) {
                 memory_abort("xrealloc");
@@ -203,7 +198,7 @@ nodiscard always_inline void* nonnull xrealloc(void* nullable ptr, size_t size)
         return new_ptr;
 }
 
-always_inline void xfree(void* nonnull ptr)
+always_inline void xfree(void* nullable ptr)
 {
         free(ptr);
 }

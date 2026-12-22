@@ -190,17 +190,6 @@ int bi_read(shell* sh, int argc, char** argv)
 
         while (argi < argc && argv[argi][0] == '-' && argv[argi][1]) {
                 const char* o = argv[argi] + 1;
-                int needs_arg = 0;
-                for (const char* q = o; *q; q++) {
-                        if (*q == 'p' || *q == 'a' || *q == 'd' || *q == 'n' || *q == 'N' ||
-                            *q == 't' || *q == 'u' || *q == 'i') {
-                                needs_arg = 1;
-                                break;
-                        }
-                }
-                if (needs_arg && !o[1]) {
-                        /* value in next argv */
-                }
                 while (*o) {
                         char flag = *o++;
                         switch (flag) {
@@ -463,8 +452,6 @@ int bi_read(shell* sh, int argc, char** argv)
                 sb_putc(&line, c);
                 nread++;
                 if (exact && nread >= maxchars)
-                        break;
-                if (!exact && maxchars >= 0 && c == delim)
                         break;
         }
 

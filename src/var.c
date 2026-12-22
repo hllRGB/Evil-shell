@@ -373,52 +373,29 @@ var* var_find_raw(var_scope* s, const char* name)
         return NULL;
 }
 
-/* follow nameref chains, starting from v */
-static var* var_deref(var_scope* s, var* v)
+/* Follow a nameref chain starting at NAME. SUB is the caller's subscript.
+ * Returns the final variable (NULL when the chain ends at a missing name)
+ * and hands back the effective subscript (*SUB_OUT, malloc'ed) and the
+ * final name (*NAME_OUT, malloc'ed) when those pointers are given.
+ * A reference target that already has a subscript while the caller gave
+ * one too is invalid: *CONFLICT is set and NULL returned. */
+static var* nameref_walk(var_scope* s, const char* name, const char* sub,
+                         char** sub_out, char** name_out, int* conflict)
 {
-        int guard = 0;
-        while (v && (v->attrs & V_NAMEREF) && v->value && guard++ < 16) {
-                var* t = var_find_raw(s, v->value);
-                if (!t || t == v)
-                        break;
-                v = t;
-        }
-        return v;
-}
-
-var* var_find(var_scope* s, const char* name)
-{
-        return var_deref(s, var_find_raw(s, name));
-}
-
-static int g_ref_conflict;
-
-int var_nameref_conflict(void)
-{
-        return g_ref_conflict;
-}
-
-var* var_resolve(var_scope* s, const char* name, const char* sub, char** sub_out)
-{
-        g_ref_conflict = 0;
-        /* common case: no nameref -> no allocation */
-        var* fv = var_find_raw(s, name);
-        if (!fv || !(fv->attrs & V_NAMEREF) || !fv->value) {
-                if (sub_out)
-                        *sub_out = sub ? xstrdup(sub) : NULL;
-                return fv;
-        }
         char* cur_name = xstrdup(name);
         char* cur_sub = sub ? xstrdup(sub) : NULL;
         int guard = 0;
         for (;;) {
                 var* v = var_find_raw(s, cur_name);
                 if (!v || !(v->attrs & V_NAMEREF) || !v->value || guard++ > 16) {
-                        free(cur_name);
                         if (sub_out)
                                 *sub_out = cur_sub;
                         else
                                 free(cur_sub);
+                        if (name_out)
+                                *name_out = cur_name;
+                        else
+                                free(cur_name);
                         return v;
                 }
                 const char* br = strchr(v->value, '[');
@@ -439,14 +416,68 @@ var* var_resolve(var_scope* s, const char* name, const char* sub, char** sub_out
                                 free(tsub);
                                 free(cur_name);
                                 free(cur_sub);
-                                g_ref_conflict = 1;
+                                if (conflict)
+                                        *conflict = 1;
                                 if (sub_out)
                                         *sub_out = NULL;
+                                if (name_out)
+                                        *name_out = NULL;
                                 return NULL;
                         }
                         cur_sub = tsub;
                 }
         }
+}
+
+/* follow nameref chains, starting from v */
+static var* var_deref(var_scope* s, var* v)
+{
+        if (!v || !(v->attrs & V_NAMEREF) || !v->value)
+                return v;
+        return nameref_walk(s, v->name, NULL, NULL, NULL, NULL);
+}
+
+var* var_find(var_scope* s, const char* name)
+{
+        return var_deref(s, var_find_raw(s, name));
+}
+
+static int g_ref_conflict;
+
+/* the final target of a nameref chain, formatted as written (name[sub]) */
+char* var_nameref_target(var_scope* s, const char* name)
+{
+        char* n = NULL;
+        char* sub = NULL;
+        nameref_walk(s, name, NULL, &sub, &n, NULL);
+        if (sub && *sub) {
+                strbuf b;
+                sb_init(&b);
+                sb_printf(&b, "%s[%s]", n ? n : "", sub);
+                free(n);
+                free(sub);
+                return sb_finish(&b);
+        }
+        free(sub);
+        return n ? n : xstrdup("");
+}
+
+int var_nameref_conflict(void)
+{
+        return g_ref_conflict;
+}
+
+var* var_resolve(var_scope* s, const char* name, const char* sub, char** sub_out)
+{
+        g_ref_conflict = 0;
+        /* common case: no nameref -> no allocation */
+        var* fv = var_find_raw(s, name);
+        if (!fv || !(fv->attrs & V_NAMEREF) || !fv->value) {
+                if (sub_out)
+                        *sub_out = sub ? xstrdup(sub) : NULL;
+                return fv;
+        }
+        return nameref_walk(s, name, sub, sub_out, NULL, &g_ref_conflict);
 }
 
 var* var_find_local(var_scope* s, const char* name)
@@ -482,21 +513,20 @@ static var_scope* scope_root(var_scope* s)
 
 var* var_set(var_scope* s, const char* name)
 {
-        var* v = var_find(s, name);
+        /* one raw lookup: v is its nameref resolution */
+        var* v = var_deref(s, var_find_raw(s, name));
         if (v && !(v->attrs & V_NAMEREF))
                 return v;
         /* unresolved nameref: create its target in the global scope */
-        var* r = var_find_raw(s, name);
-        int guard = 0;
-        while (r && (r->attrs & V_NAMEREF) && r->value && guard++ < 16) {
-                var* t = var_find_raw(s, r->value);
-                if (!t)
-                        return var_create(scope_root(s), r->value);
-                r = t;
+        char* final_name = NULL;
+        var* r = nameref_walk(s, name, NULL, NULL, &final_name, NULL);
+        if (r) {
+                free(final_name);
+                return v ? v : r;
         }
-        if (v)
-                return v;
-        return var_create(scope_root(s), name);
+        var* created = var_create(scope_root(s), final_name);
+        free(final_name);
+        return created;
 }
 
 void var_remove(var_scope* s, const char* name)
@@ -598,6 +628,41 @@ char* var_assoc_get(var* v, const char* key)
                 if (strcmp(v->assoc[i].key, key) == 0)
                         return v->assoc[i].val;
         return NULL;
+}
+
+/* bash's attribute letters, in bash's order (a A f i n r t x c l u) */
+void var_attr_letters(int attrs, char* buf, size_t n)
+{
+        size_t k = 0;
+        if (n == 0)
+                return;
+#define ATTR_PUT(ch)                                                           \
+        do {                                                                   \
+                if (k + 1 < n)                                                 \
+                        buf[k++] = (ch);                                       \
+        } while (0)
+        if (attrs & V_ARRAY)
+                ATTR_PUT('a');
+        if (attrs & V_ASSOC)
+                ATTR_PUT('A');
+        if (attrs & V_INTEGER)
+                ATTR_PUT('i');
+        if (attrs & V_NAMEREF)
+                ATTR_PUT('n');
+        if (attrs & V_READONLY)
+                ATTR_PUT('r');
+        if (attrs & V_TRACE)
+                ATTR_PUT('t');
+        if (attrs & V_EXPORT)
+                ATTR_PUT('x');
+        if (attrs & V_CAPCASE)
+                ATTR_PUT('c');
+        if (attrs & V_LOWER)
+                ATTR_PUT('l');
+        if (attrs & V_UPPER)
+                ATTR_PUT('u');
+#undef ATTR_PUT
+        buf[k] = 0;
 }
 
 void var_assoc_set(var* v, const char* key, const char* val)

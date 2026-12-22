@@ -19,5 +19,7 @@ char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text);
 /* assign value to name or name[sub], following namerefs */
 void assign_name_value(shell* nonnull sh, const char* nonnull name_with_sub, const char* nonnull value);
+/* expand bash prompt escapes (\u \h \w \$ ...), shared by PS1 and ${x@P} */
+char* nonnull sh_prompt_expand(shell* nonnull sh, const char* nonnull s);
 
 #endif

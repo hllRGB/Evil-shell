@@ -57,6 +57,6 @@ nodiscard void* nonnull xmalloc(size_t size);
 nodiscard void* nonnull xaligned_alloc(size_t alignment, size_t size);
 nodiscard void* nonnull xcalloc(size_t count, size_t size);
 nodiscard void* nonnull xrealloc(void* nullable ptr, size_t size);
-void xfree(void* nonnull ptr);
+void xfree(void* nullable ptr);
 
 #endif

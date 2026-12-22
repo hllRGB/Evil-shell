@@ -12,6 +12,7 @@ typedef struct sh_param_ref {
         int has_sub;
         int length;   /* ${#...} */
         int indirect; /* ${!...} */
+        int overflow; /* name or sub did not fit: the text is unusable */
         size_t op_start;
         size_t arg_start;
 } SH_PARAM_REF;

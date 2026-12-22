@@ -132,6 +132,7 @@ typedef struct shell {
         volatile sig_atomic_t signal_any; /* fast check: any pending signal */
 
         int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
+        int restricted; /* -r: restricted shell */
         int opt_braceexpand;
         int opt_hashall;
         int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
@@ -170,6 +171,8 @@ typedef struct shell {
         char* logical_pwd;     /* $PWD as tracked internally (pwd -L) */
         int shopt_extdebug;
         int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
+        int debug_case;  /* EVIL_DEBUG_CASE: trace case matching */
+        int debug_ast;   /* EVIL_DUMP_AST: dump every parsed AST */
         int shopt_xpg_echo;
         int shopt_execfail;
         int shopt_shift_verbose;
@@ -209,10 +212,17 @@ typedef struct shell {
 } shell;
 
 /* implemented in exec.c: print error and abort current command */
-void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
+    PRINTF_FMT(3, 4) NORETURN;
 /* like sh_error but only aborts the current command, not the shell */
-void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
+    PRINTF_FMT(3, 4) NORETURN;
 /* arithmetic error: aborts the current input unit (bash semantics) */
-void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...) PRINTF_FMT(2, 3);
+void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...)
+    PRINTF_FMT(2, 3) NORETURN;
+
+/* shared with btest.c: one-letter file test and file comparisons */
+int sh_file_test(char o, const char* nonnull arg);
+int sh_file_cmp(const char* nonnull a, const char* nonnull op, const char* nonnull b);
 
 #endif

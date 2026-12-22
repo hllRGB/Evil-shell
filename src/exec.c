@@ -164,6 +164,50 @@ static int wait_for_pid(shell* sh, pid_t pid)
         return status_from_wait(st);
 }
 
+/* render one redirection back to text */
+static void render_redirect(strbuf* b, redirect* r)
+{
+        if (r->fd >= 0)
+                sb_printf(b, "%d", r->fd);
+        switch (r->type) {
+        case REDIR_IN:
+                sb_puts(b, "<");
+                break;
+        case REDIR_OUT:
+                sb_puts(b, ">");
+                break;
+        case REDIR_APPEND:
+                sb_puts(b, ">>");
+                break;
+        case REDIR_RDWR:
+                sb_puts(b, "<>");
+                break;
+        case REDIR_DUP_IN:
+                sb_puts(b, "<&");
+                break;
+        case REDIR_DUP_OUT:
+                sb_puts(b, ">&");
+                break;
+        case REDIR_HEREDOC:
+                sb_puts(b, "<<");
+                break;
+        case REDIR_HERESTR:
+                sb_puts(b, "<<<");
+                break;
+        case REDIR_CLOBBER:
+                sb_puts(b, ">|");
+                break;
+        case REDIR_OUT_ERR:
+                sb_puts(b, "&>");
+                break;
+        case REDIR_APPEND_ERR:
+                sb_puts(b, "&>>");
+                break;
+        }
+        if (r->target)
+                sb_puts(b, r->target->text);
+}
+
 /* render a command back to (approximate) text for job listings */
 static void cmd_render(strbuf* b, command* c)
 {
@@ -174,52 +218,15 @@ static void cmd_render(strbuf* b, command* c)
                 for (elem* e = c->u.simple.elems; e; e = e->next) {
                         if (b->len)
                                 sb_putc(b, ' ');
-                        if (e->type == ELEM_WORD) {
+                        if (e->type == ELEM_WORD)
                                 sb_puts(b, e->u.w->text);
-                        } else if (e->type == ELEM_ARRAY) {
+                        else
                                 sb_printf(b, "%s=(...)", e->u.arr.name);
-                        } else {
-                                redirect* r = e->u.r;
-                                if (r->fd >= 0)
-                                        sb_printf(b, "%d", r->fd);
-                                switch (r->type) {
-                                case REDIR_IN:
-                                        sb_puts(b, "<");
-                                        break;
-                                case REDIR_OUT:
-                                        sb_puts(b, ">");
-                                        break;
-                                case REDIR_APPEND:
-                                        sb_puts(b, ">>");
-                                        break;
-                                case REDIR_RDWR:
-                                        sb_puts(b, "<>");
-                                        break;
-                                case REDIR_DUP_IN:
-                                        sb_puts(b, "<&");
-                                        break;
-                                case REDIR_DUP_OUT:
-                                        sb_puts(b, ">&");
-                                        break;
-                                case REDIR_HEREDOC:
-                                        sb_puts(b, "<<");
-                                        break;
-                                case REDIR_HERESTR:
-                                        sb_puts(b, "<<<");
-                                        break;
-                                case REDIR_CLOBBER:
-                                        sb_puts(b, ">|");
-                                        break;
-                                case REDIR_OUT_ERR:
-                                        sb_puts(b, "&>");
-                                        break;
-                                case REDIR_APPEND_ERR:
-                                        sb_puts(b, "&>>");
-                                        break;
-                                }
-                                if (r->target)
-                                        sb_puts(b, r->target->text);
-                        }
+                }
+                for (redirect* r = c->redirs; r; r = r->next) {
+                        if (b->len)
+                                sb_putc(b, ' ');
+                        render_redirect(b, r);
                 }
                 break;
         case CMD_PIPELINE:
@@ -645,27 +652,17 @@ static char* search_path_exec(shell* sh, const char* cmd) /* NOLINT */
 {
         const char* path = var_get_str(sh->scope, "PATH");
         if (!path)
-                path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-        char* pcopy = xstrdup(path);
-        char* save = NULL;
-        char* found = NULL;
-        for (char* dir = strtok_r(pcopy, ":", &save); dir;
-             dir = strtok_r(NULL, ":", &save)) {
-                if (!*dir)
-                        dir = ".";
-                strbuf b;
-                sb_init(&b);
-                sb_printf(&b, "%s/%s", dir, cmd);
+                path = SH_DEFAULT_PATH;
+        const char* cur = path;
+        char* cand;
+        while ((cand = path_search_next(path, &cur, cmd))) {
                 struct stat st;
-                if (stat(b.s, &st) == 0 && S_ISREG(st.st_mode) &&
-                    access(b.s, X_OK) == 0) {
-                        found = sb_finish(&b);
-                        break;
-                }
-                sb_free(&b);
+                if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) &&
+                    access(cand, X_OK) == 0)
+                        return cand;
+                free(cand);
         }
-        free(pcopy);
-        return found;
+        return NULL;
 }
 
 static void exec_command_vector(shell* sh, char** argv, char** envp) NORETURN;
@@ -732,28 +729,21 @@ static void exec_command_vector(shell* sh, char** argv, char** envp)
                 }
                 const char* path = var_get_str(sh->scope, "PATH");
                 if (!path)
-                        path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-                char* pcopy = xstrdup(path);
-                char* save = NULL;
-                for (char* dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
-                        if (!*dir)
-                                dir = ".";
-                        strbuf b;
-                        sb_init(&b);
-                        sb_printf(&b, "%s/%s", dir, cmd);
-                        execve(b.s, argv, envp);
+                        path = SH_DEFAULT_PATH;
+                const char* cur = path;
+                char* cand;
+                while ((cand = path_search_next(path, &cur, cmd))) {
+                        execve(cand, argv, envp);
                         int ee = errno;
                         if (ee == ENOEXEC) {
                                 e = ee;
-                                enoexec = xstrdup(b.s);
-                                sb_free(&b);
+                                enoexec = cand;
                                 break;
                         }
-                        sb_free(&b);
+                        free(cand);
                         if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
                                 e = ee;
                 }
-                free(pcopy);
         }
         if (e == ENOEXEC && enoexec)
                 run_script_child(sh, enoexec, argv, envp);
@@ -936,24 +926,19 @@ int sh_exec_replace(shell* sh, int argc, char** argv, int clear_env,
         } else {
                 const char* path = var_get_str(sh->scope, "PATH");
                 if (!path)
-                        path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-                char* pcopy = xstrdup(path);
-                char* save = NULL;
-                for (char* dir = strtok_r(pcopy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
-                        if (!*dir)
-                                dir = ".";
-                        strbuf b;
-                        sb_init(&b);
-                        sb_printf(&b, "%s/%s", dir, cmd);
-                        execve(b.s, argv, envp);
+                        path = SH_DEFAULT_PATH;
+                const char* cur = path;
+                char* cand;
+                while ((cand = path_search_next(path, &cur, cmd))) {
+                        execve(cand, argv, envp);
                         int ee = errno;
                         if (ee == ENOEXEC)
-                                enoexec = xstrdup(b.s);
-                        sb_free(&b);
+                                enoexec = cand;
+                        else
+                                free(cand);
                         if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
                                 e = ee;
                 }
-                free(pcopy);
         }
         if (e == ENOEXEC && enoexec)
                 run_script_child(sh, enoexec, argv, envp);
@@ -1123,6 +1108,23 @@ static int apply_redirects(shell* sh, redirect* r, redir_save* sv)
 {
         fflush(NULL);
         for (; r; r = r->next) {
+                if (sh->restricted) {
+                        /* bash: no output redirection in a restricted shell */
+                        switch (r->type) {
+                        case REDIR_OUT:
+                        case REDIR_APPEND:
+                        case REDIR_RDWR:
+                        case REDIR_CLOBBER:
+                        case REDIR_OUT_ERR:
+                        case REDIR_APPEND_ERR:
+                        case REDIR_DUP_OUT:
+                                warnx_("%s: restricted: cannot redirect output",
+                                       r->target && r->target->text ? r->target->text : "");
+                                return -1;
+                        default:
+                                break;
+                        }
+                }
                 int target = r->fd;
                 int fd = -1;
                 switch (r->type) {
@@ -1430,8 +1432,123 @@ static char* str_concat(const char* a, const char* b)
         return sb_finish(&s);
 }
 
+/* Convert VAL for storage in V: integer evaluation (with the arithmetic
+ * form of += on a scalar) and case conversion. APPEND is cleared when the
+ * integer arithmetic consumed it. Returns a malloc'ed value. */
+char* sh_convert_value(shell* sh, var* v, const char* val, int* append)
+{
+        char* out;
+        if ((v->attrs & V_INTEGER) && *append && !(v->attrs & (V_ARRAY | V_ASSOC))) {
+                /* integer += is arithmetic: old + (expr) */
+                strbuf eb;
+                sb_init(&eb);
+                sb_printf(&eb, "%s + (%s)", v->value ? v->value : "0", val);
+                int err = 0;
+                intmax_t iv = arith_eval(sh, eb.s, &err);
+                sb_free(&eb);
+                if (err)
+                        sh_arith_error(sh, "%s: %s", val,
+                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%jd", iv);
+                out = xstrdup(buf);
+                *append = 0;
+        } else if (v->attrs & V_INTEGER) {
+                int err = 0;
+                intmax_t iv = arith_eval(sh, val, &err);
+                if (err)
+                        sh_arith_error(sh, "%s: %s", val,
+                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%jd", iv);
+                out = xstrdup(buf);
+        } else {
+                out = xstrdup(val);
+        }
+        if (v->attrs & V_UPPER) {
+                for (char* p = out; *p; p++)
+                        *p = (char)toupper((unsigned char)*p);
+        } else if (v->attrs & V_LOWER) {
+                for (char* p = out; *p; p++)
+                        *p = (char)tolower((unsigned char)*p);
+        }
+        if ((v->attrs & V_CAPCASE) && out[0])
+                out[0] = (char)toupper((unsigned char)out[0]);
+        return out;
+}
+
+/* old + val for +=, arithmetic on integer variables */
+static char* element_append(shell* sh, var* v, const char* old, const char* val)
+{
+        if (v->attrs & V_INTEGER) {
+                strbuf eb;
+                sb_init(&eb);
+                sb_printf(&eb, "%s + (%s)", old ? old : "0", val);
+                int err = 0;
+                intmax_t iv = arith_eval(sh, eb.s, &err);
+                sb_free(&eb);
+                if (err)
+                        sh_arith_error(sh, "%s: %s", val,
+                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                char nb[32];
+                snprintf(nb, sizeof(nb), "%jd", iv);
+                return xstrdup(nb);
+        }
+        return str_concat(old, val);
+}
+
+/* Store VAL in V: element KEY of an associative array, element IDX of an
+ * indexed one (HAS_IDX), or the scalar value. APPEND is the += form. The
+ * caller has already resolved V. Returns 0. */
+int sh_element_set(shell* sh, var* v, int has_idx, const char* key, intmax_t idx,
+                   int append, const char* val)
+{
+        if (v->attrs & V_ASSOC) {
+                if (!key)
+                        key = "0";
+                if (append) {
+                        char* old = var_assoc_get(v, key);
+                        char* nv = element_append(sh, v, old, val);
+                        var_assoc_set(v, key, nv);
+                        free(nv);
+                } else {
+                        var_assoc_set(v, key, val);
+                }
+        } else if ((v->attrs & V_ARRAY) || has_idx) {
+                if (append) {
+                        char* old = var_array_get(v, idx);
+                        char* nv = element_append(sh, v, old, val);
+                        var_array_set(v, (size_t)idx, nv);
+                        free(nv);
+                } else {
+                        var_array_set(v, (size_t)idx, val);
+                }
+        } else if (append) {
+                char* nv = str_concat(v->value, val);
+                free(v->value);
+                v->value = nv;
+        } else {
+                free(v->value);
+                v->value = xstrdup(val);
+        }
+        return 0;
+}
+
+/* names a restricted shell refuses to assign or unset (bash) */
+int sh_restricted_name(shell* sh, const char* name)
+{
+        if (!sh->restricted)
+                return 0;
+        return !strcmp(name, "PATH") || !strcmp(name, "SHELL") ||
+               !strcmp(name, "ENV") || !strcmp(name, "BASH_ENV");
+}
+
 static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
 {
+        if (sh_restricted_name(sh, ai->name)) {
+                warnx_("%s: readonly variable", ai->name);
+                return;
+        }
         if (!strcmp(ai->name, "BASHOPTS") || !strcmp(ai->name, "SHELLOPTS") ||
             !strcmp(ai->name, "UID") || !strcmp(ai->name, "EUID") ||
             !strcmp(ai->name, "PPID") || !strcmp(ai->name, "BASH_VERSINFO")) {
@@ -1491,71 +1608,23 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
                 v = var_set(sh->scope, ai->name);
         }
 
-        char* val = ai->value;
-        char* tmp = NULL;
         int append = ai->append;
-        if (v->attrs & V_INTEGER) {
-                int err = 0;
-                intmax_t iv;
-                if (append && !ai->sub && !(v->attrs & (V_ARRAY | V_ASSOC))) {
-                        /* integer += is arithmetic: old + (expr) */
-                        strbuf eb;
-                        sb_init(&eb);
-                        sb_printf(&eb, "%s + (%s)", v->value ? v->value : "0", val);
-                        iv = arith_eval(sh, eb.s, &err);
-                        sb_free(&eb);
-                        append = 0;
-                } else {
-                        iv = arith_eval(sh, val, &err);
-                }
-                char buf[32];
-                snprintf(buf, sizeof(buf), "%jd", iv);
-                tmp = xstrdup(buf);
-                val = tmp;
-        }
-        if (v->attrs & V_UPPER) {
-                char* u = xstrdup(val);
-                for (char* p = u; *p; p++)
-                        *p = (char)toupper((unsigned char)*p);
-                free(tmp);
-                tmp = u;
-                val = tmp;
-        } else if (v->attrs & V_LOWER) {
-                char* u = xstrdup(val);
-                for (char* p = u; *p; p++)
-                        *p = (char)tolower((unsigned char)*p);
-                free(tmp);
-                tmp = u;
-                val = tmp;
-        }
-        if (v->attrs & V_CAPCASE) {
-                char* u = xstrdup(val);
-                if (u[0])
-                        u[0] = (char)toupper((unsigned char)u[0]);
-                free(tmp);
-                tmp = u;
-                val = tmp;
-        }
+        char* val = sh_convert_value(sh, v, ai->value, &append);
 
         if (eff_sub) {
-                char* sub = (char*)eff_sub;
                 if (v->attrs & V_ASSOC) {
-                        char* key = expand_to_string(sh, sub);
-                        if (append) {
-                                char* old = var_assoc_get(v, key);
-                                char* nv = str_concat(old, val);
-                                var_assoc_set(v, key, nv);
-                                free(nv);
-                        } else {
-                                var_assoc_set(v, key, val);
-                        }
+                        char* key = expand_to_string(sh, eff_sub);
+                        sh_element_set(sh, v, 1, key, 0, append, val);
                         free(key);
                 } else {
                         int err = 0;
-                        char* subexp = expand_to_string(sh, sub);
+                        char* subexp = expand_to_string(sh, eff_sub);
                         intmax_t idx = arith_eval(sh, subexp, &err);
                         if (err) {
                                 warnx_("bad array subscript: %s", subexp);
+                                free(subexp);
+                                free(val);
+                                free(rsub);
                                 sh_throw(sh, EXN_ABORT, 1, 0);
                         }
                         free(subexp);
@@ -1563,41 +1632,14 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
                                 idx += var_array_max(v) + 1;
                         if (idx < 0) {
                                 warnx_("%s: bad array subscript", ai->name);
+                                free(val);
+                                free(rsub);
                                 sh_throw(sh, EXN_ABORT, 1, 0);
                         }
-                        if (append) {
-                                char* old = var_array_get(v, idx);
-                                char* nv = str_concat(old, val);
-                                var_array_set(v, (size_t)idx, nv);
-                                free(nv);
-                        } else {
-                                var_array_set(v, (size_t)idx, val);
-                        }
+                        sh_element_set(sh, v, 1, NULL, idx, append, val);
                 }
-        } else if (append) {
-                if (v->attrs & V_ARRAY) {
-                        /* bash appends to element 0, it does not add an element */
-                        char* old = var_array_get(v, 0);
-                        char* nv = str_concat(old, val);
-                        var_array_set(v, 0, nv);
-                        free(nv);
-                } else if (v->attrs & V_ASSOC) {
-                        char* old = var_assoc_get(v, "0");
-                        char* nv = str_concat(old, val);
-                        var_assoc_set(v, "0", nv);
-                        free(nv);
-                } else {
-                        char* nv = str_concat(v->value, val);
-                        free(v->value);
-                        v->value = nv;
-                }
-        } else if (v->attrs & V_ARRAY) {
-                var_array_set(v, 0, val);
-        } else if (v->attrs & V_ASSOC) {
-                var_assoc_set(v, "0", val);
         } else {
-                free(v->value);
-                v->value = xstrdup(val);
+                sh_element_set(sh, v, 0, NULL, 0, append, val);
         }
         if (sh->opt_allexport && v)
                 v->attrs |= V_EXPORT; /* set -a */
@@ -1612,13 +1654,17 @@ static void apply_assign(shell* sh, assign_item* ai, var_scope* scope)
                 free(sh->argv0);
                 sh->argv0 = xstrdup(val);
         }
-        free(tmp);
+        free(val);
         free(rsub);
 }
 
 static int apply_array_item(shell* sh, array_item* ai, var_scope* scope)
 {
         int status = 0;
+        if (sh_restricted_name(sh, ai->name)) {
+                warnx_("%s: readonly variable", ai->name);
+                return 1;
+        }
         var* v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
         if (v && (v->attrs & V_READONLY) && !ai->allow_ro) {
                 warnx_("%s: readonly variable", ai->name);
@@ -2089,8 +2135,6 @@ static int exec_function_call(shell* sh, func_entry* fn, int argc, char** argv)
 /* ================= traps ================= */
 
 static void install_signal_trap(shell* sh, int sig, const char* action);
-
-static void install_signal_trap(shell* sh, int sig, const char* action);
 static void trap_handler(int sig);
 
 static const int fatal_sigs[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
@@ -2109,6 +2153,10 @@ static void arm_exit_trap_signals(shell* sh, int arm)
 
 void sh_set_trap(shell* sh, int sig, const char* action)
 {
+        if (sig < TRAP_RETURN || sig > SH_MAX_SIG) {
+                warnx_("trap: %d: invalid signal number", sig);
+                return;
+        }
         int i;
         for (i = 0; i < sh->ntrap_entries; i++)
                 if (sh->traps[i].sig == sig)
@@ -2116,6 +2164,10 @@ void sh_set_trap(shell* sh, int sig, const char* action)
         if (i == sh->ntrap_entries) {
                 if (!action)
                         return;
+                if (sh->ntrap_entries >= SH_MAX_SIG + 8) {
+                        warnx_("trap: too many traps");
+                        return;
+                }
                 sh->traps[i].sig = sig;
                 sh->traps[i].action = NULL;
                 sh->ntrap_entries++;
@@ -2713,7 +2765,6 @@ static void select_print_menu(shell* sh, strvec* words)
         cols = list_len ? (int)list_len / rows + ((int)list_len % rows != 0) : 1;
         if (rows == 1) {
                 rows = cols;
-                cols = 1;
         }
         int first_indices_len = number_len((size_t)rows);
         for (int row = 0; row < rows; row++) {
@@ -2943,7 +2994,7 @@ static int exec_case(shell* sh, command* c)
                                 }
                                 int m = sh->shopt_extglob ? sh_match_extglob(pat_use, q, subj_use)
                                                           : sh_match(pat_use, q, subj_use);
-                                if (getenv("EVIL_DEBUG_CASE") && !strcmp(subject, "arch"))
+                                if (sh->debug_case && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
                                                 pat, subject, m, executing);
                                 free(pat);
@@ -3562,7 +3613,7 @@ static int exec_simple(shell* sh, command* c)
         run_debug_trap(sh, c->line);
         strvec words;
         sv_init(&words);
-        redirect *redirs = NULL, **rtail = &redirs;
+        redirect* redirs = c->redirs;
         assign_item *assigns = NULL, **atail = &assigns;
         array_item *arrays = NULL, **artail = &arrays;
         int cmd_seen = 0;
@@ -3570,12 +3621,6 @@ static int exec_simple(shell* sh, command* c)
         sh->subst_status = -1;
 
         for (elem* e = c->u.simple.elems; e; e = e->next) {
-                if (e->type == ELEM_REDIR) {
-                        *rtail = e->u.r;
-                        rtail = &e->u.r->next;
-                        e->u.r->next = NULL;
-                        continue;
-                }
                 if (e->type == ELEM_ARRAY) {
                         array_item* ai = xcalloc(1, sizeof(*ai));
                         ai->name = xstrdup(e->u.arr.name);
@@ -3653,6 +3698,15 @@ static int exec_simple(shell* sh, command* c)
         if (sh->expand_failed) {
                 /* failglob: the command is not executed (bash) */
                 sh->expand_failed = 0;
+                sv_free(&words);
+                free_assigns(assigns);
+                free_array_items(arrays);
+                procsub_close(sh, pmark);
+                return 1;
+        }
+
+        if (sh->restricted && words.len > 0 && strchr(words.v[0], '/')) {
+                warnx_("%s: restricted: cannot specify `/' in command names", words.v[0]);
                 sv_free(&words);
                 free_assigns(assigns);
                 free_array_items(arrays);
@@ -4012,7 +4066,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                                         failed = 1;
                                         break;
                                 }
-                                if (getenv("EVIL_DUMP_AST")) {
+                                if (sh->debug_ast) {
                                         fflush(stdout);
                                         ast_dump(c, stderr);
                                 }
@@ -4043,7 +4097,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
                 free(subs.v);
-                if (c && getenv("EVIL_DUMP_AST")) {
+                if (c && sh->debug_ast) {
                         fflush(stdout);
                         ast_dump(c, stderr);
                 }
@@ -4448,6 +4502,10 @@ void shell_init(shell* sh, char** envp)
                 v->value = xstrdup(h);
         }
 
+        /* debug switches are read once, not on every command */
+        sh->debug_case = getenv("EVIL_DEBUG_CASE") != NULL;
+        sh->debug_ast = getenv("EVIL_DUMP_AST") != NULL;
+
         /* keep an inherited logical PWD when it names the current directory */
         const char* env_pwd = var_get_str(sh->globals, "PWD");
         struct stat pst, cst;
@@ -4474,7 +4532,7 @@ void shell_init(shell* sh, char** envp)
         shlvl->attrs |= V_EXPORT;
         if (!var_find(sh->globals, "PATH")) {
                 var* v = var_set(sh->globals, "PATH");
-                v->value = xstrdup("/usr/local/sbin:/usr/local/bin:/usr/bin");
+                v->value = xstrdup(SH_DEFAULT_PATH);
                 v->attrs |= V_EXPORT;
         }
         /* $BASH: path of this shell, exported (used by ebuilds) */

@@ -178,54 +178,10 @@ static void c_next(cctx* c)
 
 static int file_test(const char* op, const char* arg)
 {
-        struct stat st;
-        char o = op[1];
-        switch (o) {
-        case 'a':
-        case 'e':
-                return stat(arg, &st) == 0;
-        case 'b':
-                return stat(arg, &st) == 0 && S_ISBLK(st.st_mode);
-        case 'c':
-                return stat(arg, &st) == 0 && S_ISCHR(st.st_mode);
-        case 'd':
-                return stat(arg, &st) == 0 && S_ISDIR(st.st_mode);
-        case 'f':
-                return stat(arg, &st) == 0 && S_ISREG(st.st_mode);
-        case 'g':
-                return stat(arg, &st) == 0 && (st.st_mode & S_ISGID);
-        case 'h':
-        case 'L':
-                return lstat(arg, &st) == 0 && S_ISLNK(st.st_mode);
-        case 'k':
-                return stat(arg, &st) == 0 && (st.st_mode & S_ISVTX);
-        case 'p':
-                return stat(arg, &st) == 0 && S_ISFIFO(st.st_mode);
-        case 'r':
-                return access(arg, R_OK) == 0;
-        case 's':
-                return stat(arg, &st) == 0 && st.st_size > 0;
-        case 'u':
-                return stat(arg, &st) == 0 && (st.st_mode & S_ISUID);
-        case 'w':
-                return access(arg, W_OK) == 0;
-        case 'x':
-                return access(arg, X_OK) == 0;
-        case 'G':
-                return stat(arg, &st) == 0 && st.st_gid == getegid();
-        case 'N':
-                return stat(arg, &st) == 0 && (st.st_mtime > st.st_atime);
-        case 'O':
-                return stat(arg, &st) == 0 && st.st_uid == geteuid();
-        case 'S':
-                return stat(arg, &st) == 0 && S_ISSOCK(st.st_mode);
-        case 'n':
-                return arg[0] != 0;
-        case 'z':
-                return arg[0] == 0;
-        default:
+        if (op[0] != '-' || !op[1] || op[2])
                 return 0;
-        }
+        int r = sh_file_test(op[1], arg);
+        return r < 0 ? 0 : r;
 }
 
 static int option_test(shell* sh, const char* name)
@@ -319,36 +275,10 @@ static int arith_cmp(shell* sh, const char* a, const char* op, const char* b, in
         return x >= y;
 }
 
-static int mtim_cmp(const struct stat* a, const struct stat* b)
-{
-        if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)
-                return a->st_mtim.tv_sec > b->st_mtim.tv_sec ? 1 : -1;
-        if (a->st_mtim.tv_nsec != b->st_mtim.tv_nsec)
-                return a->st_mtim.tv_nsec > b->st_mtim.tv_nsec ? 1 : -1;
-        return 0;
-}
-
 static int file_cmp(const char* a, const char* op, const char* b)
 {
-        struct stat sa, sb;
-        int ha = stat(a, &sa) == 0;
-        int hb = stat(b, &sb) == 0;
-        if (!strcmp(op, "-nt")) {
-                if (!ha)
-                        return 0;
-                if (!hb)
-                        return 1;
-                return mtim_cmp(&sa, &sb) > 0;
-        }
-        if (!strcmp(op, "-ot")) {
-                if (!hb)
-                        return 0;
-                if (!ha)
-                        return 1;
-                return mtim_cmp(&sa, &sb) < 0;
-        }
-        /* -ef */
-        return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+        int r = sh_file_cmp(a, op, b);
+        return r < 0 ? 0 : r;
 }
 
 static char* regex_from_pattern(const char* s, const unsigned char* q)

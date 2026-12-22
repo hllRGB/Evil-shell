@@ -354,11 +354,15 @@ static aval a_primary(ap* a)
                 int has_sub = a->t.sub != NULL;
                 size_t nl = a->t.name_len < sizeof(name) - 1 ? a->t.name_len
                                                              : sizeof(name) - 1;
+                if (nl != a->t.name_len)
+                        a->err = 1; /* truncated name would hit the wrong variable */
                 memcpy(name, a->t.name, nl);
                 name[nl] = 0;
                 if (has_sub) {
                         size_t sl = a->t.sub_len < sizeof(sub) - 1 ? a->t.sub_len
                                                                    : sizeof(sub) - 1;
+                        if (sl != a->t.sub_len)
+                                a->err = 1;
                         memcpy(sub, a->t.sub, sl);
                         sub[sl] = 0;
                 } else {
@@ -429,11 +433,6 @@ static aval a_primary(ap* a)
                         }
                         if (!strcmp(name, "BASHPID")) {
                                 r.val = getpid();
-                                return r;
-                        }
-                        if (!strcmp(name, "LINENO")) {
-                                r.val = a->sh->trap_lineno > 0 ? a->sh->trap_lineno
-                                                               : a->sh->current_line;
                                 return r;
                         }
                         /* unset variable: plain reference is 0 and does not create it */

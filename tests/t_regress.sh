@@ -1298,4 +1298,12 @@ echo next-line
 ( x=abc; echo "[${x@Z}]" )
 ( x="a b"; echo ${!x}; echo same-line )
 
+echo "== assign: shared storage semantics =="
+( a=(1 2); declare "a+=x"; declare -p a )
+( declare -i b=(1); declare "b[0]+=3"; declare -p b )
+( y=5; printf -v "y[1]" v; declare -p y )
+( y=5; read "y[1]" <<< v; declare -p y )
+( declare -i z; read z <<< "3+4"; declare -p z )
+( e=(1); declare "e[-5]=v"; echo "st=$? e=${e[*]}" )
+
 echo done

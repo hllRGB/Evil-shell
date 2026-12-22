@@ -59,6 +59,17 @@ const char* scan_skip_group_ex(const char* p, const char* end, int open, int clo
 /* find the closing `))` of an arithmetic context starting at p (after `((`) */
 const char* scan_dparen_end(const char* p, const char* end);
 
+/* ---- search path ---- */
+
+/* the compiled-in default when $PATH is unset (bash's DEFAULT_PATH_VALUE) */
+#define SH_DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/bin"
+
+/* Incremental split of a colon-separated search path: returns a malloc'ed
+ * "dir/name" for the next element (an empty element means "."), or NULL at
+ * the end. *cursor is caller-owned; start it at PATH. */
+char* nullable path_search_next(const char* nonnull path, const char** nonnull cursor,
+                                const char* nonnull name);
+
 /* ---- multibyte helpers (locale-aware, invalid bytes count as 1) ---- */
 size_t mb_char_bytes(const char* s);
 size_t mb_str_len(const char* s);
@@ -77,5 +88,8 @@ char* ansi_c_decode(const char* p, const char* end, const char** out_end);
 
 /* heap copy converted to lowercase (byte-wise; non-ASCII bytes unchanged) */
 char* nonnull str_tolower_dup(const char* nonnull s);
+
+/* qsort comparator for arrays of char* */
+int str_ptr_cmp(const void* nonnull a, const void* nonnull b);
 
 #endif

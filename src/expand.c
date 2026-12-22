@@ -179,305 +179,6 @@ static int pattern_match(shell* sh, const char* pat, const unsigned char* q, con
         return sh_match(pat, q, str);
 }
 
-/* ================= brace expansion ================= */
-
-static int parse_int_exact(const char* s, size_t n, long long* out)
-{
-        if (n == 0)
-                return 0;
-        char* tmp = xstrndup(s, n);
-        char* end = NULL;
-        errno = 0;
-        long long v = strtoll(tmp, &end, 10);
-        int ok = end && *end == '\0' && errno == 0;
-        free(tmp);
-        if (ok)
-                *out = v;
-        return ok;
-}
-
-static int brace_ws(char c)
-{
-        return c == ' ' || c == '\t' || c == '\n';
-}
-
-/* replicate bash's brace_gobbler state machine.
- * Returns the index of the first `satisfy` char that is unquoted, at
- * brace-level 0 and after a comma/.. was seen (for '}'), or len. */
-static size_t brace_gobble(const char* text, size_t len, size_t indx, int satisfy, int* etype)
-{
-        size_t i = indx;
-        int quoted = 0, pass_next = 0, level = 0;
-        int commas = (satisfy == '}') ? 0 : 1;
-        int btype = 0;
-        while (i < len) {
-                char c = text[i];
-                if (pass_next) {
-                        pass_next = 0;
-                        i++;
-                        continue;
-                }
-                if (c == '\\' && (quoted == 0 || quoted == '"' || quoted == '`')) {
-                        pass_next = 1;
-                        i++;
-                        continue;
-                }
-                if (c == '$' && i + 1 < len && text[i + 1] == '{' && quoted != '\'') {
-                        pass_next = 1; /* skip the '{' */
-                        i++;
-                        if (quoted == 0)
-                                level++;
-                        continue;
-                }
-                if (quoted) {
-                        if (c == quoted)
-                                quoted = 0;
-                        i++;
-                        continue;
-                }
-                if (c == '"' || c == '\'' || c == '`') {
-                        quoted = c;
-                        i++;
-                        continue;
-                }
-                if ((c == '$' || c == '<' || c == '>') && i + 1 < len && text[i + 1] == '(') {
-                        const char* q = scan_skip_group(text + i + 2, text + len, '(', ')');
-                        i = (size_t)(q - text);
-                        continue;
-                }
-                if (c == satisfy && level == 0 && quoted == 0 && commas > 0) {
-                        if (c == '{' && (!i || brace_ws(text[i - 1])) &&
-                            (i + 1 >= len || brace_ws(text[i + 1]) || text[i + 1] == '}')) {
-                                i++;
-                                continue;
-                        }
-                        break;
-                }
-                if (c == '{') {
-                        level++;
-                } else if (c == '}' && level) {
-                        level--;
-                } else if (satisfy == '}' && c == ',' && level == 0) {
-                        btype = 1;
-                        commas++;
-                } else if (satisfy == '}' && i + 1 < len && text[i] == '.' && text[i + 1] == '.' &&
-                           level == 0 && btype == 0 && (i + 2 >= len || text[i + 2] != (char)satisfy)) {
-                        btype = 2;
-                        commas++;
-                }
-                i++;
-        }
-        if (etype)
-                *etype = btype;
-        return i;
-}
-
-/* split [start,end) at top-level ',' or ".." using the same state machine */
-static void split_amble(const char* text, size_t start, size_t end, int dotdot, strvec* parts)
-{
-        size_t seg = start;
-        size_t i = start;
-        int quoted = 0, pass_next = 0, level = 0;
-        while (i < end) {
-                char c = text[i];
-                if (pass_next) {
-                        pass_next = 0;
-                        i++;
-                        continue;
-                }
-                if (c == '\\' && (quoted == 0 || quoted == '"' || quoted == '`')) {
-                        pass_next = 1;
-                        i++;
-                        continue;
-                }
-                if (c == '$' && i + 1 < end && text[i + 1] == '{' && quoted != '\'') {
-                        pass_next = 1;
-                        i++;
-                        if (quoted == 0)
-                                level++;
-                        continue;
-                }
-                if (quoted) {
-                        if (c == quoted)
-                                quoted = 0;
-                        i++;
-                        continue;
-                }
-                if (c == '"' || c == '\'' || c == '`') {
-                        quoted = c;
-                        i++;
-                        continue;
-                }
-                if ((c == '$' || c == '<' || c == '>') && i + 1 < end && text[i + 1] == '(') {
-                        i = (size_t)(scan_skip_group(text + i + 2, text + end, '(', ')') - text);
-                        continue;
-                }
-                if (c == '{') {
-                        level++;
-                        i++;
-                        continue;
-                }
-                if (c == '}' && level) {
-                        level--;
-                        i++;
-                        continue;
-                }
-                if (level == 0) {
-                        if (!dotdot && c == ',') {
-                                sv_push(parts, xstrndup(text + seg, i - seg));
-                                seg = i + 1;
-                                i++;
-                                continue;
-                        }
-                        if (dotdot && c == '.' && i + 1 < end && text[i + 1] == '.') {
-                                sv_push(parts, xstrndup(text + seg, i - seg));
-                                seg = i + 2;
-                                i += 2;
-                                continue;
-                        }
-                }
-                i++;
-        }
-        sv_push(parts, xstrndup(text + seg, end - seg));
-}
-
-/* legacy evil brace implementation kept for reference;
- * the active one is src/brace.c (ported from sh-dev brace11). */
-static void brace_expand_rec(const char* text, size_t len, strvec* out, int depth, int* count)
-    __attribute__((unused));
-
-static void brace_expand_add(const char* text, size_t len, strvec* out, int depth, int* count)
-{
-        if (depth > 32) {
-                sv_push(out, xstrndup(text, len));
-                (*count)++;
-                return;
-        }
-        brace_expand_rec(text, len, out, depth, count);
-}
-
-static int try_sequence(const char* body, size_t n, strvec* parts)
-{
-        strvec segs;
-        sv_init(&segs);
-        split_amble(body, 0, n, 1, &segs);
-        if (segs.len != 2 && segs.len != 3) {
-                sv_free(&segs);
-                return 0;
-        }
-        const char* a = segs.v[0];
-        const char* b = segs.v[1];
-        const char* st = segs.len == 3 ? segs.v[2] : NULL;
-        size_t alen = strlen(a), blen = strlen(b);
-        long long ia, ib, istep = 1;
-        int has_step = 0;
-        if (parse_int_exact(a, alen, &ia) && parse_int_exact(b, blen, &ib)) {
-                if (st) {
-                        long long sv;
-                        if (!parse_int_exact(st, strlen(st), &sv)) {
-                                sv_free(&segs);
-                                return 0;
-                        }
-                        has_step = 1;
-                        istep = sv;
-                }
-                if (!has_step)
-                        istep = (ia <= ib) ? 1 : -1;
-                if (istep == 0) {
-                        sv_free(&segs);
-                        return 0;
-                }
-                int width = 0;
-                if ((alen > 1 && a[0] == '0') || (alen > 2 && a[0] == '-' && a[1] == '0') ||
-                    (blen > 1 && b[0] == '0') || (blen > 2 && b[0] == '-' && b[1] == '0'))
-                        width = (int)(alen > blen ? alen : blen);
-                long long cnt = 0;
-                for (long long v = ia; (istep > 0) ? (v <= ib) : (v >= ib); v += istep) {
-                        char buf[64];
-                        if (width)
-                                snprintf(buf, sizeof(buf), "%0*lld", width, v);
-                        else
-                                snprintf(buf, sizeof(buf), "%lld", v);
-                        sv_push(parts, xstrdup(buf));
-                        cnt++;
-                }
-                sv_free(&segs);
-                return cnt > 0;
-        }
-        if (alen == 1 && blen == 1) {
-                char ca = a[0], cb = b[0];
-                int step;
-                if (st) {
-                        long long sv;
-                        if (!parse_int_exact(st, strlen(st), &sv)) {
-                                sv_free(&segs);
-                                return 0;
-                        }
-                        step = (int)sv;
-                } else {
-                        step = (ca <= cb) ? 1 : -1;
-                }
-                if (step == 0) {
-                        sv_free(&segs);
-                        return 0;
-                }
-                long long cnt = 0;
-                for (int v = ca; step > 0 ? v <= cb : v >= cb; v += step) {
-                        char buf[2] = {(char)v, 0};
-                        sv_push(parts, xstrdup(buf));
-                        cnt++;
-                }
-                sv_free(&segs);
-                return cnt > 0;
-        }
-        sv_free(&segs);
-        return 0;
-}
-
-static void brace_expand_rec(const char* text, size_t len, strvec* out, int depth, int* count)
-{
-        size_t search = 0;
-        while (search < len) {
-                size_t open = brace_gobble(text, len, search, '{', NULL);
-                if (open >= len)
-                        break;
-                size_t j = open + 1;
-                int etype = 0;
-                size_t close = brace_gobble(text, len, j, '}', &etype);
-                if (close >= len) {
-                        search = open + 1;
-                        continue;
-                }
-                strvec parts;
-                sv_init(&parts);
-                int ok;
-                if (etype == 2) {
-                        ok = try_sequence(text + open + 1, close - open - 1, &parts);
-                } else {
-                        split_amble(text, open + 1, close, 0, &parts);
-                        ok = parts.len > 1;
-                }
-                if (!ok) {
-                        sv_free(&parts);
-                        search = open + 1;
-                        continue;
-                }
-                for (size_t k = 0; k < parts.len; k++) {
-                        strbuf b;
-                        sb_init(&b);
-                        sb_putn(&b, text, open);
-                        sb_puts(&b, parts.v[k]);
-                        sb_putn(&b, text + close + 1, len - close - 1);
-                        char* nt = sb_finish(&b);
-                        brace_expand_add(nt, strlen(nt), out, depth + 1, count);
-                        free(nt);
-                }
-                sv_free(&parts);
-                return;
-        }
-        sv_push(out, xstrndup(text, len));
-        (*count)++;
-}
 
 /* ================= pval ================= */
 
@@ -1146,25 +847,7 @@ static void replace_pat(shell* sh, char** sp, const char* pat, const unsigned ch
 static char* attr_letters(var* v)
 {
         char buf[16];
-        int n = 0;
-        int a = v->attrs;
-        if (a & V_ASSOC)
-                buf[n++] = 'A';
-        else if (a & V_ARRAY)
-                buf[n++] = 'a';
-        if (a & V_INTEGER)
-                buf[n++] = 'i';
-        if (a & V_LOWER)
-                buf[n++] = 'l';
-        if (a & V_NAMEREF)
-                buf[n++] = 'n';
-        if (a & V_READONLY)
-                buf[n++] = 'r';
-        if (a & V_UPPER)
-                buf[n++] = 'u';
-        if (a & V_EXPORT)
-                buf[n++] = 'x';
-        buf[n] = 0;
+        var_attr_letters(v->attrs, buf, sizeof(buf));
         return xstrdup(buf);
 }
 
@@ -1458,8 +1141,8 @@ static char* param_kv(var* vv)
         return sb_finish(&b);
 }
 
-/* basic prompt-string expansion for ${var@P} */
-static char* prompt_expand(shell* sh, const char* s)
+/* bash prompt-string expansion, shared by PS1 and ${var@P} */
+char* sh_prompt_expand(shell* sh, const char* s)
 {
         strbuf b;
         sb_init(&b);
@@ -1474,7 +1157,11 @@ static char* prompt_expand(shell* sh, const char* s)
                 switch (*p) {
                 case 'u': {
                         const char* u = var_get_str(sh->scope, "USER");
-                        sb_puts(&b, u ? u : "");
+                        if (!u) {
+                                struct passwd* pw = getpwuid(getuid());
+                                u = pw ? pw->pw_name : "";
+                        }
+                        sb_puts(&b, u);
                         break;
                 }
                 case 'h':
@@ -1828,7 +1515,7 @@ static void apply_ops(expctx* e, pref* r, const char* inner, size_t n, word* arg
                         var* vv = var_find(sh->scope, r->name);
                         char* res;
                         if (op[1] == 'P')
-                                res = prompt_expand(sh, vv && vv->value ? vv->value : "");
+                                res = sh_prompt_expand(sh, vv && vv->value ? vv->value : "");
                         else if (op[1] == 'a')
                                 res = vv ? attr_letters(vv) : xstrdup("");
                         else if (op[1] == 'A')
@@ -1970,25 +1657,8 @@ static int expand_ref(expctx* e, pref* r, const char* inner, size_t n, pval* v,
                 /* ${!ref} on a nameref yields the final referenced name */
                 var* rawv = var_find_raw(sh->scope, r->name);
                 if (rawv && (rawv->attrs & V_NAMEREF) && !r->has_sub) {
-                        const char* nm = rawv->value ? rawv->value : "";
-                        var* cur = rawv;
-                        int guard = 0;
-                        while (cur && (cur->attrs & V_NAMEREF) && cur->value && guard++ < 16) {
-                                nm = cur->value;
-                                char* base = xstrdup(nm);
-                                char* br = strchr(base, '[');
-                                if (br) {
-                                        char* rb = strrchr(br, ']');
-                                        if (rb) {
-                                                *rb = 0;
-                                                *br = 0;
-                                        }
-                                }
-                                cur = var_find_raw(sh->scope, base);
-                                free(base);
-                        }
                         pval nv = {0};
-                        pval_push(&nv, nm);
+                        pval_push_owned(&nv, var_nameref_target(sh->scope, r->name));
                         append_pval(e, &nv, 0, 0);
                         pval_free(&nv);
                         return 1;
@@ -2204,11 +1874,6 @@ static char* make_glob_pattern(xfield* f)
                 }
         }
         return sb_finish(&b);
-}
-
-static int cmp_str(const void* a, const void* b)
-{
-        return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
 static int field_has_extglob(const xfield* f)
@@ -2552,7 +2217,7 @@ static void glob_field(shell* sh, xfield* f, strvec* out)
                 sv_init(&res);
                 glob_walk(sh, f->s, f->q, "", &res, 0);
                 if (res.len)
-                        qsort(res.v, res.len, sizeof(char*), cmp_str);
+                        qsort(res.v, res.len, sizeof(char*), str_ptr_cmp);
                 globignore_filter(sh, &res, 0);
                 if (res.len == 0) {
                         char* lit = field_literal(f);
@@ -2704,11 +2369,10 @@ static int ast_is_input_redirect(command* ast, word** target)
 {
         if (!ast || ast->type != CMD_SIMPLE)
                 return 0;
-        elem* e = ast->u.simple.elems;
-        if (!e || e->next || e->type != ELEM_REDIR)
+        if (ast->u.simple.elems)
                 return 0;
-        redirect* r = e->u.r;
-        if (r->next || r->type != REDIR_IN)
+        redirect* r = ast->redirs;
+        if (!r || r->next || r->type != REDIR_IN)
                 return 0;
         *target = r->target;
         return 1;
@@ -3022,10 +2686,12 @@ void assign_name_value(shell* sh, const char* nref, const char* value)
                         sh_error(sh, 1, "%s: not a valid identifier", name);
                 v = var_set(sh->scope, name);
         }
+        int append = 0;
+        char* val = sh_convert_value(sh, v, value, &append);
         if (eff) {
                 if (v->attrs & V_ASSOC) {
                         char* key = expand_to_string(sh, eff);
-                        var_assoc_set(v, key, value);
+                        sh_element_set(sh, v, 1, key, 0, append, val);
                         free(key);
                 } else {
                         int err = 0;
@@ -3039,16 +2705,12 @@ void assign_name_value(shell* sh, const char* nref, const char* value)
                                 idx += var_array_max(v) + 1;
                         if (idx < 0)
                                 idx = 0;
-                        var_array_set(v, (size_t)idx, value);
+                        sh_element_set(sh, v, 1, NULL, idx, append, val);
                 }
-        } else if (v->attrs & V_ARRAY) {
-                var_array_set(v, 0, value);
-        } else if (v->attrs & V_ASSOC) {
-                var_assoc_set(v, "0", value);
         } else {
-                free(v->value);
-                v->value = xstrdup(value);
+                sh_element_set(sh, v, 0, NULL, 0, append, val);
         }
+        free(val);
         free(rsub);
         free(name);
 }

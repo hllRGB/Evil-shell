@@ -157,12 +157,22 @@ const char* scan_dparen_end(const char* p, const char* end)
                         continue;
                 }
                 if (c == '[') {
-                        /* array subscript: brackets balanced */
+                        /* array subscript: brackets balanced, but quotes and
+                         * escapes inside it still hide a ']' */
                         int bd = 0;
                         while (p < end) {
-                                if (*p == '[')
+                                char d = *p;
+                                if (d == '\\' && p + 1 < end) {
+                                        p += 2;
+                                        continue;
+                                }
+                                if (d == '\'' || d == '"') {
+                                        p = (d == '\'') ? scan_skip_sq(p, end) : scan_skip_dq(p, end);
+                                        continue;
+                                }
+                                if (d == '[')
                                         bd++;
-                                else if (*p == ']') {
+                                else if (d == ']') {
                                         bd--;
                                         if (bd == 0) {
                                                 p++;

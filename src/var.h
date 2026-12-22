@@ -84,6 +84,8 @@ var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
 /* set when the last var_resolve hit a nameref whose target already had a
  * subscript while the caller supplied one too (invalid reference) */
 int var_nameref_conflict(void);
+/* the final target of a nameref chain, formatted as written (name[sub]) */
+char* nonnull var_nameref_target(var_scope* nonnull s, const char* nonnull name);
 var* nonnull var_create(var_scope* nonnull s, const char* nonnull name);
 void var_remove(var_scope* nullable s, const char* nonnull name);
 
@@ -111,6 +113,8 @@ int var_array_iter_next(var_array_iter* nonnull it, intmax_t* nonnull idx,
                         char** nonnull val);
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val);
 char* nullable var_assoc_get(var* nonnull v, const char* nonnull key);
+/* bash's attribute letters, in bash's order (aAf(inrtxclu) */
+void var_attr_letters(int attrs, char* nonnull buf, size_t n);
 void var_clear(var* nonnull v);
 
 #endif

@@ -1,6 +1,8 @@
 // vim: set sw=8 ts=8 et:
 #include "pattern.h"
 
+#include <assert.h>
+
 typedef struct pat {
         const char* s;
         const unsigned char* q;
@@ -434,12 +436,14 @@ static int match_seq(pat p, const char* s, const char* send, int extglob, int de
 
 int sh_match_extglob_n(const char* pattern, const unsigned char* qmask, const char* str, size_t n)
 {
+        assert(pattern && qmask && str);
         pat p = {pattern, qmask, strlen(pattern)};
         return match_seq(p, str, str + n, 1, 0);
 }
 
 int sh_match_n(const char* pattern, const unsigned char* qmask, const char* str, size_t n)
 {
+        assert(pattern && qmask && str);
         pat p = {pattern, qmask, strlen(pattern)};
         return match_seq(p, str, str + n, 0, 0);
 }

@@ -11,94 +11,6 @@
 #include <readline/readline.h>
 #endif
 
-static char* expand_prompt(shell* sh, const char* ps)
-{
-        strbuf b;
-        sb_init(&b);
-        char host[256] = "";
-        gethostname(host, sizeof(host));
-        for (const char* p = ps; *p; p++) {
-                if (*p != '\\' || !p[1]) {
-                        sb_putc(&b, *p);
-                        continue;
-                }
-                p++;
-                switch (*p) {
-                case 'u': {
-                        const char* u = var_get_str(sh->scope, "USER");
-                        if (!u) {
-                                struct passwd* pw = getpwuid(getuid());
-                                u = pw ? pw->pw_name : "";
-                        }
-                        sb_puts(&b, u);
-                        break;
-                }
-                case 'h':
-                case 'H': {
-                        char h[256];
-                        snprintf(h, sizeof(h), "%s", host);
-                        if (*p == 'h') {
-                                char* dot = strchr(h, '.');
-                                if (dot)
-                                        *dot = 0;
-                        }
-                        sb_puts(&b, h);
-                        break;
-                }
-                case 'w':
-                case 'W': {
-                        const char* pwd = var_get_str(sh->scope, "PWD");
-                        if (!pwd)
-                                pwd = ".";
-                        const char* home = var_get_str(sh->scope, "HOME");
-                        strbuf tmp;
-                        sb_init(&tmp);
-                        if (home && *home && !strncmp(pwd, home, strlen(home)))
-                                sb_printf(&tmp, "~%s", pwd + strlen(home));
-                        else
-                                sb_puts(&tmp, pwd);
-                        char* full = sb_finish(&tmp);
-                        if (*p == 'W') {
-                                char* slash = strrchr(full, '/');
-                                if (slash && slash[1])
-                                        sb_puts(&b, slash + 1);
-                                else
-                                        sb_puts(&b, full);
-                        } else {
-                                sb_puts(&b, full);
-                        }
-                        free(full);
-                        break;
-                }
-                case '$':
-                        sb_putc(&b, geteuid() == 0 ? '#' : '$');
-                        break;
-                case 's':
-                        sb_puts(&b, "evil");
-                        break;
-                case 'v':
-                        sb_puts(&b, "0.1");
-                        break;
-                case 'e':
-                        sb_putc(&b, 27);
-                        break;
-                case 'n':
-                        sb_putc(&b, '\n');
-                        break;
-                case '\\':
-                        sb_putc(&b, '\\');
-                        break;
-                case '[':
-                case ']':
-                        break;
-                default:
-                        sb_putc(&b, '\\');
-                        sb_putc(&b, *p);
-                        break;
-                }
-        }
-        return sb_finish(&b);
-}
 
 static int repl(shell* sh)
 {
@@ -113,7 +25,7 @@ static int repl(shell* sh)
                                               : var_get_str(sh->scope, "PS1");
                 if (!raw)
                         raw = pending.len ? "> " : "$ ";
-                char* prompt = expand_prompt(sh, raw);
+                char* prompt = sh_prompt_expand(sh, raw);
 #if defined(HAVE_READLINE)
                 char* line = readline(prompt);
                 free(prompt);
@@ -200,24 +112,15 @@ static char* find_script_path(const char* name)
                 return xstrdup(name);
         const char* path = getenv("PATH");
         if (!path)
-                path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-        char* pc = xstrdup(path);
-        char* save = NULL;
-        char* res = NULL;
-        for (char* d = strtok_r(pc, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
-                if (!*d)
-                        d = ".";
-                strbuf b;
-                sb_init(&b);
-                sb_printf(&b, "%s/%s", d, name);
-                if (access(b.s, X_OK) == 0) {
-                        res = sb_finish(&b);
-                        break;
-                }
-                sb_free(&b);
+                path = SH_DEFAULT_PATH;
+        const char* cur = path;
+        char* cand;
+        while ((cand = path_search_next(path, &cur, name))) {
+                if (access(cand, X_OK) == 0)
+                        return cand;
+                free(cand);
         }
-        free(pc);
-        return res;
+        return NULL;
 }
 
 /* bash startup files: profile for login shells, rc for interactive,
@@ -362,8 +265,10 @@ int main(int argc, char** argv)
                                         login = 1;
                                 continue;
                         }
-                        if (c == 'r')
-                                continue; /* restricted mode: accepted, not enforced */
+                        if (c == 'r') {
+                                sh.restricted = 1;
+                                continue;
+                        }
                         if (c == 'o' || c == 'O') {
                                 if (i + 1 >= argc)
                                         continue;

@@ -45,24 +45,15 @@ static char* search_path_mode(shell* sh, const char* name, int mode)
         }
         const char* path = var_get_str(sh->scope, "PATH");
         if (!path)
-                path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-        char* pc = xstrdup(path);
-        char* save = NULL;
-        char* res = NULL;
-        for (char* d = strtok_r(pc, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
-                if (!*d)
-                        d = ".";
-                strbuf b;
-                sb_init(&b);
-                sb_printf(&b, "%s/%s", d, name);
-                if (access(b.s, mode) == 0) {
-                        res = sb_finish(&b);
-                        break;
-                }
-                sb_free(&b);
+                path = SH_DEFAULT_PATH;
+        const char* cur = path;
+        char* cand;
+        while ((cand = path_search_next(path, &cur, name))) {
+                if (access(cand, mode) == 0)
+                        return cand;
+                free(cand);
         }
-        free(pc);
-        return res;
+        return NULL;
 }
 
 static char* search_path(shell* sh, const char* name)
@@ -438,6 +429,10 @@ static char* canon_logical(const char* path)
 
 int bi_cd(shell* sh, int argc, char** argv)
 {
+        if (sh->restricted) {
+                warnx_("cd: restricted");
+                return 1;
+        }
         const char* me = (argc > 0 && argv[0]) ? argv[0] : "cd";
         int physical = -1; /* default: set -P */
         int print = 0;
@@ -885,11 +880,15 @@ static const char* const option_names[] = {
     "verbose", "vi", "xtrace", NULL};
 
 /* state of a set -o option; a few are always on (we don't model them) */
+static int* set_extra_opt_ptr(const char* name, int create);
 static int setopt_on(shell* sh, const char* name)
 {
         if (!strcmp(name, "interactive-comments"))
                 return 1;
         int* p = set_option_ptr(sh, name);
+        if (p)
+                return *p;
+        p = set_extra_opt_ptr(name, 0);
         return p ? *p : 0;
 }
 
@@ -917,7 +916,6 @@ static void print_options(shell* sh, int reusable)
         }
 }
 
-static int cmp_str(const void* a, const void* b);
 
 int bi_set(shell* sh, int argc, char** argv)
 {
@@ -962,7 +960,7 @@ int bi_set(shell* sh, int argc, char** argv)
                 sv_init(&fnames);
                 for (func_entry* f = sh->functions; f; f = f->next)
                         sv_push(&fnames, xstrdup(f->name));
-                qsort(fnames.v, fnames.len, sizeof(char*), cmp_str);
+                qsort(fnames.v, fnames.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < fnames.len; k++) {
                         func_entry* f = sh_find_function(sh, fnames.v[k]);
                         if (f)
@@ -993,18 +991,13 @@ int bi_set(shell* sh, int argc, char** argv)
                         if (i + 1 < argc) {
                                 i++;
                                 int* p = set_option_ptr(sh, argv[i]);
+                                if (!p)
+                                        p = set_extra_opt_ptr(argv[i], 1);
                                 if (!p) {
-                                        /* try shopt space */
-                                        extern int shopt_extra_set(const char* name, int on, int* found);
-                                        int found = 0;
-                                        shopt_extra_set(argv[i], sign, &found);
-                                        if (!found) {
-                                                warnx_("set: %s: invalid option name", argv[i]);
-                                                return 2;
-                                        }
-                                } else {
-                                        *p = sign;
+                                        warnx_("set: %s: invalid option name", argv[i]);
+                                        return 2;
                                 }
+                                *p = sign;
                         } else {
                                 print_options(sh, !sign);
                         }
@@ -1057,6 +1050,13 @@ int bi_set(shell* sh, int argc, char** argv)
                         case 'B':
                                 sh->opt_braceexpand = sign;
                                 break;
+                        case 'r':
+                                if (!sign) {
+                                        warnx_("set: +r: invalid option");
+                                        return 1;
+                                }
+                                sh->restricted = 1;
+                                break;
                         case 'H':
                                 break;
                         case 'i':
@@ -1079,39 +1079,43 @@ int bi_set(shell* sh, int argc, char** argv)
         return 0;
 }
 
-/* generic shopt options not backed by a shell field */
+/* generic options not backed by a shell field */
 typedef struct extra_opt {
         char* name;
         int on;
+        int kind; /* 0 = shopt namespace, 1 = set -o namespace */
         struct extra_opt* next;
 } extra_opt;
 
 static extra_opt* g_extra_opts;
 
-static int* extra_opt_ptr(const char* name, int create)
+/* state-only options live in one list but two namespaces: `set -o history'
+ * and `shopt history' must not see each other's entries */
+static int* extra_opt_ptr_kind(const char* name, int kind, int create)
 {
         for (extra_opt* e = g_extra_opts; e; e = e->next)
-                if (!strcmp(e->name, name))
+                if (e->kind == kind && !strcmp(e->name, name))
                         return &e->on;
         if (!create)
                 return NULL;
         extra_opt* e = xcalloc(1, sizeof(*e));
         e->name = xstrdup(name);
+        e->kind = kind;
         e->next = g_extra_opts;
         g_extra_opts = e;
         return &e->on;
 }
 
-int shopt_extra_set(const char* name, int on, int* found)
+/* shopt namespace */
+static int* extra_opt_ptr(const char* name, int create)
 {
-        int* p = extra_opt_ptr(name, on);
-        if (!p) {
-                *found = 0;
-                return 1;
-        }
-        *found = 1;
-        *p = on;
-        return 0;
+        return extra_opt_ptr_kind(name, 0, create);
+}
+
+/* set -o namespace */
+static int* set_extra_opt_ptr(const char* name, int create)
+{
+        return extra_opt_ptr_kind(name, 1, create);
 }
 
 struct shopt_entry {
@@ -1121,8 +1125,8 @@ struct shopt_entry {
 
 static struct shopt_entry shopt_table(shell* sh, int idx)
 {
-        static __thread struct shopt_entry tab[32];
-        static __thread shell* tab_sh;
+        static struct shopt_entry tab[32];
+        static shell* tab_sh;
         if (tab_sh != sh) {
                 tab_sh = sh;
                 int k = 0;
@@ -1163,7 +1167,6 @@ static int* shopt_ptr(shell* sh, const char* name)
         return NULL;
 }
 
-static int cmp_str(const void* a, const void* b);
 
 int bi_shopt(shell* sh, int argc, char** argv)
 {
@@ -1223,8 +1226,9 @@ int bi_shopt(shell* sh, int argc, char** argv)
                         sv_push(&names, xstrdup(e.name));
                 }
                 for (extra_opt* e = g_extra_opts; e; e = e->next)
-                        sv_push(&names, xstrdup(e->name));
-                qsort(names.v, names.len, sizeof(char*), cmp_str);
+                        if (e->kind == 0)
+                                sv_push(&names, xstrdup(e->name));
+                qsort(names.v, names.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < names.len; k++) {
                         int* p = shopt_ptr(sh, names.v[k]);
                         if (!p)
@@ -2071,9 +2075,13 @@ int bi_command(shell* sh, int argc, char** argv)
                                 mode = 1;
                         else if (*q == 'V')
                                 mode = 2;
-                        else if (*q == 'p')
+                        else if (*q == 'p') {
+                                if (sh->restricted) {
+                                        warnx_("command: -p: restricted");
+                                        return 1;
+                                }
                                 p_mode = 1;
-                        else {
+                        } else {
                                 warnx_("command: -%c: invalid option", *q);
                                 return 2;
                         }
@@ -2225,28 +2233,25 @@ static int type_print_all(shell* sh, const char* name, int t_mode)
 /* print PATH matches for name (all of them, or the first); returns count */
 static int print_path_matches(shell* sh, const char* name, int all)
 {
-        const char* pe = var_get_str(sh->scope, "PATH");
-        char* copy = xstrdup(pe ? pe : "");
+        const char* path = var_get_str(sh->scope, "PATH");
+        if (!path)
+                path = SH_DEFAULT_PATH;
         int n = 0;
-        for (char* dir = strtok(copy, ":"); dir; dir = strtok(NULL, ":")) {
-                if (!*dir)
-                        dir = ".";
-                strbuf b;
-                sb_init(&b);
-                sb_printf(&b, "%s/%s", dir, name);
+        const char* cur = path;
+        char* cand;
+        while ((cand = path_search_next(path, &cur, name))) {
                 struct stat st;
-                if (access(b.s, R_OK) == 0 && stat(b.s, &st) == 0 &&
+                if (access(cand, R_OK) == 0 && stat(cand, &st) == 0 &&
                     !S_ISDIR(st.st_mode)) {
-                        printf("%s\n", b.s);
+                        printf("%s\n", cand);
                         n++;
                         if (!all) {
-                                sb_free(&b);
+                                free(cand);
                                 break;
                         }
                 }
-                sb_free(&b);
+                free(cand);
         }
-        free(copy);
         return n;
 }
 
@@ -2699,13 +2704,6 @@ int bi_umask(shell* sh, int argc, char** argv)
         return 0;
 }
 
-typedef struct {
-        shell* sh;
-        int resource;
-        rlim_t factor;
-        const char* name;
-} ulimit_entry;
-
 struct ulimit_ent {
         char opt;
         int resource; /* -1: pipe size */
@@ -3106,6 +3104,10 @@ int bi_eval(shell* sh, int argc, char** argv)
 
 int bi_exec(shell* sh, int argc, char** argv)
 {
+        if (sh->restricted) {
+                warnx_("exec: restricted");
+                return 1;
+        }
         int clear_env = 0, login = 0;
         const char* a0 = NULL;
         int i = 1;
@@ -3190,23 +3192,22 @@ int bi_source(shell* sh, int argc, char** argv)
                 return 2;
         }
         const char* path = argv[i];
+        if (sh->restricted && strchr(path, '/')) {
+                warnx_("%s: %s: restricted", argv[0], path);
+                return 1;
+        }
         char* searched = NULL;
         if (search) {
                 /* search the filename in the given path */
-                char* pcopy = xstrdup(search);
-                char* save = NULL;
-                for (char* d = strtok_r(pcopy, ":", &save); d;
-                     d = strtok_r(NULL, ":", &save)) {
-                        strbuf b;
-                        sb_init(&b);
-                        sb_printf(&b, "%s/%s", *d ? d : ".", path);
-                        if (access(b.s, R_OK) == 0) {
-                                searched = sb_finish(&b);
+                const char* cur = search;
+                char* cand;
+                while ((cand = path_search_next(search, &cur, path))) {
+                        if (access(cand, R_OK) == 0) {
+                                searched = cand;
                                 break;
                         }
-                        sb_free(&b);
+                        free(cand);
                 }
-                free(pcopy);
                 if (searched)
                         path = searched;
         } else if (!strchr(path, '/') && sh->shopt_sourcepath) {
@@ -3724,11 +3725,6 @@ static void set_disabled(const char* name, int off)
                 sv_push(&g_disabled, xstrdup(name));
 }
 
-static int cmp_str(const void* a, const void* b)
-{
-        return strcmp(*(char* const*)a, *(char* const*)b);
-}
-
 static const builtin* find_builtin_raw(const char* name);
 static size_t builtin_table_size(void);
 static const builtin* builtin_table_at(size_t i);
@@ -3793,7 +3789,7 @@ int bi_enable(shell* sh, int argc, char** argv)
                                 continue;
                         sv_push(&names, xstrdup(nm));
                 }
-                qsort(names.v, names.len, sizeof(char*), cmp_str);
+                qsort(names.v, names.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < names.len; k++)
                         printf("enable %s%s\n",
                                (n_mode || (a_mode && is_disabled(names.v[k]))) ? "-n " : "",
@@ -4258,11 +4254,11 @@ void shopt_all(shell* sh, strvec* out)
                         sv_push(out, xstrdup(e.name));
         }
         for (extra_opt* e = g_extra_opts; e; e = e->next)
-                if (e->on)
+                if (e->kind == 0 && e->on)
                         sv_push(out, xstrdup(e->name));
         /* $BASHOPTS is sorted (bash) */
         if (out->len > 1)
-                qsort(out->v, out->len, sizeof(char*), cmp_str);
+                qsort(out->v, out->len, sizeof(char*), str_ptr_cmp);
 }
 
 void shopt_init_defaults(shell* sh)
@@ -4310,10 +4306,8 @@ void shopt_set_by_name(shell* sh, const char* name, int on)
 void setopt_set_by_name(shell* sh, const char* name, int on)
 {
         int* p = set_option_ptr(sh, name);
-        if (p) {
+        if (!p)
+                p = set_extra_opt_ptr(name, 1);
+        if (p)
                 *p = on;
-                return;
-        }
-        int found = 0;
-        shopt_extra_set(name, on, &found);
 }

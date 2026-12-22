@@ -141,8 +141,6 @@ static void dump_cmd(FILE* o, command* c, int d)
                                 fputs("(word ", o);
                                 dump_word(o, e->u.w);
                                 fputs(")\n", o);
-                        } else if (e->type == ELEM_REDIR) {
-                                dump_redirs(o, e->u.r, d + 1);
                         } else {
                                 ind(o, d + 1);
                                 fprintf(o, "(array %s%s\n", e->u.arr.name,

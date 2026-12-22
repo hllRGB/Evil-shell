@@ -3,20 +3,10 @@
 
 #include "arith.h"
 
-static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
+/* one-letter file/string test, shared with [[ ]] (-1: not a test) */
+int sh_file_test(char o, const char* arg)
 {
         struct stat st;
-        int error = 0;
-        int sp = shell_unary_special(sh, op, arg, &error);
-        if (error) {
-                *errp = 1;
-                return 0;
-        }
-        if (sp >= 0)
-                return sp;
-        if (op[0] != '-' || !op[1] || op[2])
-                return -1;
-        char o = op[1];
         switch (o) {
         case 'a':
         case 'e':
@@ -42,16 +32,6 @@ static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
                 return access(arg, R_OK) == 0;
         case 's':
                 return stat(arg, &st) == 0 && st.st_size > 0;
-        case 't': {
-                char* end = NULL;
-                long fd = strtol(arg, &end, 10);
-                if (!*arg || (end && *end)) {
-                        warnx_("%s: integer expected", arg);
-                        *errp = 1;
-                        return 0;
-                }
-                return isatty((int)fd) == 1;
-        }
         case 'u':
                 return stat(arg, &st) == 0 && (st.st_mode & S_ISUID);
         case 'w':
@@ -61,7 +41,7 @@ static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
         case 'G':
                 return stat(arg, &st) == 0 && st.st_gid == getegid();
         case 'N':
-                return stat(arg, &st) == 0 && st.st_mtime > st.st_atime;
+                return stat(arg, &st) == 0 && (st.st_mtime > st.st_atime);
         case 'O':
                 return stat(arg, &st) == 0 && st.st_uid == geteuid();
         case 'S':
@@ -73,6 +53,65 @@ static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
         default:
                 return -1;
         }
+}
+
+static int mtim_cmp(const struct stat* a, const struct stat* b)
+{
+        if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)
+                return a->st_mtim.tv_sec > b->st_mtim.tv_sec ? 1 : -1;
+        if (a->st_mtim.tv_nsec != b->st_mtim.tv_nsec)
+                return a->st_mtim.tv_nsec > b->st_mtim.tv_nsec ? 1 : -1;
+        return 0;
+}
+
+/* -nt/-ot/-ef for [[ ]] and test(1) (-1: not a file comparison) */
+int sh_file_cmp(const char* a, const char* op, const char* b)
+{
+        if (strcmp(op, "-nt") && strcmp(op, "-ot") && strcmp(op, "-ef"))
+                return -1;
+        struct stat sa, sb;
+        int ha = stat(a, &sa) == 0;
+        int hb = stat(b, &sb) == 0;
+        if (!strcmp(op, "-ef"))
+                return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+        if (!strcmp(op, "-nt")) {
+                if (!ha)
+                        return 0;
+                if (!hb)
+                        return 1;
+                return mtim_cmp(&sa, &sb) > 0;
+        }
+        if (!hb)
+                return 0;
+        if (!ha)
+                return 1;
+        return mtim_cmp(&sa, &sb) < 0;
+}
+
+static int t_unary(shell* sh, int* errp, const char* op, const char* arg)
+{
+        int error = 0;
+        int sp = shell_unary_special(sh, op, arg, &error);
+        if (error) {
+                *errp = 1;
+                return 0;
+        }
+        if (sp >= 0)
+                return sp;
+        if (op[0] != '-' || !op[1] || op[2])
+                return -1;
+        char o = op[1];
+        if (o == 't') {
+                char* end = NULL;
+                long fd = strtol(arg, &end, 10);
+                if (!*arg || (end && *end)) {
+                        warnx_("%s: integer expected", arg);
+                        *errp = 1;
+                        return 0;
+                }
+                return isatty((int)fd) == 1;
+        }
+        return sh_file_test(o, arg);
 }
 
 /* strict integer operand for test(1) comparisons (bash) */
@@ -100,29 +139,8 @@ static int t_binary(shell* sh, const char* cmdname, const char* a, const char* o
                 return strcmp(a, b) < 0;
         if (!strcmp(op, ">"))
                 return strcmp(a, b) > 0;
-        if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
-                struct stat sa, sb;
-                int ha = stat(a, &sa) == 0;
-                int hb = stat(b, &sb) == 0;
-                if (!strcmp(op, "-ef"))
-                        return ha && hb && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
-                if (!strcmp(op, "-nt")) {
-                        if (!ha)
-                                return 0;
-                        if (!hb)
-                                return 1;
-                        if (sa.st_mtim.tv_sec != sb.st_mtim.tv_sec)
-                                return sa.st_mtim.tv_sec > sb.st_mtim.tv_sec;
-                        return sa.st_mtim.tv_nsec > sb.st_mtim.tv_nsec;
-                }
-                if (!hb)
-                        return 0;
-                if (!ha)
-                        return 1;
-                if (sa.st_mtim.tv_sec != sb.st_mtim.tv_sec)
-                        return sa.st_mtim.tv_sec < sb.st_mtim.tv_sec;
-                return sa.st_mtim.tv_nsec < sb.st_mtim.tv_nsec;
-        }
+        if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef"))
+                return sh_file_cmp(a, op, b);
         if (!strcmp(op, "-eq") || !strcmp(op, "-ne") || !strcmp(op, "-lt") ||
             !strcmp(op, "-le") || !strcmp(op, "-gt") || !strcmp(op, "-ge")) {
                 intmax_t x, y;

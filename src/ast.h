@@ -135,14 +135,12 @@ typedef struct redirect {
 } redirect;
 
 typedef enum { ELEM_WORD,
-               ELEM_REDIR,
                ELEM_ARRAY } elem_type;
 
 typedef struct elem {
         elem_type type;
         union {
                 word* w;
-                redirect* r;
                 struct {
                         char* name;
                         int append;

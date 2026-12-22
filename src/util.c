@@ -55,14 +55,21 @@ void sh_error_prefix(void)
 void warnx_(const char* fmt, ...)
 {
         va_list ap;
-        char buf[4096];
         va_start(ap, fmt);
-        vsnprintf(buf, sizeof(buf), fmt, ap);
+        va_list ap2;
+        va_copy(ap2, ap);
+        int n = vsnprintf(NULL, 0, fmt, ap);
         va_end(ap);
+        char* buf = n >= 0 ? xmalloc((size_t)n + 1) : NULL;
+        if (buf)
+                vsnprintf(buf, (size_t)n + 1, fmt, ap2);
+        va_end(ap2);
         fflush(stdout);
         sh_error_prefix();
-        fputs(buf, stderr);
+        if (buf)
+                fputs(buf, stderr);
         fputc('\n', stderr);
+        free(buf);
 }
 
 /* ---- arena (memm-backed) ---- */
@@ -498,5 +505,29 @@ char* str_tolower_dup(const char* s)
                         sb_putn(&b, tmp, w);
                 p += r;
         }
+        return sb_finish(&b);
+}
+
+int str_ptr_cmp(const void* a, const void* b)
+{
+        return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+char* path_search_next(const char* path, const char** cursor, const char* name)
+{
+        const char* p = *cursor;
+        if (!p)
+                return NULL;
+        const char* end = strchr(p, ':');
+        size_t dlen = end ? (size_t)(end - p) : strlen(p);
+        *cursor = end ? end + 1 : NULL;
+        strbuf b;
+        sb_init(&b);
+        if (dlen == 0)
+                sb_putc(&b, '.');
+        else
+                sb_putn(&b, p, dlen);
+        sb_putc(&b, '/');
+        sb_puts(&b, name);
         return sb_finish(&b);
 }
