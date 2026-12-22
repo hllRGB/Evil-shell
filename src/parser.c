@@ -2,6 +2,7 @@
 #include "parser.h"
 
 #include "brace.h"
+#include "cond.h"
 #include "param.h"
 
 typedef struct stopset {
@@ -1041,6 +1042,7 @@ static command* parse_cond(parser* p)
         char* cond_text = sb_finish(&clean);
         command* c = new_cmd(p, CMD_COND);
         c->u.cond.text = arena_strdup(p->a, cond_text);
+        c->u.cond.expr = cond_parse(p->a, c->u.cond.text, p->lx.extglob);
         free(cond_text);
         advance(p);
         parse_trailing_redirects(p, c);

@@ -18,6 +18,7 @@ typedef struct cctx {
         int nl; /* a newline was skipped before the current token */
         int regex_next;
         int pattern_next;
+        int extglob;      /* parse-time shopt extglob */
         int error;        /* regex error: [[ ]] returns 2 */
         int syntax_error; /* malformed [[ ]] expression: fatal */
 } cctx;
@@ -90,7 +91,7 @@ static void c_next(cctx* c)
         }
         if (ch == '!' && (c->p + 1 >= c->end || c->p[1] == ' ' || c->p[1] == '\t' ||
                           c->p[1] == '\n' || c->p[1] == ')' ||
-                          (c->p[1] == '(' && !c->sh->shopt_extglob))) {
+                          (c->p[1] == '(' && !c->extglob))) {
                 c->p++;
                 c->te = c->p;
                 c->type = CT_BANG;
@@ -138,7 +139,7 @@ static void c_next(cctx* c)
                         break;
                 }
                 if (!regex && x == '(' && c->p > c->ts && strchr("@+!*?", c->p[-1]) &&
-                    c->sh->shopt_extglob) {
+                    c->extglob) {
                         /* extglob group is part of the word */
                         c->p = scan_skip_group(c->p + 1, c->end, '(', ')');
                         continue;
@@ -641,11 +642,307 @@ static int c_or(cctx* c)
         return v;
 }
 
+/* ---------------- parse: text -> IR ---------------- */
+
+typedef struct nodevec {
+        cond_node** v;
+        size_t n;
+        size_t cap;
+} nodevec;
+
+static void nv_push(nodevec* nv, cond_node* n)
+{
+        if (nv->n == nv->cap) {
+                nv->cap = nv->cap ? nv->cap * 2 : 4;
+                nv->v = xrealloc(nv->v, nv->cap * sizeof(*nv->v));
+        }
+        nv->v[nv->n++] = n;
+}
+
+static cond_node* cn_new(arena* a, cond_type t)
+{
+        cond_node* n = arena_alloc(a, sizeof(*n));
+        memset(n, 0, sizeof(*n));
+        n->type = t;
+        return n;
+}
+
+static char* span_dup(arena* a, const char* s, const char* e)
+{
+        return arena_strndup(a, s, (size_t)(e - s));
+}
+
+static cond_node* cp_error(cctx* c)
+{
+        c->syntax_error = 1;
+        return NULL;
+}
+
+static cond_node* cn_chain(arena* a, cond_type t, nodevec* nv)
+{
+        if (nv->n == 1) {
+                cond_node* r = nv->v[0];
+                free(nv->v);
+                nv->v = NULL;
+                nv->n = 0;
+                return r;
+        }
+        cond_node* n = cn_new(a, t);
+        n->u.chain.v = arena_alloc(a, nv->n * sizeof(*nv->v));
+        memcpy(n->u.chain.v, nv->v, nv->n * sizeof(*nv->v));
+        n->u.chain.n = nv->n;
+        free(nv->v);
+        nv->v = NULL;
+        nv->n = 0;
+        return n;
+}
+
+static cond_node* cp_or(cctx* c, arena* a);
+static cond_node* cp_and(cctx* c, arena* a);
+static cond_node* cp_not(cctx* c, arena* a);
+
+static cond_node* cp_primary(cctx* c, arena* a)
+{
+        if (c->type == CT_LPAREN) {
+                c_next(c);
+                cond_node* v = cp_or(c, a);
+                if (c->syntax_error)
+                        return NULL;
+                if (c->type != CT_RPAREN)
+                        return cp_error(c);
+                c_next(c);
+                return v;
+        }
+        if (c->type != CT_WORD)
+                return cp_error(c);
+        const char *a_s = c->ts, *a_e = c->te;
+        c_next(c);
+        if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
+                if (c->nl)
+                        return cp_error(c);
+                const char *o_s = c->ts, *o_e = c->te;
+                c_next(c);
+                if (c->type != CT_WORD || c->nl)
+                        return cp_error(c);
+                const char *b_s = c->ts, *b_e = c->te;
+                c_next(c);
+                cond_node* n = cn_new(a, COND_BINARY);
+                n->u.binary.lhs = span_dup(a, a_s, a_e);
+                n->u.binary.op = span_dup(a, o_s, o_e);
+                n->u.binary.rhs = span_dup(a, b_s, b_e);
+                return n;
+        }
+        if (c->type == CT_LT || c->type == CT_GT) {
+                int is_lt = c->type == CT_LT;
+                c_next(c);
+                if (c->type != CT_WORD)
+                        return cp_error(c);
+                const char *b_s = c->ts, *b_e = c->te;
+                c_next(c);
+                cond_node* n = cn_new(a, COND_BINARY);
+                n->u.binary.lhs = span_dup(a, a_s, a_e);
+                n->u.binary.op = arena_strdup(a, is_lt ? "<" : ">");
+                n->u.binary.rhs = span_dup(a, b_s, b_e);
+                return n;
+        }
+        if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
+                if (c->type != CT_WORD)
+                        return cp_error(c);
+                const char *g_s = c->ts, *g_e = c->te;
+                c_next(c);
+                cond_node* n = cn_new(a, COND_UNARY);
+                n->u.unary.op = span_dup(a, a_s, a_e);
+                n->u.unary.arg = span_dup(a, g_s, g_e);
+                return n;
+        }
+        cond_node* n = cn_new(a, COND_WORD);
+        n->u.word.text = span_dup(a, a_s, a_e);
+        return n;
+}
+
+static cond_node* cp_not(cctx* c, arena* a)
+{
+        if (c->type == CT_BANG) {
+                c_next(c);
+                if (c->type == CT_END || c->type == CT_RPAREN)
+                        return cp_error(c);
+                cond_node* k = cp_not(c, a);
+                if (!k)
+                        return NULL;
+                cond_node* n = cn_new(a, COND_NOT);
+                n->u.not_.kid = k;
+                return n;
+        }
+        return cp_primary(c, a);
+}
+
+static cond_node* cp_and(cctx* c, arena* a)
+{
+        cond_node* first = cp_not(c, a);
+        if (c->syntax_error)
+                return NULL;
+        if (c->type != CT_AND)
+                return first;
+        nodevec nv = {0};
+        nv_push(&nv, first);
+        while (c->type == CT_AND) {
+                c_next(c);
+                cond_node* r = cp_not(c, a);
+                if (c->syntax_error) {
+                        free(nv.v);
+                        return NULL;
+                }
+                nv_push(&nv, r);
+        }
+        return cn_chain(a, COND_AND, &nv);
+}
+
+static cond_node* cp_or(cctx* c, arena* a)
+{
+        cond_node* first = cp_and(c, a);
+        if (c->syntax_error)
+                return NULL;
+        if (c->type != CT_OR)
+                return first;
+        nodevec nv = {0};
+        nv_push(&nv, first);
+        while (c->type == CT_OR) {
+                c_next(c);
+                cond_node* r = cp_and(c, a);
+                if (c->syntax_error) {
+                        free(nv.v);
+                        return NULL;
+                }
+                nv_push(&nv, r);
+        }
+        return cn_chain(a, COND_OR, &nv);
+}
+
+cond_node* cond_parse(arena* a, const char* text, int extglob)
+{
+        cctx c;
+        memset(&c, 0, sizeof(c));
+        c.extglob = extglob;
+        c.p = text;
+        c.end = text + strlen(text);
+        c_next(&c);
+        if (c.type == CT_END)
+                return NULL;
+        cond_node* n = cp_or(&c, a);
+        if (!n || c.syntax_error || c.type != CT_END)
+                return NULL;
+        return n;
+}
+
+/* ---------------- evaluate IR ---------------- */
+
+typedef struct ectx {
+        shell* sh;
+        int error;
+} ectx;
+
+static int cn_eval(cond_node* n, ectx* e)
+{
+        shell* sh = e->sh;
+        switch (n->type) {
+        case COND_AND:
+                for (size_t i = 0; i < n->u.chain.n; i++)
+                        if (!cn_eval(n->u.chain.v[i], e))
+                                return 0;
+                return 1;
+        case COND_OR:
+                for (size_t i = 0; i < n->u.chain.n; i++)
+                        if (cn_eval(n->u.chain.v[i], e))
+                                return 1;
+                return 0;
+        case COND_NOT:
+                return !cn_eval(n->u.not_.kid, e);
+        case COND_WORD: {
+                const char* s = n->u.word.text;
+                char* v = expand_operand(sh, s, s + strlen(s));
+                int r = v[0] != 0;
+                free(v);
+                return r;
+        }
+        case COND_UNARY: {
+                const char* op = n->u.unary.op;
+                const char* s = n->u.unary.arg;
+                char* arg = expand_operand(sh, s, s + strlen(s));
+                int r = unary_test(sh, op, arg, &e->error);
+                free(arg);
+                return r;
+        }
+        case COND_BINARY: {
+                const char* lhs = n->u.binary.lhs;
+                const char* op = n->u.binary.op;
+                const char* rhs = n->u.binary.rhs;
+                char* a = expand_operand(sh, lhs, lhs + strlen(lhs));
+                int r = 0;
+                if (!strcmp(op, "==") || !strcmp(op, "=") || !strcmp(op, "!=")) {
+                        unsigned char* q = NULL;
+                        char* raw0 = expand_rhs_tilde(sh, rhs);
+                        char* pat = expand_pattern(sh, raw0, &q);
+                        free(raw0);
+                        char* pat_l = NULL;
+                        char* a_l = NULL;
+                        const char* pu = pat;
+                        const char* su = a;
+                        if (sh->shopt_nocasematch) {
+                                pat_l = str_tolower_dup(pat);
+                                a_l = str_tolower_dup(a);
+                                pu = pat_l;
+                                su = a_l;
+                        }
+                        int m = sh_match_extglob(pu, q, su); /* [[ == ]] always uses extglob */
+                        free(pat_l);
+                        free(a_l);
+                        free(pat);
+                        free(q);
+                        r = !strcmp(op, "!=") ? !m : m;
+                } else if (!strcmp(op, "=~")) {
+                        unsigned char* q = NULL;
+                        char* raw0 = expand_rhs_tilde(sh, rhs);
+                        char* pat = expand_pattern(sh, raw0, &q);
+                        free(raw0);
+                        r = regex_test(sh, a, pat, q, &e->error);
+                        free(pat);
+                        free(q);
+                } else if (!strcmp(op, "<") || !strcmp(op, ">")) {
+                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        r = !strcmp(op, "<") ? strcmp(a, b) < 0 : strcmp(a, b) > 0;
+                        free(b);
+                } else if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
+                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        r = file_cmp(a, op, b);
+                        free(b);
+                } else {
+                        char* b = expand_operand(sh, rhs, rhs + strlen(rhs));
+                        int ok = 1;
+                        r = arith_cmp(sh, a, op, b, &ok);
+                        if (!ok)
+                                r = 0;
+                        free(b);
+                }
+                free(a);
+                return r;
+        }
+        }
+        return 0;
+}
+
+int cond_eval_node(shell* sh, cond_node* n)
+{
+        ectx e = {sh, 0};
+        int v = cn_eval(n, &e);
+        return e.error ? 2 : v;
+}
+
 int cond_eval(shell* sh, const char* text)
 {
         cctx c;
         memset(&c, 0, sizeof(c));
         c.sh = sh;
+        c.extglob = sh->shopt_extglob;
         c.p = text;
         c.end = text + strlen(text);
         c_next(&c);

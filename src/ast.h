@@ -77,6 +77,42 @@ typedef struct word_list {
         struct word_list* next;
 } word_list;
 
+/* ---- [[ ]] IR (parsed at parse time, evaluated at run time) ---- */
+
+typedef enum {
+        COND_AND,    /* chain of children, short-circuit */
+        COND_OR,     /* chain of children, short-circuit */
+        COND_NOT,    /* ! child */
+        COND_WORD,   /* plain operand: true when non-empty */
+        COND_UNARY,  /* -f arg, -z arg, ... */
+        COND_BINARY, /* lhs op rhs: string/pattern/regex/arith/file */
+} cond_type;
+
+typedef struct cond_node {
+        cond_type type;
+        union {
+                struct {
+                        struct cond_node** v;
+                        size_t n;
+                } chain;
+                struct {
+                        struct cond_node* kid;
+                } not_;
+                struct {
+                        char* text; /* raw operand, quotes preserved */
+                } word;
+                struct {
+                        char* op;
+                        char* arg;
+                } unary;
+                struct {
+                        char* lhs;
+                        char* op;
+                        char* rhs;
+                } binary;
+        } u;
+} cond_node;
+
 typedef enum {
         REDIR_IN,         /* < */
         REDIR_OUT,        /* > */
@@ -217,7 +253,8 @@ struct command {
                         char* text;
                 } arith;
                 struct {
-                        char* text;
+                        char* text;      /* raw text (fallback / display) */
+                        cond_node* expr; /* parsed IR, NULL when malformed */
                 } cond;
                 struct {
                         command* cmd;
