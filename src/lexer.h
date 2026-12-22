@@ -58,6 +58,7 @@ typedef enum {
         TOK_COND_START = 1ull << 46, /* [[ */
         TOK_COND_END = 1ull << 47,   /* ]] */
         TOK_BANG = 1ull << 48,       /* ! */
+        TOK_LEX_ERROR = 1ull << 49,  /* unterminated quote or substitution */
 } token_type;
 
 /* a set of tokens, built by OR-ing token_type values */
@@ -115,6 +116,7 @@ typedef struct lexer {
         int no_comment;      /* inside [[ ]]: '#' is an ordinary word char */
         int extglob;         /* shopt extglob: ?( *( +( @( !( are word parts */
         token_type last_tok; /* previous token in the stream (0 = none) */
+        int error;           /* unterminated construct in the last word */
 
         /* optional parser hook: returns the absolute offset just past the
          * matching `)' of a `$(` at `start', or 0 when it cannot tell. */

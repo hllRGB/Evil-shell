@@ -50,6 +50,8 @@ void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input,
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input,
                     size_t len, int base_line, int extglob, sub_cache* nullable subs);
 command* nullable parse_script(parser* nonnull p);
+/* parse one line's worth of commands (a compound may span lines) */
+command* nullable parse_one(parser* nonnull p);
 const char* nonnull parser_error(parser* nonnull p);
 /* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
 void ast_dump(command* nullable c, FILE* nonnull out);

@@ -199,7 +199,10 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                         else
                                 p += (p + 1 < end) ? 2 : 1;
                 } else if (c == '\'') {
-                        p = scan_skip_sq(p, end);
+                        const char* q = scan_skip_sq(p, end);
+                        if (q == end && end[-1] != '\'')
+                                lx->error = 1;
+                        p = q;
                 } else if (c == '"') {
                         const char* q = scan_skip_dq(p, end);
                         /* register command substitutions inside the quotes:
@@ -224,9 +227,14 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                                 }
                                 t++;
                         }
+                        if (q == end && end[-1] != '"')
+                                lx->error = 1;
                         p = q;
                 } else if (c == '`') {
-                        p = scan_skip_bt(p, end);
+                        const char* q = scan_skip_bt(p, end);
+                        if (q == end && end[-1] != '`')
+                                lx->error = 1;
+                        p = q;
                 } else if (c == '$') {
                         if (p + 2 < end && p[1] == '{' && funsub_char((unsigned char)p[2]) &&
                             lx->scan_funsub) {
@@ -246,7 +254,19 @@ static const char* scan_word_end(lexer* lx, const char* p, const char* end)
                                         continue;
                                 }
                         }
-                        p = scan_skip_dollar(p, end);
+                        const char* d = scan_skip_dollar(p, end);
+                        if (d == end && p + 1 < end) {
+                                char k = p[1];
+                                char want = k == '('    ? ')'
+                                            : k == '{'  ? '}'
+                                            : k == '['  ? ']'
+                                            : k == '\'' ? '\''
+                                            : k == '"'  ? '"'
+                                                        : 0;
+                                if (want && end[-1] != want)
+                                        lx->error = 1;
+                        }
+                        p = d;
                 } else {
                         p++;
                 }
@@ -527,6 +547,11 @@ static token lexer_next_impl(lexer* lx, token_mask lexer_mask, token_mask term_m
                 const char* wp = lx->input + lx->pos;
                 const char* we = scan_word_end(lx, wp, lx->input + lx->len);
                 size_t wlen = (size_t)(we - wp);
+                if (lx->error) {
+                        lx->error = 0;
+                        lx->pos = start + wlen;
+                        return make_token(lx, TOK_LEX_ERROR, start, start + wlen);
+                }
                 if (wlen == 0) {
                         if (lexer_mask & TOK_WORD) {
                                 /* empty WORD: *end is the terminator */

@@ -3803,33 +3803,73 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
         sh->resume_top = resume_mode >= 1;
         sh->resume_abort = resume_mode >= 2;
 
-        parser p;
-        /* always accept extglob syntax: the option may be enabled later in
-         * the same input (bash parses incrementally), and expansion still
-         * honors the runtime setting */
-        sub_cache subs = {0};
-        parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
-        p.nest_max = nest_limit(sh);
-        sh->nest_max = p.nest_max;
-        p.braceexpand = sh->opt_braceexpand;
-        command* c = parse_script(&p);
-        free(subs.v); /* only needed while parsing/compiling */
-        if (c && getenv("EVIL_DUMP_AST")) {
-                fflush(stdout);
-                ast_dump(c, stderr);
-        }
-        if (c && c->type == CMD_LIST)
-                c->top_list = 1;
         int st = 0;
-        if (!c) {
-                if (p.error[0]) {
-                        warnx_("%s", parser_error(&p));
-                        st = 2;
+        if (resume_mode >= 2) {
+                /* file-like input: parse and execute one line-unit at a time,
+                 * so earlier commands take effect even if a later one has a
+                 * syntax error (bash reads incrementally) */
+                size_t len = strlen(text);
+                size_t pos = 0;
+                int line = line_base;
+                while (pos < len) {
+                        sub_cache subs = {0};
+                        parser q;
+                        /* always accept extglob syntax: the option may be
+                         * enabled later in the same input, and expansion
+                         * still honors the runtime setting */
+                        parser_init_at(&q, a, text + pos, len - pos, line, 1, &subs);
+                        q.nest_max = nest_limit(sh);
+                        sh->nest_max = q.nest_max;
+                        q.braceexpand = sh->opt_braceexpand;
+                        command* c = NULL;
+                        if (setjmp(q.jb) == 0)
+                                c = parse_one(&q);
+                        size_t used = (size_t)q.tok.start;
+                        free(subs.v); /* only needed while parsing/compiling */
+                        if (!c) {
+                                if (q.error[0]) {
+                                        warnx_("%s", parser_error(&q));
+                                        st = 2;
+                                }
+                                break;
+                        }
+                        if (getenv("EVIL_DUMP_AST")) {
+                                fflush(stdout);
+                                ast_dump(c, stderr);
+                        }
+                        st = exec_list_resume(sh, c);
+                        for (size_t k = pos; k < pos + used; k++)
+                                if (text[k] == '\n')
+                                        line++;
+                        pos += used;
+                        if (sh->opt_onecmd && sh->script_mode)
+                                break;
                 }
-        } else if (sh->opt_onecmd && sh->script_mode) {
-                st = exec_onecmd(sh, c);
         } else {
-                st = exec_command(sh, c);
+                parser p;
+                sub_cache subs = {0};
+                parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
+                p.nest_max = nest_limit(sh);
+                sh->nest_max = p.nest_max;
+                p.braceexpand = sh->opt_braceexpand;
+                command* c = parse_script(&p);
+                free(subs.v);
+                if (c && getenv("EVIL_DUMP_AST")) {
+                        fflush(stdout);
+                        ast_dump(c, stderr);
+                }
+                if (c && c->type == CMD_LIST)
+                        c->top_list = 1;
+                if (!c) {
+                        if (p.error[0]) {
+                                warnx_("%s", parser_error(&p));
+                                st = 2;
+                        }
+                } else if (sh->opt_onecmd && sh->script_mode) {
+                        st = exec_onecmd(sh, c);
+                } else {
+                        st = exec_command(sh, c);
+                }
         }
         if (sh->arena_keep) {
                 /* function bodies point into this arena: never free it.

@@ -88,6 +88,8 @@ static const char* tok_name(const token* t)
 {
         static char buf[160];
         switch (t->type) {
+        case TOK_LEX_ERROR:
+                return "end of file";
         case TOK_NONE:
                 return "none";
         case TOK_EOF:
@@ -164,7 +166,7 @@ static void perror_tok(parser* p, const token* t, const char* fmt, ...)
         va_start(ap, fmt);
         vsnprintf(buf, sizeof(buf), fmt, ap);
         va_end(ap);
-        if (t->type == TOK_EOF)
+        if (t->type == TOK_EOF || t->type == TOK_LEX_ERROR)
                 p->incomplete = 1;
         snprintf(p->error, sizeof(p->error), "line %d: %s", t->line, buf);
         /* show 20 characters on each side of the error position */
@@ -457,6 +459,8 @@ static void parse_trailing_redirects(parser* p, command* c)
 {
         redirect** tail = &c->redirs;
         for (;;) {
+                if (p->tok.type == TOK_LEX_ERROR)
+                        perror_tok(p, &p->tok, "syntax error near unexpected end of file");
                 if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
                         redirect* r = parse_redirect(p);
                         *tail = r;
@@ -1081,6 +1085,8 @@ static command* parse_coproc(parser* p)
 
 static command* parse_command(parser* p)
 {
+        if (p->tok.type == TOK_LEX_ERROR)
+                perror_tok(p, &p->tok, "syntax error near unexpected end of file");
         if (p->depth >= p->nest_max)
                 perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", p->nest_max);
         p->depth++;
@@ -1282,7 +1288,7 @@ static command* parse_and_or(parser* p)
         return r;
 }
 
-static command* parse_list(parser* p, const stopset* stop)
+static command* parse_list_ex(parser* p, const stopset* stop, int one_line)
 {
         skip_newlines(p);
         if (at_stop(p, stop))
@@ -1313,6 +1319,8 @@ static command* parse_list(parser* p, const stopset* stop)
                         break;
                 }
                 conns[n++] = conn;
+                if (one_line && conn == CONN_NEWLINE)
+                        break;
                 skip_newlines(p);
                 if (at_stop(p, stop))
                         break;
@@ -1326,6 +1334,18 @@ static command* parse_list(parser* p, const stopset* stop)
         free(cmds);
         free(conns);
         return r;
+}
+
+static command* parse_list(parser* p, const stopset* stop)
+{
+        return parse_list_ex(p, stop, 0);
+}
+
+/* one line's worth of commands (a compound may span lines); used by the
+ * incremental executor */
+command* parse_one(parser* p)
+{
+        return parse_list_ex(p, NULL, 1);
 }
 
 /* ---------- simple command ---------- */
@@ -1446,6 +1466,8 @@ static command* parse_simple_command(parser* p)
         int have_cmd = 0;
         const char* cmdtext = NULL;
         for (;;) {
+                if (p->tok.type == TOK_LEX_ERROR)
+                        perror_tok(p, &p->tok, "syntax error near unexpected end of file");
                 if (p->tok.type == TOK_IO_NUMBER || is_redirect_tok(p->tok.type)) {
                         redirect* r = parse_redirect(p);
                         elem* e = arena_alloc(p->a, sizeof(*e));
