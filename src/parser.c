@@ -437,30 +437,39 @@ static NORETURN void perror_tok(parser* p, const token* t, const char* fmt, ...)
                 e->column = (int)(t->start - ls) + 1;
         }
         snprintf(e->msg, sizeof(e->msg), "line %d: %s", t->line, buf);
-        /* show 20 characters on each side of the error position */
+        /* show the preceding, current and following line, with a caret
+         * under the error position (compiler style) */
         if (!p->no_error_output && p->input && p->len) {
                 size_t at = t->start;
                 if (at > p->len)
                         at = p->len;
-                size_t lo = at > 20 ? at - 20 : 0;
-                size_t hi = at + 20 < p->len ? at + 20 : p->len;
-                fputs("...", stderr);
-                for (size_t i = lo; i < hi; i++) {
-                        unsigned char c = (unsigned char)p->input[i];
-                        if (i == at)
-                                fputs(">>>", stderr);
-                        if (c == '\n')
-                                fputs("\\n", stderr);
-                        else if (c == '\t')
-                                fputs("\\t", stderr);
-                        else if (c < 0x20 || c == 0x7f)
-                                fprintf(stderr, "\\x%02x", c);
-                        else
-                                fputc(c, stderr);
+                size_t ls = at;
+                while (ls > 0 && p->input[ls - 1] != '\n')
+                        ls--;
+                size_t le = at;
+                while (le < p->len && p->input[le] != '\n')
+                        le++;
+                if (ls > 0) {
+                        size_t pe = ls - 1; /* the newline ending the prev line */
+                        size_t ps = pe;
+                        while (ps > 0 && p->input[ps - 1] != '\n')
+                                ps--;
+                        fwrite(p->input + ps, 1, pe - ps, stderr);
+                        fputc('\n', stderr);
                 }
-                if (at >= hi)
-                        fputs(">>>", stderr);
-                fputs("...\n", stderr);
+                fwrite(p->input + ls, 1, le - ls, stderr);
+                fputc('\n', stderr);
+                for (size_t i = ls; i < at; i++)
+                        fputc(p->input[i] == '\t' ? '\t' : ' ', stderr);
+                fputs("^\n", stderr);
+                if (le + 1 < p->len) {
+                        size_t ns = le + 1;
+                        size_t ne = ns;
+                        while (ne < p->len && p->input[ne] != '\n')
+                                ne++;
+                        fwrite(p->input + ns, 1, ne - ns, stderr);
+                        fputc('\n', stderr);
+                }
         }
         longjmp(p->jb, 1);
 }
