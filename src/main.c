@@ -1,6 +1,7 @@
 // vim: set sw=8 ts=8 et:
 #include "exec.h"
 
+#include "builtins.h"
 #include "expand.h"
 #include "parser.h"
 
@@ -198,6 +199,7 @@ static int repl(shell* sh)
                 arena_init(&a);
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
                 int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);
@@ -291,6 +293,7 @@ static int run_stream(shell* sh, int fd)
                 arena_init(&a);
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opt_braceexpand;
                 command* c = parse_script(&p);
                 int incomplete = (!c && p.err.severity == PSEV_INCOMPLETE);

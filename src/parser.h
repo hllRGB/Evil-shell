@@ -50,6 +50,22 @@ typedef struct parse_error {
         char msg[512];
 } parse_error;
 
+/* one alias expansion being read: the name blocks recursion until the
+ * inserted text is consumed */
+typedef struct alias_exp {
+        char* name;
+        size_t end; /* offset just past the inserted text */
+        int expand_next;
+} alias_exp;
+
+/* flat offset -> original offset: each entry replaces one inserted span.
+ * Entries are non-overlapping and ordered by flat_start; text inserted
+ * inside an existing span extends that entry instead of adding one. */
+typedef struct alias_edit {
+        size_t flat_start, flat_end;
+        size_t orig_start, orig_end;
+} alias_edit;
+
 typedef struct parser {
         arena* a;
         lexer lx;
@@ -70,9 +86,25 @@ typedef struct parser {
         token_mask lexer_mask; /* tokens the caller accepts */
         token_mask term_mask;  /* tokens that end the current construct */
         sub_cache* subs;       /* shared, owned by the outermost parse */
+
+        /* alias expansion */
+        int expand_aliases;
+        const char* (*alias_lookup)(const char* name);
+        int alias_next; /* next word is alias-eligible (trailing space) */
+        alias_exp* alias_stack;
+        size_t alias_n;
+        size_t alias_cap;
+        alias_edit* alias_edits;
+        size_t alias_edit_n;
+        size_t alias_edit_cap;
+        size_t consumed; /* original bytes consumed by the last parse_one */
 } parser;
 
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);
+/* enable alias expansion (the lookup is a read-only view of the table);
+ * re-reads the first token, which was lexed before this call */
+void parser_enable_alias(parser* nonnull p, int expand,
+                         const char* (*nullable lookup)(const char* name));
 /* base_line: line number of the first input line (eval inherits the caller's);
  * extglob: shopt extglob state for word scanning */
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input,

@@ -2010,6 +2010,12 @@ static const char* alias_value(const char* name)
         return NULL;
 }
 
+/* the parser's read-only view of the alias table */
+const char* sh_alias_lookup(const char* name)
+{
+        return alias_value(name);
+}
+
 static const char* command_desc(shell* sh, const char* name, char** path_out)
 {
         *path_out = NULL;

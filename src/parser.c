@@ -39,6 +39,191 @@ static token peek_token(parser* p)
         return p->peeked;
 }
 
+/* ---------------- alias expansion ---------------- */
+
+/* bash's reserved_word_acceptable: may a word here be an alias? */
+static int alias_ok_after(token_type t)
+{
+        switch (t) {
+        case TOK_NONE:
+        case TOK_NEWLINE:
+        case TOK_SEMI:
+        case TOK_AMP:
+        case TOK_AND_AND:
+        case TOK_OR_OR:
+        case TOK_PIPE:
+        case TOK_PIPE_AMP:
+        case TOK_LPAREN:
+        case TOK_RPAREN:
+        case TOK_LBRACE:
+        case TOK_RBRACE:
+        case TOK_BANG:
+        case TOK_TIME:
+        case TOK_IF:
+        case TOK_THEN:
+        case TOK_ELSE:
+        case TOK_ELIF:
+        case TOK_WHILE:
+        case TOK_UNTIL:
+        case TOK_DO:
+        case TOK_DONE:
+        case TOK_CASE:
+        case TOK_ESAC:
+        case TOK_FI:
+        case TOK_DSEMI:
+        case TOK_SEMI_AND:
+        case TOK_DSEMI_AND:
+        case TOK_COND_END:
+        case TOK_COPROC:
+                return 1;
+        default:
+                return 0;
+        }
+}
+
+/* the token text without line continuations */
+static char* alias_name_dup(parser* p, size_t s, size_t e)
+{
+        strbuf b;
+        sb_init(&b);
+        for (size_t i = s; i < e; i++) {
+                if (p->input[i] == '\\' && i + 1 < e && p->input[i + 1] == '\n') {
+                        i++;
+                        continue;
+                }
+                sb_putc(&b, p->input[i]);
+        }
+        return sb_finish(&b);
+}
+
+static int alias_active(parser* p, const char* name)
+{
+        for (size_t i = 0; i < p->alias_n; i++)
+                if (!strcmp(p->alias_stack[i].name, name))
+                        return 1;
+        return 0;
+}
+
+static void alias_push(parser* p, char* name, size_t end, int expand_next)
+{
+        if (p->alias_n == p->alias_cap) {
+                size_t nc = p->alias_cap ? p->alias_cap * 2 : 8;
+                alias_exp* nv = arena_alloc(p->a, nc * sizeof(*nv));
+                if (p->alias_n)
+                        memcpy(nv, p->alias_stack, p->alias_n * sizeof(*nv));
+                p->alias_stack = nv;
+                p->alias_cap = nc;
+        }
+        p->alias_stack[p->alias_n++] = (alias_exp){name, end, expand_next};
+}
+
+/* map an offset in the spliced buffer back to the caller's input */
+static size_t alias_original_offset(parser* p, size_t flat)
+{
+        ptrdiff_t delta = 0;
+        for (size_t i = 0; i < p->alias_edit_n; i++) {
+                alias_edit* ed = &p->alias_edits[i];
+                if (flat <= ed->flat_start)
+                        break; /* at the start: the span is not entered yet */
+                if (flat < ed->flat_end)
+                        return ed->orig_end;
+                delta += (ptrdiff_t)(ed->flat_end - ed->flat_start) -
+                         (ptrdiff_t)(ed->orig_end - ed->orig_start);
+        }
+        return (size_t)((ptrdiff_t)flat - delta);
+}
+
+static void alias_edit_note(parser* p, size_t start, size_t end, size_t vlen)
+{
+        for (size_t i = 0; i < p->alias_edit_n; i++) {
+                alias_edit* ed = &p->alias_edits[i];
+                if (start >= ed->flat_start && start < ed->flat_end) {
+                        /* nested expansion stays part of the outer span */
+                        ed->flat_end = (size_t)((ptrdiff_t)ed->flat_end +
+                                                ((ptrdiff_t)vlen - (ptrdiff_t)(end - start)));
+                        return;
+                }
+        }
+        size_t os = alias_original_offset(p, start);
+        size_t oe = alias_original_offset(p, end);
+        if (p->alias_edit_n == p->alias_edit_cap) {
+                size_t nc = p->alias_edit_cap ? p->alias_edit_cap * 2 : 8;
+                alias_edit* nv = arena_alloc(p->a, nc * sizeof(*nv));
+                if (p->alias_edit_n)
+                        memcpy(nv, p->alias_edits, p->alias_edit_n * sizeof(*nv));
+                p->alias_edits = nv;
+                p->alias_edit_cap = nc;
+        }
+        p->alias_edits[p->alias_edit_n++] = (alias_edit){start, start + vlen, os, oe};
+}
+
+static void alias_splice(parser* p, size_t start, size_t end, const char* val,
+                         size_t vlen, const char* name)
+{
+        alias_edit_note(p, start, end, vlen);
+        size_t delta = vlen - (end - start);
+        size_t nlen = p->len + delta;
+        char* buf = arena_alloc(p->a, nlen + 1);
+        memcpy(buf, p->input, start);
+        memcpy(buf + start, val, vlen);
+        memcpy(buf + start + vlen, p->input + end, p->len - end);
+        buf[nlen] = 0;
+        p->input = buf;
+        p->len = nlen;
+        p->lx.input = buf;
+        p->lx.len = nlen;
+        p->lx.pos = start;
+        p->lx.line_pos = start;
+        for (size_t i = 0; i < p->alias_n; i++)
+                if (p->alias_stack[i].end >= start)
+                        p->alias_stack[i].end += delta;
+        int expand_next =
+            vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t');
+        alias_push(p, arena_strdup(p->a, name), start + vlen, expand_next);
+        /* positions shifted: cached sub-AST keys are no longer valid */
+        if (p->subs) {
+                free(p->subs->v);
+                free(p->subs->hash);
+                memset(p->subs, 0, sizeof(*p->subs));
+        }
+}
+
+/* called by the lexer after it scans a word; 1 = input rewritten */
+static int alias_try(parser* p, size_t start, size_t end, int quoted)
+{
+        while (p->alias_n && p->alias_stack[p->alias_n - 1].end <= start) {
+                alias_exp* ae = &p->alias_stack[--p->alias_n];
+                if (ae->expand_next)
+                        p->alias_next = 1;
+        }
+        if (!p->expand_aliases || !p->alias_lookup)
+                return 0;
+        if (quoted || start >= end) {
+                p->alias_next = 0;
+                return 0;
+        }
+        int eligible = p->alias_next || alias_ok_after(p->lx.last_tok);
+        p->alias_next = 0;
+        if (!eligible)
+                return 0;
+        char* name = alias_name_dup(p, start, end);
+        int expanded = 0;
+        if (!alias_active(p, name)) {
+                const char* val = p->alias_lookup(name);
+                if (val) {
+                        alias_splice(p, start, end, val, strlen(val), name);
+                        expanded = 1;
+                }
+        }
+        free(name);
+        return expanded;
+}
+
+static int alias_check_hook(void* owner, size_t start, size_t end, int quoted)
+{
+        return alias_try(owner, start, end, quoted);
+}
+
 static void resolve_heredocs(parser* p)
 {
         while (p->hdq_len) {
@@ -1319,7 +1504,10 @@ static command* parse_list(parser* p, const stopset* stop)
  * incremental executor */
 command* parse_one(parser* p)
 {
-        return parse_list_ex(p, NULL, 1);
+        command* c = parse_list_ex(p, NULL, 1);
+        /* the caller advances its own input by this many original bytes */
+        p->consumed = alias_original_offset(p, p->tok.start);
+        return c;
 }
 
 /* ---------- simple command ---------- */
@@ -1677,6 +1865,7 @@ static int parse_sub_ast(parser* p, const char* text, size_t len, size_t inner_o
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
         sp.braceexpand = p->braceexpand;
+        parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
         command* ast = NULL;
 
         if (script_mode) {
@@ -1723,6 +1912,7 @@ static int parse_sub_ast_funsub(parser* p, const char* text, size_t len, size_t 
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
         sp.braceexpand = p->braceexpand;
+        parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
         sp.lx.funsub_mode = 1;
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
         sp.term_mask = TOK_RBRACE | TOK_EOF;
@@ -2236,6 +2426,21 @@ void parser_init_at(parser* p, arena* a, const char* input, size_t len, int base
         p->lx.owner = p;
         p->lx.scan_cmdsub = parser_scan_cmdsub;
         p->lx.scan_funsub = parser_scan_funsub;
+        next_token(p);
+}
+
+void parser_enable_alias(parser* p, int expand, const char* (*lookup)(const char*))
+{
+        p->expand_aliases = expand;
+        p->alias_lookup = lookup;
+        p->lx.alias_check = lookup ? alias_check_hook : NULL;
+        if (!expand || !lookup || p->tok.type == TOK_EOF || p->tok.type == TOK_NONE)
+                return;
+        /* the first token was read before the alias state existed */
+        p->have_peek = 0;
+        p->lx.pos = p->tok.start;
+        p->lx.line_pos = p->tok.start;
+        p->lx.last_tok = TOK_NONE;
         next_token(p);
 }
 

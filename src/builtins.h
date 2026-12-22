@@ -29,6 +29,9 @@ int shell_unary_special(shell* nonnull sh, const char* nonnull op,
 /* an assignment to DIRSTACK updates the directory stack */
 void sh_dirstack_from_array(shell* nonnull sh);
 
+/* read-only alias table lookup for the parser */
+const char* nullable sh_alias_lookup(const char* nonnull name);
+
 /* getopts internal state, saved around function calls with local OPTIND */
 typedef struct getopts_state {
         int pos;

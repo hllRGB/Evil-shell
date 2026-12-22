@@ -3872,13 +3872,16 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                          * enabled later in the same input, and expansion
                          * still honors the runtime setting */
                         parser_init_at(&q, a, text + pos, len - pos, line, 1, &subs);
+                        parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
                         sh->nest_max = q.nest_max;
                         q.braceexpand = sh->opt_braceexpand;
                         command* c = NULL;
                         if (setjmp(q.jb) == 0)
                                 c = parse_one(&q);
-                        size_t used = (size_t)q.tok.start;
+                        size_t used = q.consumed;
+                        if (used > len - pos)
+                                used = len - pos;
                         free(subs.v); /* only needed while parsing/compiling */
                         free(subs.hash);
                         if (!c) {
@@ -3904,6 +3907,7 @@ static int exec_text_core_arena(shell* sh, const char* text, arena* reuse, int r
                 parser p;
                 sub_cache subs = {0};
                 parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
+                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
                 sh->nest_max = p.nest_max;
                 p.braceexpand = sh->opt_braceexpand;
