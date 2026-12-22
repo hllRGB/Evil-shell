@@ -39,7 +39,13 @@ enum { CT_END,
 static void c_next(cctx* c)
 {
         int nl = 0;
-        while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' || *c->p == '\n')) {
+        while (c->p < c->end) {
+                if (c->p + 1 < c->end && c->p[0] == '\\' && c->p[1] == '\n') {
+                        c->p += 2; /* line continuation: not a newline */
+                        continue;
+                }
+                if (*c->p != ' ' && *c->p != '\t' && *c->p != '\n')
+                        break;
                 if (*c->p == '\n')
                         nl = 1;
                 c->p++;

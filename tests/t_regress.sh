@@ -1204,6 +1204,12 @@ $(
 EOF
 ); echo "st=$?"
 
+echo "== cond: backslash-newline =="
+( [[ -n x && \
+     -n y ]] && echo yes )
+( [[ a \
+     == a ]] && echo eq )
+
 echo "== LINENO in eval and traps =="
 ( eval 'echo L=$LINENO' )
 ( trap 'echo T=$LINENO' ERR; false )
