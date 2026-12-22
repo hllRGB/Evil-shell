@@ -1182,6 +1182,28 @@ EOF
 ( cat <(echo <(echo inner)) )
 ( echo "${x:-"$(echo q)"}" )
 
+echo "== heredoc: IR expansion details =="
+( cat <<EOF
+$'a' $"b"
+EOF
+)
+( cat <<'EOF'
+$x $(echo no)
+EOF
+)
+( cat <<EOF
+\$x \\ \` \q
+EOF
+)
+( cat <<EOF
+$(case a in a) echo c;; esac)
+EOF
+)
+( cat <<EOF
+$(
+EOF
+); echo "st=$?"
+
 echo "== stdin script shares the stream =="
 "$BASH" <<'EOF'
 read x

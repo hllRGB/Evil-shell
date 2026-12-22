@@ -235,6 +235,45 @@ static int alias_check_hook(void* owner, size_t start, size_t end, int quoted)
         return alias_try(owner, start, end, quoted);
 }
 
+static word* compile_word(parser* p, const char* text, size_t len, int flags);
+static size_t sub_cache_mark(parser* p);
+static void sub_cache_rewind(parser* p, size_t n);
+
+/* Heredoc bodies are known at parse time: compile them with heredoc
+ * semantics. On a syntax error keep the raw body for the runtime path
+ * (bash reports it at run time and continues). */
+static word* compile_heredoc_body(parser* p, const char* body, char** errmsg)
+{
+        arena_checkpoint cp = arena_save(p->a);
+        size_t cache_n = sub_cache_mark(p);
+        parser hp = *p;
+        hp.input = body;
+        hp.len = strlen(body);
+        hp.braceexpand = 0;
+        hp.have_peek = 0;
+        hp.tok.type = TOK_WORD;
+        hp.tok.text = (char*)body;
+        hp.tok.start = 0;
+        hp.tok.end = hp.len;
+        hp.tok.quoted = 0;
+        hp.lx.input = body;
+        hp.lx.len = hp.len;
+        hp.lx.pos = 0;
+        hp.lx.line_pos = 0;
+        hp.lx.line = 1;
+        hp.lx.last_tok = TOK_NONE;
+        word* w = NULL;
+        *errmsg = NULL;
+        if (setjmp(hp.jb) == 0)
+                w = compile_word(&hp, body, hp.len, WCF_HEREDOC);
+        sub_cache_rewind(p, cache_n);
+        if (!w) {
+                arena_restore(p->a, cp);
+                *errmsg = arena_strdup(p->a, hp.err.msg[0] ? hp.err.msg : "bad substitution");
+        }
+        return w;
+}
+
 static void resolve_heredocs(parser* p)
 {
         int had = p->hdq_len != 0;
@@ -243,6 +282,11 @@ static void resolve_heredocs(parser* p)
                 if (!body)
                         body = "";
                 p->hdq[0]->hdoc_body = body;
+                if (p->hdq[0]->hdoc_expand) {
+                        char* em = NULL;
+                        p->hdq[0]->hdoc_ir = compile_heredoc_body(p, body, &em);
+                        p->hdq[0]->hdoc_err = em;
+                }
                 memmove(p->hdq, p->hdq + 1, (p->hdq_len - 1) * sizeof(*p->hdq));
                 p->hdq_len--;
         }
@@ -2285,6 +2329,26 @@ static void compile_range(cwctx* c, const char* s, const char* end)
 {
         while (s < end) {
                 char ch = *s;
+                if ((c->flags & WCF_HEREDOC) && ch == '\\') {
+                        /* only $, `, \ and newline are escapable here */
+                        if (s + 1 >= end) {
+                                cw_lit(c, "\\", 1, 1);
+                                s++;
+                        } else {
+                                char n = s[1];
+                                if (n == '$' || n == '`' || n == '\\') {
+                                        cw_lit(c, &n, 1, 1);
+                                        s += 2;
+                                } else if (n == '\n') {
+                                        s += 2;
+                                } else {
+                                        cw_lit(c, "\\", 1, 1);
+                                        s++;
+                                }
+                        }
+                        c->tilde_next = 0;
+                        continue;
+                }
                 if (ch == '\\') {
                         if (s + 1 >= end) {
                                 cw_lit(c, "\\", 1, c->in_dq);
@@ -2344,7 +2408,7 @@ static void compile_range(cwctx* c, const char* s, const char* end)
                         c->tilde_next = 0;
                         continue;
                 }
-                if (ch == '"') {
+                if (ch == '"' && !(c->flags & WCF_HEREDOC)) {
                         const char* q = scan_skip_dq(s, end);
                         const char* ce = (q > s + 2 && q <= end && q[-1] == '"') ? q - 1 : q;
                         int save = c->in_dq;
@@ -2401,7 +2465,7 @@ static word* compile_word(parser* p, const char* text, size_t len, int flags)
             .p = p,
             .w = w,
             .tail = &w->parts,
-            .in_dq = 0,
+            .in_dq = (flags & WCF_HEREDOC) ? 1 : 0,
             .flags = flags,
             .tilde_next = (flags & WCF_TILDE) ? 1 : 0,
             .wbase = text,

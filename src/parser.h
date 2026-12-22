@@ -124,6 +124,7 @@ const char* nonnull parser_error(parser* nonnull p);
 #define WCF_ASSIGN 0x04    /* tilde also after ':' and '=' */
 #define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
 #define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
+#define WCF_HEREDOC 0x20   /* heredoc body: double-quote-like, no quote syntax */
 
 /* compile a runtime string (no brace expansion) into word IR. Returns NULL
  * and sets *ok = 0 on a syntax error. */

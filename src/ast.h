@@ -128,6 +128,8 @@ typedef struct redirect {
         char* fd_var;    /* {varname}> : allocate fd and assign it */
         word* target;    /* file/dup/heredoc delimiter */
         char* hdoc_body; /* raw heredoc body (parser fills) */
+        word* hdoc_ir;   /* compiled body (unquoted delimiter), may be NULL */
+        char* hdoc_err;  /* body could not be compiled: message */
         int hdoc_expand;
         struct redirect* next;
 } redirect;

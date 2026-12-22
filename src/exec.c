@@ -1237,8 +1237,16 @@ static int apply_redirects(shell* sh, redirect* r, redir_save* sv)
                         break;
                 }
                 case REDIR_HEREDOC: {
-                        char* body = r->hdoc_expand ? expand_heredoc(sh, r->hdoc_body ? r->hdoc_body : "")
-                                                    : xstrdup(r->hdoc_body ? r->hdoc_body : "");
+                        char* body;
+                        if (!r->hdoc_expand)
+                                body = xstrdup(r->hdoc_body ? r->hdoc_body : "");
+                        else if (r->hdoc_err) {
+                                warnx_("%s", r->hdoc_err);
+                                return -1;
+                        } else if (r->hdoc_ir)
+                                body = expand_word_to_string_ir(sh, r->hdoc_ir);
+                        else
+                                body = expand_heredoc(sh, r->hdoc_body ? r->hdoc_body : "");
                         target = target < 0 ? 0 : target;
                         save_fd(sv, target);
                         fd = memfd_content(body);
