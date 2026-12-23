@@ -18,6 +18,7 @@ typedef struct cctx {
         int regex_next;
         int pattern_next;
         int extglob;                  /* parse-time shopt extglob */
+        int no_comment;               /* opt out of '#' comments */
         int cond_mode;                /* a bare ]] token ends the expression */
         int hit_end;                  /* the last CT_END came from physical EOF, not ]] */
         cond_word_fn nonnull compile; /* raw operand -> word IR */
@@ -44,6 +45,12 @@ static void c_next(cctx* nonnull c)
                         c->p += 2; /* line continuation: not a newline */
                         continue;
                 }
+                if (!c->no_comment && *c->p == '#') {
+                        /* bash: a word-initial '#' is a comment, [[ ]] included */
+                        while (c->p < c->end && *c->p != '\n')
+                                c->p++;
+                        continue;
+                }
                 if (*c->p != ' ' && *c->p != '\t' && *c->p != '\n')
                         break;
                 if (*c->p == '\n')
@@ -64,8 +71,10 @@ static void c_next(cctx* nonnull c)
          * group belong to it. A == RHS is a pattern word, which still
          * stops at those characters. */
         int regex = c->regex_next;
+        int pattern = c->pattern_next;
         c->regex_next = 0;
         c->pattern_next = 0;
+        int eg = c->extglob || pattern; /* == RHS is a pattern: extglob applies */
         if (!regex && ch == '(') {
                 c->p++;
                 c->te = c->p;
@@ -104,7 +113,7 @@ static void c_next(cctx* nonnull c)
         }
         if (ch == '!' && (c->p + 1 >= c->end || c->p[1] == ' ' || c->p[1] == '\t' ||
                           c->p[1] == '\n' || c->p[1] == ')' ||
-                          (c->p[1] == '(' && !c->extglob))) {
+                          (c->p[1] == '(' && !eg))) {
                 c->p++;
                 c->te = c->p;
                 c->type = CT_BANG;
@@ -151,8 +160,7 @@ static void c_next(cctx* nonnull c)
                         }
                         break;
                 }
-                if (!regex && x == '(' && c->p > c->ts && strchr("@+!*?", c->p[-1]) &&
-                    c->extglob) {
+                if (!regex && x == '(' && c->p > c->ts && strchr("@+!*?", c->p[-1]) && eg) {
                         /* extglob group is part of the word */
                         c->p = scan_skip_group(c->p + 1, c->end, '(', ')');
                         continue;
@@ -161,10 +169,13 @@ static void c_next(cctx* nonnull c)
                         break;
                 if (!regex && (x == '&' || x == '|' || x == ';'))
                         break;
-                if (regex && x == '(')
+                if (regex && x == '(') {
                         pdepth++;
-                else if (regex && x == ')' && pdepth > 0)
+                } else if (regex && x == ')') {
+                        if (pdepth == 0)
+                                break; /* unquoted ')' ends the regexp word (bash) */
                         pdepth--;
+                }
                 c->p++;
         }
         c->te = c->p;
@@ -554,12 +565,13 @@ static cond_node* nullable cp_or(cctx* nonnull c, arena* nonnull a)
 }
 
 cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start, const char* nonnull end, int extglob,
-                               cond_word_fn nonnull compile, void* nullable owner, const char* nonnull* nonnull next,
-                               const char* nonnull* nonnull err)
+                               int no_comment, cond_word_fn nonnull compile, void* nullable owner,
+                               const char* nonnull* nonnull next, const char* nonnull* nonnull err)
 {
         cctx c;
         memset(&c, 0, sizeof(c));
         c.extglob = extglob;
+        c.no_comment = no_comment;
         c.cond_mode = 1;
         c.compile = compile;
         c.owner = owner;

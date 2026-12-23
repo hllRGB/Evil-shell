@@ -4101,10 +4101,9 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 while (pos < len) {
                         sub_cache subs = {0};
                         parser q;
-                        /* always accept extglob syntax: the option may be
-                         * enabled later in the same input, and expansion
-                         * still honors the runtime setting */
-                        parser_init_at(&q, a, text + pos, len - pos, line, 1, &subs);
+                        /* parse-time extglob: a later shopt only affects
+                         * input parsed afterwards (bash) */
+                        parser_init_at(&q, a, text + pos, len - pos, line, sh->shopts.extglob, &subs);
                         parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
                         sh->ps.nest_max = q.nest_max;
@@ -4150,7 +4149,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
         } else {
                 parser p;
                 sub_cache subs = {0};
-                parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
+                parser_init_at(&p, a, text, strlen(text), line_base, sh->shopts.extglob, &subs);
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
                 sh->ps.nest_max = p.nest_max;
@@ -4322,7 +4321,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
          * exception that discards the unit still advances the reader */
         volatile size_t used_last = 0;
         if (setjmp(f.jb) == 0) {
-                parser_init_pi(&q, a, pi, *pos, *line, 1, &subs);
+                parser_init_pi(&q, a, pi, *pos, *line, sh->shopts.extglob, &subs);
                 parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                 q.nest_max = nest_limit(sh);
                 sh->ps.nest_max = q.nest_max;

@@ -53,7 +53,7 @@ static int repl(shell* nonnull sh)
                 arena a;
                 arena_init(&a);
                 parser p;
-                parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
+                parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopts.extglob, NULL);
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;

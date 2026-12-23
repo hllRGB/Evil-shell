@@ -11,7 +11,7 @@ typedef word* nullable (*cond_word_fn)(void* nullable owner, const char* nonnull
  * ending before END. On success sets *NEXT just past the closing `]]`.
  * Returns NULL on a syntax error and points *ERR at the offending token. */
 cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start,
-                               const char* nonnull end, int extglob,
+                               const char* nonnull end, int extglob, int no_comment,
                                cond_word_fn nonnull compile, void* nullable owner,
                                const char* nonnull* nonnull next,
                                const char* nonnull* nonnull err);

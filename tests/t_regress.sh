@@ -1316,6 +1316,28 @@ echo "== shopt: -o printable output =="
 echo "== glob: bracket expressions =="
 ( d=$(mktemp -d); cd "$d" || exit; touch abc b 'a[1]'; echo [; echo [a; echo [ab; echo [ab]; echo [!b]; echo '[]a]'; echo '[[:digit:]]'; echo [[:digit:]]; rm -rf "$d" )
 
+echo "== cond: comments and regexp word rules =="
+( [[ -n $(echo hi # c
+) ]] && echo nested )
+( [[ "#" == "#" ]] && echo q )
+( [[ "a"#"b" == a#b ]] && echo mid )
+( [[ a =~ [()] ]]; echo "cls=$?" )
+( [[ "a b" =~ (a b) ]] && echo sp )
+( eval '[[ a =~ a) ]]'; echo "st=$?" )
+( eval '[[ a =~ [)] ]]'; echo "st=$?" )
+( eval '[[ a =~ (a)) ]]'; echo "st=$?" )
+( eval '[[ # == # ]]'; echo "st=$?" )
+( eval '[[ a == # ]]'; echo "st=$?" )
+
+echo "== extglob: parse-time shopt =="
+( eval 'echo @(a)'; echo "no-eg=$?" )
+( shopt -s extglob; eval 'echo @(a)'; echo "eg=$?" )
+( eval 'f_eg() { echo @(a); }; f_eg'; echo "fn-off=$?" )
+( shopt -s extglob; eval 'f_eg2() { echo @(a); }'; shopt -u extglob; f_eg2; echo "fn-on=$?" )
+( [[ a == @(a) ]] && echo pat )
+( eval '[[ -n @(a) ]]'; echo "arg-eg-off=$?" )
+( shopt -s extglob; eval '[[ -n @(a) ]]'; echo "arg-eg-on=$?" )
+
 echo "== read: no read-ahead past the delimiter =="
 printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
 ( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )

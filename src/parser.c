@@ -1960,7 +1960,8 @@ static command* nonnull parse_cond(parser* nonnull p)
                         p->jb_cur = &cond_jb;
                         p->no_error_output = 1; /* speculative: print nothing yet */
                         expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
-                                          p->lx.extglob, cond_compile_operand, p, &next, &err);
+                                          p->lx.extglob, p->lx.no_comment, cond_compile_operand, p,
+                                          &next, &err);
                         p->no_error_output = save_noerr;
                         p->jb_cur = save_jb;
                 } else {
@@ -2733,6 +2734,13 @@ static int sub_parse_result(const parser* nonnull sp)
         return SUB_PARSE_ERROR;
 }
 
+/* nested parses share the parent's nesting budget */
+static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
+{
+        p->depth = parent->depth + 1;   /* the nested input is one level deeper */
+        p->nest_max = parent->nest_max; /* EVIL_NEST_MAX */
+}
+
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real
  * parser. On failure the arena is rewound to the checkpoint, so the caller
  * can fall back to raw text. */
@@ -2744,6 +2752,7 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
+        parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
         parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
@@ -2794,6 +2803,7 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
+        parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
         parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
@@ -3431,6 +3441,7 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         p->expand_aliases = parent->expand_aliases;
         p->alias_lookup = parent->alias_lookup;
         p->lx.alias_check = parent->lx.alias_check;
+        parser_inherit_nest(p, parent);
         next_token(p);
 }
 
