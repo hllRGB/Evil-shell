@@ -2498,6 +2498,12 @@ static const char* nonnull status_text(char* nonnull buf, int st)
 static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
 {
         var* nonnull v = var_set(sh->scope, "PIPESTATUS");
+        char buf[32];
+        /* the common repeat case: same single status, keep the array as is */
+        if (n == 1 && (v->attrs & V_ARRAY) && !(v->attrs & (V_ASSOC | V_READONLY)) &&
+            v->array_len == 1 && !v->sparse && v->array[0] &&
+            strcmp(v->array[0], status_text(buf, sts[0])) == 0)
+                return;
         if (v->attrs & V_ARRAY) {
                 var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
@@ -2511,12 +2517,6 @@ static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
                 free(v->value);
                 v->value = NULL;
         }
-        char buf[32];
-        /* the common repeat case: same single status, keep the array as is */
-        if (n == 1 && (v->attrs & V_ARRAY) && !(v->attrs & (V_ASSOC | V_READONLY)) &&
-            v->array_len == 1 && !v->sparse && v->array[0] &&
-            strcmp(v->array[0], status_text(buf, sts[0])) == 0)
-                return;
         v->attrs |= V_ARRAY;
         for (int i = 0; i < n; i++)
                 var_array_set(v, (size_t)i, status_text(buf, sts[i]));
@@ -3874,12 +3874,17 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 }
         }
         /* $_ is the last argument, or empty for an assignment-only command */
-        free(sh->lc.arg);
-        sh->lc.arg = xstrdup(words.len ? words.v[words.len - 1] : "");
+        const char* nonnull na = words.len ? words.v[words.len - 1] : "";
+        if (!sh->lc.arg || strcmp(sh->lc.arg, na)) {
+                free(sh->lc.arg);
+                sh->lc.arg = xstrdup(na);
+        }
         {
                 var* nonnull uv = var_set(sh->scope, "_");
-                free(uv->value);
-                uv->value = xstrdup(sh->lc.arg);
+                if (!uv->value || strcmp(uv->value, na)) {
+                        free(uv->value);
+                        uv->value = xstrdup(na);
+                }
         }
         sv_free(&words);
         free_assigns(assigns);

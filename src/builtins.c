@@ -4137,8 +4137,8 @@ void shopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on);
 void setopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on);
 
 static const builtin builtins[] = {
-    {":", bi_colon, 1},
     {".", bi_source, 1},
+    {":", bi_colon, 1},
     {"[", bi_test, 0},
     {"alias", bi_alias, 0},
     {"bg", bi_bg, 0},
@@ -4209,11 +4209,20 @@ static const builtin* nonnull builtin_table_at(size_t i)
         return &builtins[i];
 }
 
+/* the table above must stay sorted by name: this is a binary search */
 static const builtin* nullable find_builtin_raw(const char* nonnull name)
 {
-        for (size_t i = 0; i < builtin_table_size(); i++)
-                if (!strcmp(builtins[i].name, name))
-                        return &builtins[i];
+        size_t lo = 0, hi = builtin_table_size();
+        while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                int cmp = strcmp(builtins[mid].name, name);
+                if (cmp == 0)
+                        return &builtins[mid];
+                if (cmp < 0)
+                        lo = mid + 1;
+                else
+                        hi = mid;
+        }
         return NULL;
 }
 
