@@ -23,6 +23,8 @@ typedef struct ap {
         int err;
         int depth;
         int noeval;
+        const char* nullable err_name; /* err == 5: the unbound variable */
+        size_t err_name_len;
 } ap;
 
 typedef struct aval {
@@ -35,6 +37,7 @@ typedef struct aval {
         intmax_t idx;
         const char* nullable name; /* pending lvalue name when v is unset */
         size_t name_len;
+        int unset; /* read of a variable that does not exist (nounset) */
 } aval;
 
 static intmax_t a_comma(ap* nonnull a);
@@ -287,6 +290,20 @@ static intmax_t elem_value(ap* nonnull a, var* nullable v, int has_idx, intmax_t
         return eval_str(a, s, depth + 1);
 }
 
+/* nounset: reading an unset variable for its value is fatal. An assignment
+ * target clears UNSET before this is reached. */
+static void a_check_unset(ap* nonnull a, aval* nonnull v)
+{
+        if (!a->sh->opts.nounset || !v->unset)
+                return;
+        if (!a->err) {
+                a->err = 5;
+                a->err_name = v->name;
+                a->err_name_len = v->name_len;
+        }
+        v->unset = 0;
+}
+
 static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
 {
         if (a->noeval)
@@ -408,6 +425,7 @@ static aval a_primary(ap* nonnull a)
                                 r.name = name_span;
                                 r.name_len = name_span_len;
                                 r.val = 0;
+                                r.unset = !a->noeval;
                                 return r;
                         }
                         r.lval = 1;
@@ -446,6 +464,7 @@ static aval a_primary(ap* nonnull a)
                         r.name = name_span;
                         r.name_len = name_span_len;
                         r.val = 0;
+                        r.unset = !a->noeval;
                         return r;
                 }
                 r.lval = 1;
@@ -472,6 +491,7 @@ static aval a_postfix(ap* nonnull a)
                 a_next(a);
                 if (!v.lval)
                         a->err = 1;
+                a_check_unset(a, &v);
                 intmax_t old = v.val;
                 assign_lval(a, &v, old + (inc ? 1 : -1));
                 v.val = old;
@@ -615,12 +635,12 @@ static aval a_unary(ap* nonnull a)
         if (a_is_op(a, "!")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){.val = !v.val};
+                return (aval){.val = !v.val, .unset = v.unset};
         }
         if (a_is_op(a, "~")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){.val = ~v.val};
+                return (aval){.val = ~v.val, .unset = v.unset};
         }
         if (a_is_op(a, "+")) {
                 a_next(a);
@@ -629,7 +649,7 @@ static aval a_unary(ap* nonnull a)
         if (a_is_op(a, "-")) {
                 a_next(a);
                 aval v = a_unary(a);
-                return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val)};
+                return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val), .unset = v.unset};
         }
         if (a_is_op(a, "++") || a_is_op(a, "--")) {
                 int inc = a->t.op[0] == '+';
@@ -637,6 +657,7 @@ static aval a_unary(ap* nonnull a)
                 aval v = a_unary(a);
                 if (!v.lval)
                         a->err = 1;
+                a_check_unset(a, &v);
                 intmax_t nv = v.val + (inc ? 1 : -1);
                 assign_lval(a, &v, nv);
                 return (aval){.val = nv};
@@ -657,6 +678,7 @@ static aval a_binary(ap* nonnull a, int min_prec)
                 int right = c0 == '*' && c1 == '*';
                 a_next(a);
                 if ((c0 == '&' && c1 == '&') || (c0 == '|' && c1 == '|')) {
+                        a_check_unset(a, &l);
                         int skip = c0 == '&' ? !l.val : l.val;
                         if (skip && !a->noeval) {
                                 a->noeval = 1;
@@ -665,11 +687,14 @@ static aval a_binary(ap* nonnull a, int min_prec)
                                 l.val = c0 == '|' ? 1 : 0;
                         } else {
                                 aval r = a_binary(a, prec + 1);
+                                a_check_unset(a, &r);
                                 l.val = c0 == '&' ? (l.val && r.val)
                                                   : (l.val || r.val);
                         }
                 } else {
                         aval r = a_binary(a, prec + (right ? 0 : 1));
+                        a_check_unset(a, &l);
+                        a_check_unset(a, &r);
                         l.val = binop_apply(a, c0, c1, l.val, r.val);
                 }
                 l.lval = 0;
@@ -682,6 +707,7 @@ static aval a_ternary(ap* nonnull a)
         aval c = a_binary(a, 1);
         if (!a_is_op(a, "?"))
                 return c;
+        a_check_unset(a, &c); /* the condition is read */
         a_next(a);
         if (c.val && !a->noeval) {
                 aval m = a_assign(a);
@@ -721,6 +747,13 @@ static aval a_assign(ap* nonnull a)
                 snprintf(op, sizeof(op), "%s", a->t.op);
                 a_next(a);
                 aval r = a_assign(a);
+                if (!strcmp(op, "=")) {
+                        l.unset = 0; /* the target is assigned, not read */
+                        a_check_unset(a, &r);
+                } else {
+                        a_check_unset(a, &l);
+                        a_check_unset(a, &r);
+                }
                 intmax_t nv;
                 if (!strcmp(op, "=")) {
                         nv = r.val;
@@ -783,9 +816,11 @@ static intmax_t a_comma(ap* nonnull a)
 {
         aval v = a_assign(a);
         while (a_is_op(a, ",")) {
+                a_check_unset(a, &v); /* a discarded expression is still evaluated */
                 a_next(a);
                 v = a_assign(a);
         }
+        a_check_unset(a, &v);
         return v.val;
 }
 
@@ -801,8 +836,11 @@ static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int dep
                 return 0;
         }
         intmax_t v = a_comma(&a);
-        if (a.t.type != AT_END)
+        if (a.t.type != AT_END && a.err != 5)
                 a.err = 1;
+        if (a.err == 5)
+                sh_error(sh, 1, "%.*s: unbound variable", (int)a.err_name_len,
+                         a.err_name ? a.err_name : "");
         if (err)
                 *err = a.err;
         return v;

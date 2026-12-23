@@ -1382,6 +1382,14 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== arith: nounset reads unset variables as errors =="
+( set -o nounset; (( undef1++ )) ); echo "st=$?"
+( set -o nounset; x=$(( y + 5 )) ); echo "st=$?"
+( set -o nounset; echo $(( undef[0] )) ); echo "st=$?"
+( set -o nounset; (( x = 5 )); echo "x=$x" )
+( set -o nounset; (( x += 5 )) ); echo "st=$?"
+( set -o nounset; (( 0 ? undef : 5 )); echo ok )
+
 echo "== array assignment: invalid tokens do not hang =="
 ( eval 'a=(1 &)'; echo "st=$?" )
 ( eval "a=(
