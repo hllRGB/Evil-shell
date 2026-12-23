@@ -1453,4 +1453,22 @@ printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
 ( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )
 ( f=$(mktemp); printf 'no-newline' > "$f"; { read x; echo "x=$x st=$?"; read y; echo "y=$y st=$?"; } < "$f"; rm -f "$f" )
 
+echo "== alias: injected compound spans input lines =="
+shopt -s expand_aliases
+alias for_='for i in 1 2 3; do'
+alias done_=done
+for_
+echo "i=$i"
+done_
+echo "line=$LINENO"
+unalias for_ done_
+
+echo "== alias: word continues on the next line =="
+alias e_='echo '
+alias one='ONE '
+e_ one \
+  one
+unalias e_ one
+shopt -u expand_aliases
+
 echo done

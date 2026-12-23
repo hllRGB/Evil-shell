@@ -257,8 +257,9 @@ typedef struct parser {
 
         /* alias expansion */
         alias_state al;
-        size_t consumed;   /* original bytes consumed by the last parse_one */
-        size_t read_ahead; /* bytes the lexer read past the current token (heredoc bodies) */
+        size_t consumed;      /* original bytes consumed by the last parse_one */
+        size_t consumed_flat; /* same point in the (spliced) lexer buffer */
+        size_t read_ahead;    /* bytes the lexer read past the current token (heredoc bodies) */
 } parser;
 
 void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);

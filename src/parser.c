@@ -1049,10 +1049,14 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->local_src.len = nlen;
         p->local_src.cap = nlen;
         p->local_src.a = p->a;
-        /* no refetch on the spliced copy: text read into it would bypass
-         * the caller's buffer while the fd moves on */
-        p->local_src.fetch = NULL;
-        p->local_src.ctx = NULL;
+        /* keep the reader hooked: an inserted compound command may only be
+         * finished by input units after the alias text (`for ... do` here,
+         * body and `done` on later lines). The fetch appends to whichever
+         * buffer it is handed, so it grows this copy; the caller's offset
+         * bookkeeping maps back through the edit list. Speculative scans
+         * disable fetch on the source first, so the copy inherits NULL. */
+        p->local_src.fetch = p->lx.src->fetch;
+        p->local_src.ctx = p->lx.src->ctx;
         p->lx.src = &p->local_src;
         p->lx.start = 0;
         p->lx.len = nlen;
@@ -2619,6 +2623,7 @@ command* nullable parse_one(parser* nonnull p)
                 flat = p->tok.end;
         if (p->read_ahead > flat)
                 flat = p->read_ahead;
+        p->consumed_flat = flat;
         p->consumed = alias_original_offset(p, flat);
         p->read_ahead = 0;
         return c;

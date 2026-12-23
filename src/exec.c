@@ -4413,6 +4413,23 @@ static int reader_fetch(parse_input* nonnull pi, void* nonnull ctx)
         }
 }
 
+/* Advance the line counter over what a unit consumed. After an alias
+ * splice the parser's flat buffer holds the lines fetched to finish the
+ * unit; the caller's PI only has the prefix before the splice. */
+static void count_unit_lines(parser* nonnull q, parse_input* nonnull pi, size_t pos, size_t used,
+                             int* nonnull line)
+{
+        if (q->local_src.s) {
+                for (size_t k = 0; k < q->consumed_flat && k < q->local_src.len; k++)
+                        if (q->local_src.s[k] == '\n')
+                                (*line)++;
+        } else {
+                for (size_t k = pos; k < pos + used; k++)
+                        if (pi->s[k] == '\n')
+                                (*line)++;
+        }
+}
+
 /* Parse and run one unit from PI at *POS. The parser fetches more text
  * while a construct is incomplete, so its stack is never unwound to the
  * reader. Sets *END when the input is exhausted or a syntax error stops
@@ -4473,9 +4490,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                         *end = 1; /* end of input */
                                 } else {
                                         /* blank or comment: skip it */
-                                        for (size_t k = *pos; k < *pos + used; k++)
-                                                if (pi->s[k] == '\n')
-                                                        (*line)++;
+                                        count_unit_lines(&q, pi, *pos, used, line);
                                         *pos += used;
                                 }
                                 break;
@@ -4489,9 +4504,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         st = exec_list_resume(sh, c);
                         *ran = 1;
                         if (!parser_alias_pending(&q)) {
-                                for (size_t k = *pos; k < *pos + used; k++)
-                                        if (pi->s[k] == '\n')
-                                                (*line)++;
+                                count_unit_lines(&q, pi, *pos, used, line);
                                 *pos += used;
                                 break;
                         }
