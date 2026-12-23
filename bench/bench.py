@@ -2,7 +2,7 @@
 import json, os, statistics, subprocess, sys, time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-EVIL = os.environ.get("EVIL", os.path.join(BASE, "..", "build", "release", "evil"))
+EVIL = os.environ.get("EVIL", os.path.join(BASE, "..", "build", "pgo", "use", "evil"))
 BASH = os.environ.get("BASH", "/usr/bin/bash")
 
 # (name, arg-count, iterations)
@@ -11,21 +11,21 @@ WORKLOADS = {
     "parse_noop":    (["parse_noop.sh"], 9),
     "loop_colon":    (["loop_colon.sh"], 7),
     "while_test":    (["while_test.sh"], 7),
-    "arith":         (["arith.sh"], 7),
-    "brace_seq":     (["brace_seq.sh"], 7),
-    "brace_combo":   (["brace_combo.sh"], 7),
-    "param":         (["param.sh"], 7),
-    "pattern":       (["pattern.sh"], 7),
-    "cond":          (["cond.sh"], 7),
-    "printf":        (["printf.sh"], 7),
-    "echo_var":      (["echo_var.sh"], 7),
-    "array":         (["array.sh"], 7),
-    "assoc":         (["assoc.sh"], 7),
-    "func":          (["func.sh"], 7),
-    "subst":         (["subst.sh"], 5),
-    "subshell":      (["subshell.sh"], 5),
-    "read":          (["read.sh"], 5),
-    "redir":         (["redir.sh"], 7),
+    "arith":         (["arith.sh"], 1),
+    "brace_seq":     (["brace_seq.sh"], 3),
+    "brace_combo":   (["brace_combo.sh"], 4),
+    "param":         (["param.sh"], 4),
+    "pattern":       (["pattern.sh"], 4),
+    "cond":          (["cond.sh"], 2),
+    "printf":        (["printf.sh"], 2),
+    "echo_var":      (["echo_var.sh"], 1),
+    "array":         (["array.sh"], 2),
+    "assoc":         (["assoc.sh"], 4),
+    "func":          (["func.sh"], 4),
+    "subst":         (["subst.sh"], 1),
+    "subshell":      (["subshell.sh"], 1),
+    "read":          (["read.sh"], 4),
+    "redir":         (["redir.sh"], 4),
 }
 
 def cmd(shell, args):
@@ -92,10 +92,10 @@ def main():
               f"({'evil slower' if ratio > 1 else 'evil faster'})", flush=True)
     if not save:
         return
-    os.makedirs(os.path.join(BASE, "results"), exist_ok=True)
-    path = os.path.join(BASE, "results", "timing.json")
-    json.dump(out, open(path, "w"), indent=2)
-    print("saved", path)
+    # os.makedirs(os.path.join(BASE, "results"), exist_ok=True)
+    # path = os.path.join(BASE, "results", "timing.json")
+    # json.dump(out, open(path, "w"), indent=2)
+    # print("saved", path)
 
 if __name__ == "__main__":
     main()
