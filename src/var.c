@@ -11,6 +11,27 @@ static unsigned long hash_str(const char* nonnull s)
         return h;
 }
 
+/* ---- generation cache for raw lookups ----
+ * Entries are valid only while their generation matches.  Every operation
+ * that can change which var* a name resolves to (creation, removal, scope
+ * free) bumps the generation, lazily invalidating the whole table. */
+#define VC_N 8
+
+typedef struct {
+        var_scope* nullable scope; /* start of the lookup chain */
+        var* nullable v;
+        unsigned long hash;
+        unsigned long gen;
+} vcache_ent;
+
+static vcache_ent vcache[VC_N];
+static unsigned long var_gen = 1; /* 0 is never valid */
+
+static void var_bump(void)
+{
+        var_gen++;
+}
+
 /* ---- sparse tail of indexed arrays (indices >= V_DENSE_MAX) ---- */
 
 #define SP_TOMB ((sparse_node*)(uintptr_t)1)
@@ -334,6 +355,7 @@ void scope_free(var_scope* nullable s)
 {
         if (!s)
                 return;
+        var_bump(); /* bindings in this scope disappear */
         for (size_t i = 0; i < s->nbuckets; i++) {
                 var* nullable v = s->buckets[i];
                 while (v) {
@@ -365,10 +387,19 @@ var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name
 
 var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name)
 {
-        for (; s; s = s->parent) {
-                var* nullable v = var_find_local_raw(s, name);
-                if (v)
+        if (!s)
+                return NULL;
+        unsigned long hh = hash_str(name);
+        vcache_ent* nonnull e = &vcache[(hh ^ (hh >> 7)) & (VC_N - 1)];
+        if (e->gen == var_gen && e->scope == s && e->hash == hh && e->v &&
+            strcmp(e->v->name, name) == 0)
+                return e->v;
+        for (var_scope* q = s; q; q = q->parent) {
+                var* nullable v = var_find_local_raw(q, name);
+                if (v) {
+                        *e = (vcache_ent){s, v, hh, var_gen};
                         return v;
+                }
         }
         return NULL;
 }
@@ -504,6 +535,7 @@ var* nonnull var_create(var_scope* nonnull s, const char* nonnull name)
         v->next = s->buckets[h];
         s->buckets[h] = v;
         s->count++;
+        var_bump(); /* a new binding may shadow a cached one */
         return v;
 }
 
@@ -546,6 +578,7 @@ void var_remove(var_scope* nullable s, const char* nonnull name)
                                 s->cache = NULL;
                         var_free(v);
                         s->count--;
+                        var_bump(); /* a cached binding was removed */
                         return;
                 }
                 pp = &(*pp)->next;
