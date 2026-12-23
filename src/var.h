@@ -56,7 +56,8 @@ typedef struct var {
         size_t assoc_cap;
         int attrs;
         int assigned;     /* array/assoc got a compound assignment */
-        unsigned long id; /* unique per var, guards stale pointers */
+        unsigned long id;   /* unique per var, guards stale pointers */
+        unsigned long hash; /* hash_str(name): compare before strcmp */
         struct var* nullable next;
 } var;
 
@@ -72,6 +73,8 @@ typedef struct var_scope {
 
 var_scope* nonnull scope_new(var_scope* nullable parent);
 void scope_free(var_scope* nullable s);
+/* monotonically increasing: changes whenever a var* may become stale */
+unsigned long var_generation(void);
 
 var* nullable var_find(var_scope* nullable s, const char* nonnull name);     /* follows namerefs */
 var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name); /* does not follow */

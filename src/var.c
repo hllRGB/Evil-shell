@@ -15,7 +15,7 @@ static unsigned long hash_str(const char* nonnull s)
  * Entries are valid only while their generation matches.  Every operation
  * that can change which var* a name resolves to (creation, removal, scope
  * free) bumps the generation, lazily invalidating the whole table. */
-#define VC_N 8
+#define VC_N 64
 
 typedef struct {
         var_scope* nullable scope; /* start of the lookup chain */
@@ -30,6 +30,11 @@ static unsigned long var_gen = 1; /* 0 is never valid */
 static void var_bump(void)
 {
         var_gen++;
+}
+
+unsigned long var_generation(void)
+{
+        return var_gen;
 }
 
 /* ---- sparse tail of indexed arrays (indices >= V_DENSE_MAX) ---- */
@@ -368,21 +373,30 @@ void scope_free(var_scope* nullable s)
         free(s);
 }
 
-var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name)
+/* find NAME in one scope; HH is hash_str(NAME), computed once by the caller
+ * so a scope-chain walk does not re-hash at every level */
+static var* nullable var_find_local_hashed(var_scope* nullable s, const char* nonnull name,
+                                          unsigned long hh)
 {
         if (!s)
                 return NULL;
-        unsigned long hh = hash_str(name);
         if (s->cache && s->cache_hash == hh && strcmp(s->cache->name, name) == 0)
                 return s->cache;
         unsigned long h = hh % s->nbuckets;
         for (var* nullable v = s->buckets[h]; v; v = v->next)
-                if (strcmp(v->name, name) == 0) {
+                if (v->hash == hh && strcmp(v->name, name) == 0) {
                         s->cache = v;
                         s->cache_hash = hh;
                         return v;
                 }
         return NULL;
+}
+
+var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name)
+{
+        if (!s)
+                return NULL;
+        return var_find_local_hashed(s, name, hash_str(name));
 }
 
 var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name)
@@ -395,7 +409,7 @@ var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name)
             strcmp(e->v->name, name) == 0)
                 return e->v;
         for (var_scope* q = s; q; q = q->parent) {
-                var* nullable v = var_find_local_raw(q, name);
+                var* nullable v = var_find_local_hashed(q, name, hh);
                 if (v) {
                         *e = (vcache_ent){s, v, hh, var_gen};
                         return v;
@@ -518,14 +532,16 @@ static unsigned long var_id_counter;
 
 var* nonnull var_create(var_scope* nonnull s, const char* nonnull name)
 {
+        unsigned long hh = hash_str(name);
         /* raw: a nameref already present in s is the variable to return,
          * not its target in some other scope */
-        var* nullable v = var_find_local_raw(s, name);
+        var* nullable v = var_find_local_hashed(s, name, hh);
         if (v)
                 return v;
-        unsigned long h = hash_str(name) % s->nbuckets;
+        unsigned long h = hh % s->nbuckets;
         v = xcalloc(1, sizeof(*v));
         v->name = xstrdup(name);
+        v->hash = hh;
         v->id = ++var_id_counter;
         v->next = s->buckets[h];
         s->buckets[h] = v;
@@ -563,10 +579,10 @@ void var_remove(var_scope* nullable s, const char* nonnull name)
 {
         if (!s)
                 return;
-        unsigned long h = hash_str(name) % s->nbuckets;
-        var* nullable* nonnull pp = &s->buckets[h];
+        unsigned long hh = hash_str(name);
+        var* nullable* nonnull pp = &s->buckets[hh % s->nbuckets];
         while (*pp) {
-                if (strcmp((*pp)->name, name) == 0) {
+                if ((*pp)->hash == hh && strcmp((*pp)->name, name) == 0) {
                         var* nullable v = *pp;
                         *pp = v->next;
                         if (s->cache == v)
