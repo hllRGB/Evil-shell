@@ -353,6 +353,7 @@ static void var_free(var* nonnull v)
                 free(v->assoc[i].val);
         }
         free(v->assoc);
+        free(v->assoc_hash);
         free(v);
 }
 
@@ -632,13 +633,9 @@ void var_array_set(var* nonnull v, size_t idx, const char* nonnull val)
                 char* nullable old = v->value;
                 if (v->attrs & V_ASSOC) {
                         /* the assoc contents are replaced: free them now */
-                        for (size_t i = 0; i < v->assoc_len; i++) {
-                                free(v->assoc[i].key);
-                                free(v->assoc[i].val);
-                        }
+                        var_assoc_clear(v);
                         free(v->assoc);
                         v->assoc = NULL;
-                        v->assoc_len = 0;
                         v->assoc_cap = 0;
                 }
                 v->attrs |= V_ARRAY;
@@ -669,12 +666,82 @@ void var_array_set(var* nonnull v, size_t idx, const char* nonnull val)
         v->array[idx] = xstrdup(val);
 }
 
+/* ---- associative array hash index (the array order is canonical) ---- */
+
+/* slot of KEY: the existing entry or the first empty one */
+static size_t assoc_hash_slot(const var* nonnull v, const char* nonnull key)
+{
+        size_t i = hash_str(key) & (v->assoc_hcap - 1);
+        while (v->assoc_hash[i]) {
+                size_t e = v->assoc_hash[i] - 1;
+                if (!strcmp(v->assoc[e].key, key))
+                        return i;
+                i = (i + 1) & (v->assoc_hcap - 1);
+        }
+        return i;
+}
+
+static void assoc_hash_rebuild(var* nonnull v)
+{
+        size_t ncap = 16;
+        while (ncap < v->assoc_len * 2)
+                ncap *= 2;
+        free(v->assoc_hash);
+        v->assoc_hash = xcalloc(ncap, sizeof(*v->assoc_hash));
+        v->assoc_hcap = ncap;
+        for (size_t i = 0; i < v->assoc_len; i++)
+                v->assoc_hash[assoc_hash_slot(v, v->assoc[i].key)] = i + 1;
+}
+
 char* nullable var_assoc_get(var* nonnull v, const char* nonnull key)
 {
+        if (v->assoc_hash) {
+                size_t i = assoc_hash_slot(v, key);
+                if (!v->assoc_hash[i])
+                        return NULL;
+                return v->assoc[v->assoc_hash[i] - 1].val;
+        }
         for (size_t i = 0; i < v->assoc_len; i++)
                 if (strcmp(v->assoc[i].key, key) == 0)
                         return v->assoc[i].val;
         return NULL;
+}
+
+void var_assoc_clear(var* nonnull v)
+{
+        for (size_t i = 0; i < v->assoc_len; i++) {
+                free(v->assoc[i].key);
+                free(v->assoc[i].val);
+        }
+        v->assoc_len = 0;
+        free(v->assoc_hash);
+        v->assoc_hash = NULL;
+        v->assoc_hcap = 0;
+}
+
+void var_assoc_remove(var* nonnull v, const char* nonnull key)
+{
+        size_t at = SIZE_MAX;
+        if (v->assoc_hash) {
+                size_t i = assoc_hash_slot(v, key);
+                if (v->assoc_hash[i])
+                        at = v->assoc_hash[i] - 1;
+        } else {
+                for (size_t i = 0; i < v->assoc_len; i++)
+                        if (!strcmp(v->assoc[i].key, key)) {
+                                at = i;
+                                break;
+                        }
+        }
+        if (at == SIZE_MAX)
+                return;
+        free(v->assoc[at].key);
+        free(v->assoc[at].val);
+        memmove(&v->assoc[at], &v->assoc[at + 1],
+                (v->assoc_len - at - 1) * sizeof(*v->assoc));
+        v->assoc_len--;
+        if (v->assoc_hash)
+                assoc_hash_rebuild(v);
 }
 
 /* bash's attribute letters, in bash's order (a A f i n r t x c l u) */
@@ -729,11 +796,21 @@ void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull 
                 v->attrs |= V_ASSOC;
                 v->attrs &= ~V_ARRAY;
         }
-        for (size_t i = 0; i < v->assoc_len; i++) {
-                if (strcmp(v->assoc[i].key, key) == 0) {
-                        free(v->assoc[i].val);
-                        v->assoc[i].val = xstrdup(val);
+        if (v->assoc_hash) {
+                size_t i = assoc_hash_slot(v, key);
+                if (v->assoc_hash[i]) {
+                        size_t e = v->assoc_hash[i] - 1;
+                        free(v->assoc[e].val);
+                        v->assoc[e].val = xstrdup(val);
                         return;
+                }
+        } else {
+                for (size_t i = 0; i < v->assoc_len; i++) {
+                        if (strcmp(v->assoc[i].key, key) == 0) {
+                                free(v->assoc[i].val);
+                                v->assoc[i].val = xstrdup(val);
+                                return;
+                        }
                 }
         }
         if (v->assoc_len == v->assoc_cap) {
@@ -743,6 +820,10 @@ void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull 
         v->assoc[v->assoc_len].key = xstrdup(key);
         v->assoc[v->assoc_len].val = xstrdup(val);
         v->assoc_len++;
+        if (!v->assoc_hash || v->assoc_len * 2 >= v->assoc_hcap)
+                assoc_hash_rebuild(v);
+        else
+                v->assoc_hash[assoc_hash_slot(v, key)] = v->assoc_len;
 }
 
 void var_clear(var* nonnull v)
@@ -756,12 +837,8 @@ void var_clear(var* nonnull v)
         v->array_len = 0;
         sparse_free(v->sparse);
         v->sparse = NULL;
-        for (size_t i = 0; i < v->assoc_len; i++) {
-                free(v->assoc[i].key);
-                free(v->assoc[i].val);
-        }
+        var_assoc_clear(v);
         free(v->assoc);
         v->assoc = NULL;
-        v->assoc_len = 0;
         v->assoc_cap = 0;
 }

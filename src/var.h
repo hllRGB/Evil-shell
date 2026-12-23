@@ -53,6 +53,8 @@ typedef struct var {
         assoc_kv* nullable assoc;    /* associative array */
         size_t assoc_len;
         size_t assoc_cap;
+        size_t* nullable assoc_hash; /* key -> index+1, open addressing */
+        size_t assoc_hcap;
         int attrs;
         int assigned;     /* array/assoc got a compound assignment */
         unsigned long id;   /* unique per var, guards stale pointers */
@@ -114,6 +116,10 @@ int var_array_iter_next(var_array_iter* nonnull it, intmax_t* nonnull idx,
                         char* nonnull* nonnull val);
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val);
 char* nullable var_assoc_get(var* nonnull v, const char* nonnull key);
+/* remove every element (attributes are kept) */
+void var_assoc_clear(var* nonnull v);
+/* remove one element by key */
+void var_assoc_remove(var* nonnull v, const char* nonnull key);
 /* bash's attribute letters, in bash's order (aAf(inrtxclu) */
 void var_attr_letters(int attrs, char* nonnull buf, size_t n);
 void var_clear(var* nonnull v);

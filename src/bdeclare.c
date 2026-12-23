@@ -921,16 +921,7 @@ static int unset_element(shell* nonnull sh, var* nonnull v, const char* nonnull 
                 var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
                 char* nonnull subexp = expand_to_string(sh, sub);
-                for (size_t i = 0; i < v->assoc_len; i++) {
-                        if (!strcmp(v->assoc[i].key, subexp)) {
-                                free(v->assoc[i].key);
-                                free(v->assoc[i].val);
-                                memmove(&v->assoc[i], &v->assoc[i + 1],
-                                        (v->assoc_len - i - 1) * sizeof(*v->assoc));
-                                v->assoc_len--;
-                                break;
-                        }
-                }
+                var_assoc_remove(v, subexp);
                 free(subexp);
         } else {
                 int err = 0;
