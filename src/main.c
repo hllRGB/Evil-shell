@@ -251,17 +251,18 @@ int main(int argc, char* nullable* nonnull argv)
                 int on = a[0] == '-';
                 for (char* nonnull q = a + 1; *q; q++) {
                         char c = *q;
-                        if (c == 'c' || c == 's' || c == 'i' || c == 'l') {
-                                if (!on)
-                                        continue;
+                        /* bash ignores the sign for -c/-s/-l (parse_shell_options) */
+                        if (c == 'c' || c == 's' || c == 'l') {
                                 if (c == 'c')
                                         cmd_string = 1;
                                 else if (c == 's')
                                         force_stdin = 1;
-                                else if (c == 'i')
-                                        interactive = 1;
                                 else
                                         login = 1;
+                                continue;
+                        }
+                        if (c == 'i') {
+                                interactive = on;
                                 continue;
                         }
                         if (c == 'r') {
@@ -285,7 +286,8 @@ int main(int argc, char* nullable* nonnull argv)
                         }
                         char opt[3] = {on ? '-' : '+', c, 0};
                         char* nullable setargs[2] = {(char*)"set", opt};
-                        sh_run_builtin_argv(&sh, 2, setargs);
+                        if (sh_run_builtin_argv(&sh, 2, setargs) != 0)
+                                return 2; /* bash: invalid option is a usage error */
                 }
         }
 

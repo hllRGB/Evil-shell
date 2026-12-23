@@ -1385,6 +1385,10 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== invocation: option parsing"
+( $BASH +c 'echo plus-c'; echo "st=$?" )
+( $BASH -c -z 'echo z'; echo "st=$?" )
+
 echo "== cd: logical path edge cases =="
 ( cd /tmp; d=$(mktemp -d); cd "$d"; rmdir "$d"; pwd; echo "st=$?" )
 ( d=$(mktemp -d); cd "$d"; rmdir "$d"; cd /tmp; echo "$(basename "$OLDPWD")"; echo "st=$?" )
