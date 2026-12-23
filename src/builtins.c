@@ -1506,6 +1506,20 @@ void sh_reaped_add(shell* nonnull sh, pid_t pid, int st)
         sh->js.nreaped++;
 }
 
+/* a wait argument that is not a %job must be a pid: all digits */
+static int wait_pid_arg(const char* nonnull s, pid_t* nonnull out)
+{
+        if (!*s)
+                return 0;
+        char* end = NULL;
+        errno = 0;
+        long v = strtol(s, &end, 10);
+        if (errno || end == s || *end || v < 0)
+                return 0;
+        *out = (pid_t)v;
+        return 1;
+}
+
 int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int status = 0;
@@ -1550,7 +1564,11 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 }
                                 ids[nids++] = j->pid;
                         } else {
-                                ids[nids++] = (pid_t)atoi(argv[k]);
+                                if (!wait_pid_arg(argv[k], &ids[nids])) {
+                                        warnx_("wait: `%s': not a pid or valid job spec", argv[k]);
+                                        return 127;
+                                }
+                                nids++;
                         }
                 }
                 for (;;) {
@@ -1634,8 +1652,10 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 continue;
                         }
                         pid = j->pid;
-                } else {
-                        pid = (pid_t)atoi(argv[i]);
+                } else if (!wait_pid_arg(argv[i], &pid)) {
+                        warnx_("wait: `%s': not a pid or valid job spec", argv[i]);
+                        status = 1; /* bash: plain wait reports 1 here */
+                        continue;
                 }
                 job* nullable dj = job_by_pid(sh, pid);
                 if (dj && dj->done) {
@@ -1653,7 +1673,10 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 if (waitpid(pid, &st, 0) < 0) {
-                        warnx_("wait: %d: %s", (int)pid, strerror(errno));
+                        if (errno == ECHILD)
+                                warnx_("wait: pid %d is not a child of this shell", (int)pid);
+                        else
+                                warnx_("wait: %d: %s", (int)pid, strerror(errno));
                         status = 127;
                         continue;
                 }
