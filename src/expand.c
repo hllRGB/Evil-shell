@@ -406,7 +406,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         /* bash initializes the BASH_ARGC/BASH_ARGV main frame lazily on the
          * first top-level read when extdebug is off */
         if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
-            !sh->shopts.extdebug && sh->cf.func_depth == 0 && !sh->args_seeded)
+            !sh->shopts.extdebug && sh->cf.func_depth == 0 && !sh->cf.args_seeded)
                 sh_args_init(sh);
         if (sub) {
                 if (!strcmp(sub, "@"))
@@ -2232,7 +2232,7 @@ static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonn
         if (sh->shopts.failglob) {
                 warnx_("no match: %s", pat);
                 sh->last_status = 1;
-                sh->expand_failed = 1;
+                sh->ec.expand_failed = 1;
         } else if (sh->shopts.nullglob) {
                 /* nothing */
         } else {

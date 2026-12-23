@@ -85,6 +85,7 @@ typedef struct shell_options {
         int noexec, allexport, posix, monitor, notify;
         int onecmd, noclobber, physical, errtrace, functrace;
         int pipefail;
+        sh_opt_save* nullable saves; /* undo log for `local -' */
 } shell_options;
 
 enum {
@@ -137,6 +138,8 @@ typedef struct exec_ctx {
         int* nullable procsub_fds; /* process-substitution fds */
         int procsub_n;
         int procsub_cap;
+        int expand_failed; /* failglob: abandon the current command */
+        int pipe_amp;      /* |&: dup 2>&1 after command redirections */
 } exec_ctx;
 
 /* a child that was reaped; `wait PID' can be repeated */
@@ -165,6 +168,7 @@ typedef struct call_frame {
         const char* nullable funcname;
         int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
         int main_frames;       /* FUNCNAME 'main' frames currently pushed */
+        int args_seeded;       /* BASH_ARGC/BASH_ARGV main frame exists */
 } call_frame;
 
 /* shopt option state; builtins.c has the single name -> field table */
@@ -212,6 +216,20 @@ typedef struct exec_hooks {
                                         char* nullable* nonnull out);
 } exec_hooks;
 
+/* loop/exec nesting: cleared and restored at function and subshell boundaries */
+typedef struct nest_state {
+        int loop;
+        int exec;
+} nest_state;
+
+/* arena of the current input unit: where allocations go and how the unit
+ * releases them (flush into main or reset the temporary arena) */
+typedef struct arena_state {
+        arena* nullable cur;
+        int keep;
+        arena main; /* persistent arena for the top-level flow (flushed) */
+} arena_state;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -222,13 +240,12 @@ typedef struct shell {
 
         call_frame cf;
 
-        int loop_depth;
+        nest_state nest;
         int interactive;
         int in_subshell;
 
         /* exception and resume state */
         exception_state xs;
-        int exec_depth; /* current exec nesting */
 
         func_entry* nullable functions;
         hashed_cmd* nullable hashed;
@@ -252,16 +269,12 @@ typedef struct shell {
 
         char* nullable last_arg;
         getopts_state getopts;
-        int expand_failed;          /* failglob: abandon the current command */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
-        int args_seeded;            /* BASH_ARGC/BASH_ARGV main frame exists */
         int debug_case;             /* EVIL_DEBUG_CASE: trace case matching */
         int debug_ast;              /* EVIL_DUMP_AST: dump every parsed AST */
-        int pipe_amp_pending;       /* |&: dup 2>&1 after command redirections */
         job_state js;
         pid_t shell_pgid;
         int tty_fd;
-        sh_opt_save* nullable opt_saves;
 
         /* reader/parser state (input stack, lines, input mode) */
         parser_state ps;
@@ -269,9 +282,7 @@ typedef struct shell {
         /* misc runtime state */
         int subst_status;
         var_scope* nullable function_scope;
-        arena* nullable cur_arena;
-        int arena_keep;
-        arena main_arena; /* persistent arena for the top-level flow (flushed) */
+        arena_state ar;
 } shell;
 
 /* implemented in exec.c: print error and abort current command */

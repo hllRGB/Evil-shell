@@ -745,10 +745,10 @@ static int loop_count(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                 idx++;
         if (idx >= argc)
                 return 1;
-        if (argc - idx > 1 && sh->loop_depth > 0) {
+        if (argc - idx > 1 && sh->nest.loop > 0) {
                 /* bash's no_args(): abandon the loop with EX_BADUSAGE */
                 warnx_("%s: too many arguments", name);
-                sh_throw(sh, EXN_BREAK, 2, sh->loop_depth);
+                sh_throw(sh, EXN_BREAK, 2, sh->nest.loop);
         }
         const char* nonnull a = argv[idx];
         char* nullable end = NULL;
@@ -761,7 +761,7 @@ static int loop_count(shell* nonnull sh, int argc, char* nullable* nonnull argv,
         if (v <= 0) {
                 warnx_("%s: %s: loop count out of range", name, a);
                 *code = 1;
-                return sh->loop_depth > 0 ? sh->loop_depth : 1;
+                return sh->nest.loop > 0 ? sh->nest.loop : 1;
         }
         return (int)v;
 }
@@ -770,11 +770,11 @@ int bi_break(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int code;
         int n = loop_count(sh, argc, argv, "break", &code);
-        if (sh->loop_depth == 0) {
+        if (sh->nest.loop == 0) {
                 warnx_("break: only meaningful in a `for', `while', or `until' loop");
                 return 0;
         }
-        sh_throw(sh, EXN_BREAK, code, code ? sh->loop_depth : n);
+        sh_throw(sh, EXN_BREAK, code, code ? sh->nest.loop : n);
         return 0;
 }
 
@@ -782,13 +782,13 @@ int bi_continue(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int code;
         int n = loop_count(sh, argc, argv, "continue", &code);
-        if (sh->loop_depth == 0) {
+        if (sh->nest.loop == 0) {
                 warnx_("continue: only meaningful in a `for', `while', or `until' loop");
                 return 0;
         }
         if (code) {
                 /* loop count out of range: bash breaks all loops */
-                sh_throw(sh, EXN_BREAK, 1, sh->loop_depth);
+                sh_throw(sh, EXN_BREAK, 1, sh->nest.loop);
         }
         sh_throw(sh, EXN_CONTINUE, 0, n);
         return 0;
@@ -1246,7 +1246,7 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (action == 1) {
                         *p = 1;
-                        if (p == &sh->shopts.extdebug && !sh->args_seeded)
+                        if (p == &sh->shopts.extdebug && !sh->cf.args_seeded)
                                 sh_args_init(sh); /* bash seeds the main frame */
                 } else if (action == 2) {
                         *p = 0;

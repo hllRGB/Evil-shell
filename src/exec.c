@@ -450,7 +450,7 @@ static void reset_subshell(shell* nonnull sh)
                         sh->ts.traps[i].reset = 1;
         /* the job list stays visible (`jobs' in a subshell lists it, like
          * bash), but those processes are not children: waitpid fails */
-        sh->loop_depth = 0;
+        sh->nest.loop = 0;
         /* BASH_SUBSHELL counts the subshell nesting level */
         var* nonnull sv = var_set(sh->globals, "BASH_SUBSHELL");
         int lvl = sv->value ? atoi(sv->value) : 0;
@@ -837,15 +837,15 @@ void sh_save_options(shell* nonnull sh)
         s->pipefail = sh->opts.pipefail;
         s->onecmd = sh->opts.onecmd;
         s->posix = sh->opts.posix;
-        s->next = sh->opt_saves;
-        sh->opt_saves = s;
+        s->next = sh->opts.saves;
+        sh->opts.saves = s;
 }
 
 void sh_restore_options(shell* nonnull sh)
 {
-        while (sh->opt_saves && sh->opt_saves->depth >= sh->cf.func_depth) {
-                sh_opt_save* nullable s = sh->opt_saves;
-                sh->opt_saves = s->next;
+        while (sh->opts.saves && sh->opts.saves->depth >= sh->cf.func_depth) {
+                sh_opt_save* nullable s = sh->opts.saves;
+                sh->opts.saves = s->next;
                 sh->opts.errexit = s->errexit;
                 sh->opts.errtrace = s->errtrace;
                 sh->opts.nounset = s->nounset;
@@ -1088,9 +1088,9 @@ static char* nullable expand_redirect_target(shell* nonnull sh, word* nonnull w,
                 flags |= XF_SPLIT | XF_GLOB;
         for (word* nullable alt = w; alt; alt = alt->alt_next)
                 expand_word_ir(sh, alt, flags, &v);
-        if (sh->expand_failed) {
+        if (sh->ec.expand_failed) {
                 /* failglob: let the caller abandon the command silently */
-                sh->expand_failed = 0;
+                sh->ec.expand_failed = 0;
                 sv_free(&v);
                 return NULL;
         }
@@ -1885,7 +1885,7 @@ static func_entry* nonnull define_function(shell* nonnull sh, const char* nonnul
         if (!src || !*src)
                 src = sh->cf.argv0; /* -c functions come from $0 (bash) */
         f->source = xstrdup(src ? src : "");
-        sh->arena_keep = 1;
+        sh->ar.keep = 1;
         return f;
 }
 
@@ -1990,7 +1990,7 @@ void sh_args_init(shell* nonnull sh)
         snprintf(abuf, sizeof(abuf), "%d", sh->cf.argc);
         arr_push(sh, "BASH_ARGC", abuf);
         args_push(sh, sh->cf.argc, sh->cf.argv);
-        sh->args_seeded = 1;
+        sh->cf.args_seeded = 1;
 }
 
 /* restore positional parameters saved around a function/source/trap; an
@@ -2019,7 +2019,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         size_t save_acap = sh->cf.argv_alloc_len;
         var_scope* nonnull save_scope = sh->scope;
         var_scope* nullable save_fscope = sh->function_scope;
-        int save_loop = sh->loop_depth;
+        int save_loop = sh->nest.loop;
         const char* nullable save_fn = sh->cf.funcname;
         /* a function with its own OPTIND must not disturb the caller's
          * getopts state (bash restores it on return) */
@@ -2043,13 +2043,13 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         sh->scope = fnscope;
         sh->function_scope = fnscope;
         sh->cf.func_depth++;
-        sh->loop_depth = 0;
+        sh->nest.loop = 0;
         sh->cf.funcname = fn->name;
 
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int pmark = procsub_mark(sh);
@@ -2058,7 +2058,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         if (fn->redirs) {
                 if (apply_redirects(sh, fn->redirs, &fsv) < 0) {
                         sh->xs.exn = f.prev;
-                        sh->loop_depth = save_loop;
+                        sh->nest.loop = save_loop;
                         sh->cf.funcname = save_fn;
                         sh_restore_options(sh);
                         sh->cf.func_depth--;
@@ -2102,7 +2102,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 st = exec_command(sh, fn->body);
         } else {
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 fsaved = 0;
                 if (sh->xs.exn_kind == EXN_RETURN) {
@@ -2110,7 +2110,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         sh->xs.exn_kind = EXN_NONE; /* handled by this frame */
                 } else {
                         sh->xs.exn = f.prev;
-                        sh->loop_depth = save_loop;
+                        sh->nest.loop = save_loop;
                         sh->cf.funcname = save_fn;
                         sh_restore_options(sh);
                         sh->cf.func_depth--;
@@ -2152,7 +2152,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 sh->ts.in_trap = 0;
         }
 
-        sh->loop_depth = save_loop;
+        sh->nest.loop = save_loop;
         sh->cf.funcname = save_fn;
         sh_restore_options(sh);
         sh->cf.func_depth--;
@@ -2437,10 +2437,10 @@ static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* non
                 restore_fds(&sv);
                 return 1;
         }
-        if (sh->pipe_amp_pending) {
+        if (sh->ec.pipe_amp) {
                 /* |& redirects stderr after the command's own redirections */
                 dup2(1, 2);
-                sh->pipe_amp_pending = 0;
+                sh->ec.pipe_amp = 0;
         }
         if (!is_exec && redirs) {
                 save_stack_push(&sv);
@@ -2604,7 +2604,7 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                                 if (fds[0] != 0 && fds[0] != 1)
                                         close(fds[0]);
                                 if (c->u.pipeline.pipe_amp[i])
-                                        sh->pipe_amp_pending = 1;
+                                        sh->ec.pipe_amp = 1;
                         }
                         child_run(sh, c->u.pipeline.cmds[i], -1, -1);
                 }
@@ -2657,7 +2657,7 @@ static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int st;
@@ -2665,7 +2665,7 @@ static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
                 st = exec_command(sh, c);
         } else {
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 sh->xs.exn = f.prev;
                 if (sh->xs.exn_kind != EXN_ARITH && sh->xs.exn_kind != EXN_ABORT)
@@ -2683,7 +2683,7 @@ static int exec_cond(shell* nonnull sh, command* nonnull c)
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int save_ei = sh->xs.errexit_ignore++;
@@ -2718,7 +2718,7 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int save_ei = sh->xs.errexit_ignore;
@@ -2730,20 +2730,20 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
                                   : exec_command(sh, body);
         } else {
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 sh->xs.errexit_ignore = save_ei;
                 if (sh->xs.exn_kind == EXN_BREAK) {
                         /* break N with fewer than N loops breaks out of all of
                          * them and continues after the outermost one */
-                        if (--sh->xs.exn_count > 0 && sh->loop_depth > 1) {
+                        if (--sh->xs.exn_count > 0 && sh->nest.loop > 1) {
                                 sh->xs.exn = f.prev;
                                 rethrow(sh);
                         }
                         *st = sh->xs.exn_code; /* break/continue status (bash) */
                         res = 1;
                 } else if (sh->xs.exn_kind == EXN_CONTINUE) {
-                        if (--sh->xs.exn_count > 0 && sh->loop_depth > 1) {
+                        if (--sh->xs.exn_count > 0 && sh->nest.loop > 1) {
                                 sh->xs.exn = f.prev;
                                 rethrow(sh);
                         }
@@ -2766,10 +2766,10 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                 /* the condition is part of the loop: break/continue work
                  * there too (bash increments loop_level for the test) */
                 int cs = 0;
-                int save_ld1 = sh->loop_depth;
-                sh->loop_depth++;
+                int save_ld1 = sh->nest.loop;
+                sh->nest.loop++;
                 int lr = run_loop_body(sh, c->u.loop.cond, &cs, 1);
-                sh->loop_depth = save_ld1; /* a rethrow skips the decrement */
+                sh->nest.loop = save_ld1; /* a rethrow skips the decrement */
                 if (lr == 1)
                         break;
                 if (until ? (cs == 0) : (cs != 0))
@@ -2778,10 +2778,10 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                         continue; /* continue in the test skips the body (bash) */
                 if (!c->u.loop.body)
                         continue;
-                int save_ld2 = sh->loop_depth;
-                sh->loop_depth++;
+                int save_ld2 = sh->nest.loop;
+                sh->nest.loop++;
                 lr = run_loop_body(sh, c->u.loop.body, &st, 0);
-                sh->loop_depth = save_ld2;
+                sh->nest.loop = save_ld2;
                 if (lr == 1)
                         break;
         }
@@ -2899,10 +2899,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                         break;
                         }
                         if (c->u.for_cmd.body) {
-                                int save_ld3 = sh->loop_depth;
-                                sh->loop_depth++;
+                                int save_ld3 = sh->nest.loop;
+                                sh->nest.loop++;
                                 int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                                sh->loop_depth = save_ld3;
+                                sh->nest.loop = save_ld3;
                                 if (brk == 1)
                                         break;
                         }
@@ -2989,10 +2989,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                         : xstrdup("");
                         if (!c->u.for_cmd.body)
                                 continue;
-                        int save_ld4 = sh->loop_depth;
-                        sh->loop_depth++;
+                        int save_ld4 = sh->nest.loop;
+                        sh->nest.loop++;
                         int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                        sh->loop_depth = save_ld4;
+                        sh->nest.loop = save_ld4;
                         if (brk == 1)
                                 break;
                 }
@@ -3011,10 +3011,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 lv->value = xstrdup(words.v[i]);
                 if (!c->u.for_cmd.body)
                         continue;
-                int save_ld5 = sh->loop_depth;
-                sh->loop_depth++;
+                int save_ld5 = sh->nest.loop;
+                sh->nest.loop++;
                 int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                sh->loop_depth = save_ld5;
+                sh->nest.loop = save_ld5;
                 if (brk == 1)
                         break;
         }
@@ -3408,18 +3408,18 @@ int exec_command(shell* nonnull sh, command* nullable c)
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
-                if (sh->exec_depth > sh->ps.nest_max)
+                if (sh->nest.exec > sh->ps.nest_max)
                         sh_error(sh, 1, "maximum nesting level (%d) exceeded", sh->ps.nest_max);
-                sh->exec_depth++;
+                sh->nest.exec++;
                 st = exec_node_inner(sh, c);
-                sh->exec_depth--;
+                sh->nest.exec--;
         } else {
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 sh->xs.exn = f.prev;
                 rethrow(sh);
@@ -3468,14 +3468,14 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, left);
         } else {
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 sh->xs.exn = f.prev;
                 if (!((sh->xs.exn_kind == EXN_ARITH && sh->xs.resume_top) ||
@@ -3765,9 +3765,9 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 fflush(stderr);
         }
 
-        if (sh->expand_failed) {
+        if (sh->ec.expand_failed) {
                 /* failglob: the command is not executed (bash) */
-                sh->expand_failed = 0;
+                sh->ec.expand_failed = 0;
                 sv_free(&words);
                 free_assigns(assigns);
                 free_array_items(arrays);
@@ -4076,12 +4076,12 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 arena_init(&local);
                 a = &local;
         }
-        int save_keep = sh->arena_keep;
-        arena* nullable save_arena = sh->cur_arena;
+        int save_keep = sh->ar.keep;
+        arena* nullable save_arena = sh->ar.cur;
         int save_resume = sh->xs.resume_top;
         int save_abort = sh->xs.resume_abort;
-        sh->cur_arena = a;
-        sh->arena_keep = 0;
+        sh->ar.cur = a;
+        sh->ar.keep = 0;
         sh->xs.resume_top = resume_mode >= 1;
         sh->xs.resume_abort = resume_mode >= 2;
 
@@ -4169,7 +4169,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         st = exec_command(sh, c);
                 }
         }
-        if (sh->arena_keep) {
+        if (sh->ar.keep) {
                 /* function bodies point into this arena: never free it.
                  * For the reused arena, abandon the old blocks (still alive)
                  * and start fresh so a later flush cannot free them. */
@@ -4180,8 +4180,8 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
         } else {
                 arena_destroy(a);
         }
-        sh->cur_arena = save_arena;
-        sh->arena_keep = save_keep;
+        sh->ar.cur = save_arena;
+        sh->ar.keep = save_keep;
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
         return st;
@@ -4200,7 +4200,7 @@ static int exec_text_at(shell* nonnull sh, const char* nonnull text, int line_ba
 int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_mode)
 {
         int base = sh->ps.current_line > 0 ? sh->ps.current_line : 1;
-        return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, base);
+        return exec_text_core_arena(sh, text, &sh->ar.main, resume_mode ? 2 : 0, base);
 }
 
 int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level)
@@ -4208,7 +4208,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int status = 0;
@@ -4224,7 +4224,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
                 }
         } else {
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 switch (sh->xs.exn_kind) {
                 case EXN_EXIT:
@@ -4293,20 +4293,20 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
          * enclosing command is still executing from */
         int top = sh->xs.exn == NULL;
         arena local;
-        arena* nonnull a = &sh->main_arena;
+        arena* nonnull a = &sh->ar.main;
         if (!top) {
                 arena_init(&local);
                 a = &local;
         }
-        int save_keep = sh->arena_keep;
-        arena* nullable save_arena = sh->cur_arena;
-        sh->cur_arena = a;
-        sh->arena_keep = 0;
+        int save_keep = sh->ar.keep;
+        arena* nullable save_arena = sh->ar.cur;
+        sh->ar.cur = a;
+        sh->ar.keep = 0;
 
         exn_frame f;
         f.prev = sh->xs.exn;
         f.redir_depth = g_save_n;
-        f.exec_depth = sh->exec_depth;
+        f.exec_depth = sh->nest.exec;
         f.in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = &f;
         int save_resume = sh->xs.resume_top;
@@ -4375,7 +4375,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         *pos += used_last;
                 }
                 unwind_redirects(f.redir_depth);
-                sh->exec_depth = f.exec_depth;
+                sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 switch (sh->xs.exn_kind) {
                 case EXN_EXIT:
@@ -4398,15 +4398,15 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         free(subs.v);
         free(subs.hash);
         if (top) {
-                if (sh->arena_keep)
-                        stinit(&sh->main_arena); /* function bodies live on */
+                if (sh->ar.keep)
+                        stinit(&sh->ar.main); /* function bodies live on */
                 else
-                        arena_reset(&sh->main_arena);
-        } else if (!sh->arena_keep) {
+                        arena_reset(&sh->ar.main);
+        } else if (!sh->ar.keep) {
                 arena_destroy(&local);
         }
-        sh->cur_arena = save_arena;
-        sh->arena_keep = save_keep;
+        sh->ar.cur = save_arena;
+        sh->ar.keep = save_keep;
         return st;
 }
 
@@ -4590,7 +4590,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->hooks.cmdsub_ast = cmd_substitute_ast;
         sh->hooks.spawn_ast = spawn_ast_subshell;
         sh->hooks.run_ast_capture = run_ast_capture;
-        stinit(&sh->main_arena);
+        stinit(&sh->ar.main);
         sh->shopts.globskipdots = 1; /* bash default */
         sh->opts.braceexpand = 1;    /* bash default */
         sh->opts.hashall = 1;        /* bash default */
