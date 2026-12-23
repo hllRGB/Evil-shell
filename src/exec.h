@@ -17,7 +17,6 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
 int sh_run_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                 int bypass_functions);
 int sh_run_builtin_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv);
-char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);
 int sh_source(shell* nonnull sh, const char* nonnull path, int argc,
               char* nullable* nullable argv);
 void sh_run_exit_trap(shell* nonnull sh);
@@ -66,8 +65,6 @@ int sh_job_number(shell* nonnull sh, job* nonnull target);
 /* full job spec: %N, %+, %-, %%, %?str, %str */
 job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec);
 void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
-int sh_redirect_depth(void);
-void sh_unwind_redirects(int depth);
 int sh_job_bg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg(shell* nonnull sh, job* nonnull j);
 /* render a command AST back to text (used by declare -f and jobs) */

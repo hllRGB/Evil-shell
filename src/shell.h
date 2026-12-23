@@ -160,8 +160,6 @@ typedef struct call_frame {
         int argc;
         char* nullable* nullable argv_alloc; /* owned base of argv (NULL when borrowed) */
         size_t argv_alloc_len;               /* entries in argv_alloc, including the NULL */
-        char* nullable* nullable saved_argv;
-        int saved_argc;
         int func_depth;
         int source_depth;
         const char* nullable funcname;
@@ -207,10 +205,6 @@ typedef struct exception_state {
 
 /* hooks into exec.c (avoid header cycles) */
 typedef struct exec_hooks {
-        char* nonnull (*nullable cmdsub)(struct shell* nonnull sh, const char* nonnull text);
-        pid_t (*nullable spawn_text)(struct shell* nonnull sh, const char* nonnull text,
-                                     int in_fd, int out_fd);
-        int (*nullable run_text)(struct shell* nonnull sh, const char* nonnull text);
         char* nonnull (*nullable cmdsub_ast)(struct shell* nonnull sh, command* nonnull ast);
         pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
                                     int out_fd);

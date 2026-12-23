@@ -221,7 +221,6 @@ typedef struct parser {
         jmp_buf* nonnull jb_cur; /* current error target (usually &jb) */
         parse_error err;
         int no_error_output; /* speculative parse: record, do not print */
-        int line;
         int braceexpand;
         redirect * nullable * nullable hdq;
         size_t hdq_len;

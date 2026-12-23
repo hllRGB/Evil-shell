@@ -3950,11 +3950,6 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
         return r;
 }
 
-static char* nonnull cmd_substitute(shell* nonnull sh, const char* nonnull text)
-{
-        return capture_output(sh, text, NULL);
-}
-
 static char* nonnull cmd_substitute_ast(shell* nonnull sh, command* nonnull ast)
 {
         return capture_output(sh, NULL, ast);
@@ -4034,19 +4029,9 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
         return pid;
 }
 
-static pid_t spawn_text_subshell(shell* nonnull sh, const char* nonnull text, int in_fd, int out_fd)
-{
-        return spawn_subshell(sh, text, NULL, in_fd, out_fd);
-}
-
 static pid_t spawn_ast_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, int out_fd)
 {
         return spawn_subshell(sh, NULL, ast, in_fd, out_fd);
-}
-
-static int run_text_current(shell* nonnull sh, const char* nonnull text)
-{
-        return exec_text_core(sh, text);
 }
 
 /* set -t: run the top-level commands one at a time, stopping after the
@@ -4602,9 +4587,6 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->ps.nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
-        sh->hooks.cmdsub = cmd_substitute;
-        sh->hooks.spawn_text = spawn_text_subshell;
-        sh->hooks.run_text = run_text_current;
         sh->hooks.cmdsub_ast = cmd_substitute_ast;
         sh->hooks.spawn_ast = spawn_ast_subshell;
         sh->hooks.run_ast_capture = run_ast_capture;
@@ -4758,16 +4740,6 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 var_array_set(v, 4, "release");
                 var_array_set(v, 5, "x86_64-pc-linux-gnu");
         }
-}
-
-int sh_redirect_depth(void)
-{
-        return g_save_n;
-}
-
-void sh_unwind_redirects(int depth)
-{
-        unwind_redirects(depth);
 }
 
 char* nonnull sh_command_to_text(command* nullable c)
