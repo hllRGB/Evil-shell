@@ -149,7 +149,7 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
                 if (pg < 0)
                         pg = pid;
                 /* record it as a stopped job (once per process group) */
-                for (job* nullable j = sh->jobs; j; j = j->next)
+                for (job* nullable j = sh->js.jobs; j; j = j->next)
                         if (j->pgid == pg)
                                 return 128 + WSTOPSIG(st);
                 job* nonnull j = xcalloc(1, sizeof(*j));
@@ -157,8 +157,8 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
                 j->pgid = pg;
                 j->status = st;
                 j->stopped = 1;
-                j->next = sh->jobs;
-                sh->jobs = j;
+                j->next = sh->js.jobs;
+                sh->js.jobs = j;
                 return 128 + WSTOPSIG(st);
         }
         return status_from_wait(st);
@@ -333,25 +333,25 @@ job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec)
         if (*spec == '%')
                 spec++;
         if (!*spec)
-                return sh->jobs; /* %% */
+                return sh->js.jobs; /* %% */
         if (!strcmp(spec, "+") || !strcmp(spec, "%"))
-                return sh->jobs;
+                return sh->js.jobs;
         if (!strcmp(spec, "-")) {
-                if (!sh->jobs)
+                if (!sh->js.jobs)
                         return NULL;
                 /* with a single job, %- is that job (bash) */
-                return sh->jobs->next ? sh->jobs->next : sh->jobs;
+                return sh->js.jobs->next ? sh->js.jobs->next : sh->js.jobs;
         }
         if (*spec == '?') {
                 const char* nonnull s = spec + 1;
-                for (job* nullable j = sh->jobs; j; j = j->next)
+                for (job* nullable j = sh->js.jobs; j; j = j->next)
                         if (j->cmd && strstr(j->cmd, s))
                                 return j;
                 return NULL;
         }
         if (isdigit((unsigned char)*spec))
                 return sh_job_by_number(sh, atoi(spec));
-        for (job* nullable j = sh->jobs; j; j = j->next)
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
                 if (j->cmd && !strncmp(j->cmd, spec, strlen(spec)))
                         return j;
         return NULL;
@@ -361,11 +361,11 @@ job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec)
 job* nullable sh_job_by_number(shell* nonnull sh, int n)
 {
         int total = 0;
-        for (job* nullable j = sh->jobs; j; j = j->next)
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
                 total++;
         if (n < 1 || n > total)
                 return NULL;
-        job* nullable j = sh->jobs;
+        job* nullable j = sh->js.jobs;
         for (int k = 0; k < total - n; k++)
                 j = j->next;
         return j;
@@ -375,7 +375,7 @@ job* nullable sh_job_by_number(shell* nonnull sh, int n)
 int sh_job_number(shell* nonnull sh, job* nonnull target)
 {
         int total = 0, at = -1, k = 0;
-        for (job* nullable j = sh->jobs; j; j = j->next, k++) {
+        for (job* nullable j = sh->js.jobs; j; j = j->next, k++) {
                 total++;
                 if (j == target)
                         at = k;
@@ -391,8 +391,8 @@ static void add_job(shell* nonnull sh, pid_t pid, command* nullable c)
         if (j->pgid < 0)
                 j->pgid = pid;
         j->cmd = c ? command_to_text(c) : xstrdup("");
-        j->next = sh->jobs;
-        sh->jobs = j;
+        j->next = sh->js.jobs;
+        sh->js.jobs = j;
 }
 
 static void reset_child_signals(shell* nonnull sh)
@@ -3182,7 +3182,7 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
         snprintf(pv->value, 32, "%d", (int)pid);
 
         add_job(sh, pid, c->u.coproc.body);
-        sh->jobs->coproc_name = xstrdup(c->u.coproc.name);
+        sh->js.jobs->coproc_name = xstrdup(c->u.coproc.name);
         sh->last_bg_pid = pid;
         return 0;
 }

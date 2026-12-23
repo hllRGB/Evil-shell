@@ -125,6 +125,20 @@ typedef struct exec_ctx {
         int procsub_cap;
 } exec_ctx;
 
+/* a child that was reaped; `wait PID' can be repeated */
+typedef struct reaped_child {
+        int pid;
+        int status;
+} reaped_child;
+
+/* job control state */
+typedef struct job_state {
+        job* nullable jobs;
+        reaped_child* nullable reaped;
+        int nreaped;
+        int reaped_cap;
+} job_state;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -157,7 +171,6 @@ typedef struct shell {
         int exec_depth; /* current exec nesting */
 
         func_entry* nullable functions;
-        job* nullable jobs;
         hashed_cmd* nullable hashed;
 
         /* signal and trap state */
@@ -208,12 +221,7 @@ typedef struct shell {
         int shopt_localvar_unset;
         int shopt_cdable_vars;
         int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
-        /* statuses of reaped children, so `wait PID' can be repeated */
-        struct {
-                int pid;
-                int status;
-        } reaped[64];
-        int nreaped;
+        job_state js;
         int main_frames;   /* FUNCNAME 'main' frames currently pushed */
         int resume_top;    /* resume after arithmetic errors at top-level commands */
         int resume_abort;  /* ... and after assignment-abort errors (file units) */

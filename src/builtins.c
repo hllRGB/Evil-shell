@@ -1440,11 +1440,11 @@ int bi_jobs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
         }
         int total = 0;
-        for (job* nullable j = sh->jobs; j; j = j->next)
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
                 total++;
         job* nonnull* nonnull list = xmalloc(((size_t)total + 1) * sizeof(*list));
         int k = 0;
-        for (job* nullable j = sh->jobs; j; j = j->next)
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
                 list[k++] = j;
         /* bash lists them oldest first, numbered %1.. */
         for (int idx = total - 1; idx >= 0; idx--) {
@@ -1489,7 +1489,7 @@ static void job_remove(shell* nonnull sh, job* nonnull target);
 
 static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
 {
-        for (job* nullable j = sh->jobs; j; j = j->next)
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
                 if (j->pid == pid)
                         return j;
         return NULL;
@@ -1498,9 +1498,9 @@ static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
 /* bash remembers the status of already-reaped children */
 static int reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
 {
-        for (int i = 0; i < sh->nreaped; i++)
-                if (sh->reaped[i].pid == pid) {
-                        *st = sh->reaped[i].status;
+        for (int i = 0; i < sh->js.nreaped; i++)
+                if (sh->js.reaped[i].pid == pid) {
+                        *st = sh->js.reaped[i].status;
                         return 1;
                 }
         return 0;
@@ -1508,18 +1508,19 @@ static int reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
 
 static void reaped_add(shell* nonnull sh, pid_t pid, int st)
 {
-        for (int i = 0; i < sh->nreaped; i++)
-                if (sh->reaped[i].pid == pid) {
-                        sh->reaped[i].status = st;
+        for (int i = 0; i < sh->js.nreaped; i++)
+                if (sh->js.reaped[i].pid == pid) {
+                        sh->js.reaped[i].status = st;
                         return;
                 }
-        if (sh->nreaped == 64) {
-                memmove(&sh->reaped[0], &sh->reaped[1], 63 * sizeof(sh->reaped[0]));
-                sh->nreaped = 63;
+        if (sh->js.nreaped == sh->js.reaped_cap) {
+                sh->js.reaped_cap = sh->js.reaped_cap ? sh->js.reaped_cap * 2 : 64;
+                sh->js.reaped = xrealloc(sh->js.reaped,
+                                         (size_t)sh->js.reaped_cap * sizeof(*sh->js.reaped));
         }
-        sh->reaped[sh->nreaped].pid = pid;
-        sh->reaped[sh->nreaped].status = st;
-        sh->nreaped++;
+        sh->js.reaped[sh->js.nreaped].pid = pid;
+        sh->js.reaped[sh->js.nreaped].status = st;
+        sh->js.nreaped++;
 }
 
 int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
@@ -1591,7 +1592,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         alive = 1;
                         if (nids && !alive)
                                 return 127;
-                        if (!sh->jobs)
+                        if (!sh->js.jobs)
                                 return 127;
                         int st = 0;
                         pid_t pid = waitpid(-1, &st, 0);
@@ -1622,7 +1623,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
         }
         if (i >= argc) {
-                for (job* nullable j = sh->jobs; j; j = j->next) {
+                for (job* nullable j = sh->js.jobs; j; j = j->next) {
                         int st = 0;
                         if (reaped_lookup(sh, j->pid, &st)) {
                                 /* already reaped */
@@ -1633,9 +1634,9 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         j->done = 1;
                         sh_coproc_reap(sh, j);
                 }
-                while (sh->jobs) {
-                        job* nonnull j = sh->jobs;
-                        sh->jobs = j->next;
+                while (sh->js.jobs) {
+                        job* nonnull j = sh->js.jobs;
+                        sh->js.jobs = j->next;
                         job_free(j);
                 }
                 return 0; /* bash: wait without arguments returns 0 */
@@ -1676,7 +1677,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 reaped_add(sh, pid, st);
                 status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
                 /* remove from job list */
-                job* nullable* nonnull pp = &sh->jobs;
+                job* nullable* nonnull pp = &sh->js.jobs;
                 while (*pp) {
                         if ((*pp)->pid == pid) {
                                 job* nonnull dead = *pp;
@@ -3584,7 +3585,7 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         if (i >= argc) {
                 if (all || running) {
-                        job* nullable* nonnull pp = &sh->jobs;
+                        job* nullable* nonnull pp = &sh->js.jobs;
                         while (*pp) {
                                 job* nonnull j = *pp;
                                 if (running && (j->done || j->stopped)) {
@@ -3597,16 +3598,16 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         return 0;
                 }
                 /* the current job */
-                if (!sh->jobs) {
+                if (!sh->js.jobs) {
                         warnx_("disown: current: no such job");
                         return 1;
                 }
                 if (h_mode) {
-                        sh->jobs->nohup = 1;
+                        sh->js.jobs->nohup = 1;
                         return 0;
                 }
-                job* nonnull d = sh->jobs;
-                sh->jobs = d->next;
+                job* nonnull d = sh->js.jobs;
+                sh->js.jobs = d->next;
                 job_free(d);
                 return 0;
         }
@@ -3624,7 +3625,7 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (running && (target->done || target->stopped))
                         continue;
-                job* nullable* nonnull pp = &sh->jobs;
+                job* nullable* nonnull pp = &sh->js.jobs;
                 while (*pp) {
                         if (*pp == target) {
                                 job* nonnull d = *pp;
@@ -3640,7 +3641,7 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 static void job_remove(shell* nonnull sh, job* nonnull target)
 {
-        job* nullable* nonnull pp = &sh->jobs;
+        job* nullable* nonnull pp = &sh->js.jobs;
         while (*pp) {
                 if (*pp == target) {
                         *pp = target->next;
@@ -3657,13 +3658,13 @@ int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 warnx_("bg: no job control");
                 return 1;
         }
-        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->jobs;
+        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->js.jobs;
         if (!j) {
                 warnx_("bg: no such job");
                 return 1;
         }
         sh_job_bg(sh, j);
-        printf("[%d]%c %s &\n", sh_job_number(sh, j), j == sh->jobs ? '+' : '-',
+        printf("[%d]%c %s &\n", sh_job_number(sh, j), j == sh->js.jobs ? '+' : '-',
                j->cmd ? j->cmd : "");
         return 0;
 }
@@ -3674,7 +3675,7 @@ int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 warnx_("fg: no job control");
                 return 1;
         }
-        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->jobs;
+        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->js.jobs;
         if (!j) {
                 warnx_("fg: no such job");
                 return 1;
