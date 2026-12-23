@@ -407,7 +407,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         /* bash initializes the BASH_ARGC/BASH_ARGV main frame lazily on the
          * first top-level read when extdebug is off */
         if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
-            !sh->shopt_extdebug && sh->func_depth == 0 && !sh->args_seeded)
+            !sh->shopt_extdebug && sh->cf.func_depth == 0 && !sh->args_seeded)
                 sh_args_init(sh);
         if (sub) {
                 if (!strcmp(sub, "@"))
@@ -423,8 +423,8 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
 
         if (*at || *star) {
                 if (!sub && (!strcmp(name, "@") || !strcmp(name, "*"))) {
-                        for (int i = 0; i < sh->argc; i++)
-                                pval_push(&r, sh->argv[i]);
+                        for (int i = 0; i < sh->cf.argc; i++)
+                                pval_push(&r, sh->cf.argv[i]);
                         return r;
                 }
                 var* nullable v = var_find(sh->scope, name);
@@ -500,7 +500,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         return r;
                 }
                 if (!strcmp(name, "#")) {
-                        pval_push(&r, itoa_s(sh->argc));
+                        pval_push(&r, itoa_s(sh->cf.argc));
                         return r;
                 }
                 if (!strcmp(name, "-")) {
@@ -518,13 +518,13 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         return r;
                 }
                 if (!strcmp(name, "0")) {
-                        pval_push(&r, sh->argv0 ? sh->argv0 : "evil");
+                        pval_push(&r, sh->cf.argv0 ? sh->cf.argv0 : "evil");
                         return r;
                 }
                 if (name[0] && strspn(name, "0123456789") == strlen(name)) {
                         long idx = strtol(name, NULL, 10);
-                        if (idx > 0 && idx <= sh->argc)
-                                pval_push(&r, sh->argv[idx - 1]);
+                        if (idx > 0 && idx <= sh->cf.argc)
+                                pval_push(&r, sh->cf.argv[idx - 1]);
                         return r;
                 }
                 /* RANDOM and SECONDS stay dynamic even when assigned */
@@ -1365,9 +1365,9 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 if (positional) {
                         /* list is $0 then params */
                         pval tmp = {0};
-                        pval_push(&tmp, sh->argv0 ? sh->argv0 : "evil");
-                        for (int k = 0; k < sh->argc; k++)
-                                pval_push(&tmp, sh->argv[k]);
+                        pval_push(&tmp, sh->cf.argv0 ? sh->cf.argv0 : "evil");
+                        for (int k = 0; k < sh->cf.argc; k++)
+                                pval_push(&tmp, sh->cf.argv[k]);
                         intmax_t len = (intmax_t)tmp.n;
                         intmax_t o = off;
                         if (o < 0)

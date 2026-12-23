@@ -40,7 +40,7 @@ void sh_error_prefix(void)
         if (sh) {
                 file = var_get_str(sh->scope, "BASH_SOURCE");
                 if (!file || !*file)
-                        file = sh->argv0;
+                        file = sh->cf.argv0;
         }
         if (file && *file) {
                 if (sh->ps.current_line > 0)

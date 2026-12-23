@@ -297,19 +297,19 @@ int main(int argc, char* nullable* nonnull argv)
                 }
                 command = argv[i++];
                 if (i < argc) {
-                        sh.argv0 = xstrdup(argv[i]);
-                        sh.argv = &argv[i + 1];
-                        sh.argc = argc - i - 1;
+                        sh.cf.argv0 = xstrdup(argv[i]);
+                        sh.cf.argv = &argv[i + 1];
+                        sh.cf.argc = argc - i - 1;
                 } else {
                         /* bash: $0 is the shell as invoked */
-                        sh.argv0 = xstrdup(argv[0]);
-                        sh.argv = NULL;
-                        sh.argc = 0;
+                        sh.cf.argv0 = xstrdup(argv[0]);
+                        sh.cf.argv = NULL;
+                        sh.cf.argc = 0;
                 }
         } else if (!force_stdin && i < argc) {
-                sh.argv0 = xstrdup(argv[i]);
-                sh.argv = &argv[i + 1];
-                sh.argc = argc - i - 1;
+                sh.cf.argv0 = xstrdup(argv[i]);
+                sh.cf.argv = &argv[i + 1];
+                sh.cf.argc = argc - i - 1;
                 var* nonnull bs = var_set(sh.scope, "BASH_SOURCE");
                 bs->attrs |= V_ARRAY;
                 var_array_set(bs, 0, argv[i]);
@@ -317,9 +317,9 @@ int main(int argc, char* nullable* nonnull argv)
                 bl->attrs |= V_ARRAY;
                 var_array_set(bl, 0, "0");
         } else {
-                sh.argv0 = xstrdup("evil");
-                sh.argv = &argv[i];
-                sh.argc = argc - i;
+                sh.cf.argv0 = xstrdup("evil");
+                sh.cf.argv = &argv[i];
+                sh.cf.argc = argc - i;
         }
 
         if (sh.shopt_extdebug)

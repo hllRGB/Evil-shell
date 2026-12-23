@@ -139,6 +139,22 @@ typedef struct job_state {
         int reaped_cap;
 } job_state;
 
+/* positional parameters and function/source call depths */
+typedef struct call_frame {
+        char* nullable argv0;
+        char* nullable* nullable argv; /* positional parameters */
+        int argc;
+        char* nullable* nullable argv_alloc; /* owned base of argv (NULL when borrowed) */
+        size_t argv_alloc_len; /* entries in argv_alloc, including the NULL */
+        char* nullable* nullable saved_argv;
+        int saved_argc;
+        int func_depth;
+        int source_depth;
+        const char* nullable funcname;
+        int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
+        int main_frames;       /* FUNCNAME 'main' frames currently pushed */
+} call_frame;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -150,16 +166,8 @@ typedef struct shell {
         int pipefail;
         int errexit_ignore;
 
-        char* nullable argv0;
-        char* nullable* nullable argv; /* positional parameters */
-        int argc;
-        char* nullable* nullable argv_alloc;    /* owned base of argv (NULL when borrowed) */
-        size_t argv_alloc_len; /* entries in argv_alloc, including the NULL */
-        char* nullable* nullable saved_argv;
-        int saved_argc;
+        call_frame cf;
 
-        int func_depth;
-        int source_depth;
         int loop_depth;
         int interactive;
         int in_subshell;
@@ -205,8 +213,6 @@ typedef struct shell {
                                        char* nullable* nonnull out);
 
         char* nullable last_arg;
-        const char* nullable funcname;
-        int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
         int optind_assigned;   /* OPTIND was assigned: getopts restarts */
         int expand_failed;     /* failglob: abandon the current command */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
@@ -222,7 +228,6 @@ typedef struct shell {
         int shopt_cdable_vars;
         int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
         job_state js;
-        int main_frames;   /* FUNCNAME 'main' frames currently pushed */
         int resume_top;    /* resume after arithmetic errors at top-level commands */
         int resume_abort;  /* ... and after assignment-abort errors (file units) */
         pid_t shell_pgid;

@@ -282,7 +282,7 @@ static var* nullable declare_target(shell* nonnull sh, const char* nonnull name,
                                     int global, int create, int raw, int create_global)
 {
         var_scope* nullable scope = NULL;
-        if (!global && !create_global && sh->func_depth > 0)
+        if (!global && !create_global && sh->cf.func_depth > 0)
                 scope = sh->function_scope;
         *scope_out = scope;
         var* nullable v;
@@ -445,7 +445,7 @@ static int decl_parse_opts(shell* nonnull sh, int argc, char* nullable* nonnull 
 {
         memset(o, 0, sizeof(*o));
         o->argi = 1;
-        if (local_mode && sh->func_depth == 0) {
+        if (local_mode && sh->cf.func_depth == 0) {
                 warnx_("local: can only be used in a function");
                 return 1;
         }
@@ -1031,7 +1031,7 @@ int bi_unset(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (!mode_f && !mode_n && !sub && !strcmp(name, "FUNCNAME")) {
                         /* bash: FUNCNAME is gone for good */
-                        sh->funcname_disabled = 1;
+                        sh->cf.funcname_disabled = 1;
                         unset_entry(sh, name, 0);
                         continue;
                 }

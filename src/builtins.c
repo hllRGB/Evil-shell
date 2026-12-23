@@ -19,19 +19,19 @@ static void set_positional(shell* nonnull sh, int argc, char* nullable* nonnull 
 {
         /* the previous positional list is ours to free; entries shifted
          * away are still part of the allocation */
-        if (sh->argv_alloc) {
-                for (size_t i = 0; i < sh->argv_alloc_len; i++)
-                        free(sh->argv_alloc[i]);
-                free(sh->argv_alloc);
+        if (sh->cf.argv_alloc) {
+                for (size_t i = 0; i < sh->cf.argv_alloc_len; i++)
+                        free(sh->cf.argv_alloc[i]);
+                free(sh->cf.argv_alloc);
         }
         char* nullable* nonnull nv = xmalloc(((size_t)argc + 1) * sizeof(char*));
         for (int i = 0; i < argc; i++)
                 nv[i] = xstrdup(argv[i]);
         nv[argc] = NULL;
-        sh->argv = nv;
-        sh->argc = argc;
-        sh->argv_alloc = nv;
-        sh->argv_alloc_len = (size_t)argc + 1;
+        sh->cf.argv = nv;
+        sh->cf.argc = argc;
+        sh->cf.argv_alloc = nv;
+        sh->cf.argv_alloc_len = (size_t)argc + 1;
 }
 
 static char* nullable search_path_mode(shell* nonnull sh, const char* nullable name, int mode)
@@ -707,7 +707,7 @@ int bi_exit(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_return(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (sh->func_depth == 0 && sh->source_depth == 0) {
+        if (sh->cf.func_depth == 0 && sh->cf.source_depth == 0) {
                 warnx_("return: can only `return' from a function or sourced script");
                 return 2;
         }
@@ -819,13 +819,13 @@ int bi_shift(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 n = v;
         }
-        if (n > sh->argc) {
+        if (n > sh->cf.argc) {
                 if (sh->shopt_shift_verbose)
                         warnx_("shift: %d: shift count out of range", (int)n);
                 return 1;
         }
-        sh->argv += n;
-        sh->argc -= (int)n;
+        sh->cf.argv += n;
+        sh->cf.argc -= (int)n;
         return 0;
 }
 
@@ -1875,8 +1875,8 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 nargs = argc - base - 2;
                 args = argv + base + 2;
         } else {
-                nargs = sh->argc;
-                args = sh->argv;
+                nargs = sh->cf.argc;
+                args = sh->cf.argv;
         }
         var* nullable vind = var_find(sh->scope, "OPTIND");
         int optind = vind && vind->value ? atoi(vind->value) : 1;
@@ -1912,7 +1912,7 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         const char* nullable found = strchr(optstring, c);
                         if (!found || c == ':') {
                                 if (optstring[0] != ':' && opterr)
-                                        fprintf(stderr, "%s: illegal option -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
+                                        fprintf(stderr, "%s: illegal option -- %c\n", sh->cf.argv0 ? sh->cf.argv0 : argv[0], c);
                                 optchar = '?';
                                 if (optstring[0] == ':') {
                                         optarg = xmalloc(2);
@@ -1938,7 +1938,7 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                                 optind++;
                                         } else {
                                                 if (optstring[0] != ':' && opterr) {
-                                                        fprintf(stderr, "%s: option requires an argument -- %c\n", sh->argv0 ? sh->argv0 : argv[0], c);
+                                                        fprintf(stderr, "%s: option requires an argument -- %c\n", sh->cf.argv0 ? sh->cf.argv0 : argv[0], c);
                                                 } else if (optstring[0] == ':') {
                                                         char tmp[2] = {c, 0};
                                                         optarg = xstrdup(tmp);

@@ -697,9 +697,9 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
                 sb_putn(&b, buf, (size_t)n);
         close(fd);
         char* nonnull text = sb_finish(&b);
-        sh->argv0 = xstrdup(path);
-        sh->argv = ac > 1 ? argv + 1 : NULL;
-        sh->argc = ac - 1;
+        sh->cf.argv0 = xstrdup(path);
+        sh->cf.argv = ac > 1 ? argv + 1 : NULL;
+        sh->cf.argc = ac - 1;
         sh->interactive = 0;
         sh->ps.script_mode = 1;
         sh->ps.script_path = path;
@@ -793,7 +793,7 @@ static void terminal_take(shell* nonnull sh)
 void sh_save_options(shell* nonnull sh)
 {
         sh_opt_save* nonnull s = xmalloc(sizeof(*s));
-        s->depth = sh->func_depth;
+        s->depth = sh->cf.func_depth;
         s->errexit = sh->opt_errexit;
         s->errtrace = sh->opt_errtrace;
         s->nounset = sh->opt_nounset;
@@ -815,7 +815,7 @@ void sh_save_options(shell* nonnull sh)
 
 void sh_restore_options(shell* nonnull sh)
 {
-        while (sh->opt_saves && sh->opt_saves->depth >= sh->func_depth) {
+        while (sh->opt_saves && sh->opt_saves->depth >= sh->cf.func_depth) {
                 sh_opt_save* nullable s = sh->opt_saves;
                 sh->opt_saves = s->next;
                 sh->opt_errexit = s->errexit;
@@ -1652,8 +1652,8 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
                 sh_dirstack_from_array(sh);
         if (!strcmp(ai->name, "BASH_ARGV0")) {
                 /* assigning it changes $0 (bash) */
-                free(sh->argv0);
-                sh->argv0 = xstrdup(val);
+                free(sh->cf.argv0);
+                sh->cf.argv0 = xstrdup(val);
         }
         free(val);
         free(rsub);
@@ -1851,7 +1851,7 @@ static func_entry* nonnull define_function(shell* nonnull sh, const char* nonnul
         free(f->source);
         const char* nullable src = var_get_str(sh->scope, "BASH_SOURCE");
         if (!src || !*src)
-                src = sh->argv0; /* -c functions come from $0 (bash) */
+                src = sh->cf.argv0; /* -c functions come from $0 (bash) */
         f->source = xstrdup(src ? src : "");
         sh->arena_keep = 1;
         return f;
@@ -1895,7 +1895,7 @@ static arr_save arr_push(shell* nonnull sh, const char* nonnull varname, const c
 {
         arr_save sv = {0};
         /* unset FUNCNAME disables it for good (bash) */
-        if (!strcmp(varname, "FUNCNAME") && sh->funcname_disabled)
+        if (!strcmp(varname, "FUNCNAME") && sh->cf.funcname_disabled)
                 return sv;
         var* nullable bsv = var_find(sh->scope, varname);
         if (!bsv)
@@ -1955,9 +1955,9 @@ static void arr_pop(shell* nonnull sh, arr_save* nonnull sv)
 void sh_args_init(shell* nonnull sh)
 {
         char abuf[32];
-        snprintf(abuf, sizeof(abuf), "%d", sh->argc);
+        snprintf(abuf, sizeof(abuf), "%d", sh->cf.argc);
         arr_push(sh, "BASH_ARGC", abuf);
-        args_push(sh, sh->argc, sh->argv);
+        args_push(sh, sh->cf.argc, sh->cf.argv);
         sh->args_seeded = 1;
 }
 
@@ -1965,15 +1965,15 @@ void sh_args_init(shell* nonnull sh)
  * allocation made inside is freed unless it is the saved one */
 static void positional_restore(shell* nonnull sh, char* nullable* nullable argv, int argc, char* nullable* nullable alloc, size_t cap)
 {
-        if (sh->argv_alloc && sh->argv_alloc != alloc) {
-                for (size_t i = 0; i < sh->argv_alloc_len; i++)
-                        free(sh->argv_alloc[i]);
-                free(sh->argv_alloc);
+        if (sh->cf.argv_alloc && sh->cf.argv_alloc != alloc) {
+                for (size_t i = 0; i < sh->cf.argv_alloc_len; i++)
+                        free(sh->cf.argv_alloc[i]);
+                free(sh->cf.argv_alloc);
         }
-        sh->argv = argv;
-        sh->argc = argc;
-        sh->argv_alloc = alloc;
-        sh->argv_alloc_len = cap;
+        sh->cf.argv = argv;
+        sh->cf.argc = argc;
+        sh->cf.argv_alloc = alloc;
+        sh->cf.argv_alloc_len = cap;
 }
 
 static int procsub_mark(shell* nonnull sh);
@@ -1981,14 +1981,14 @@ static void procsub_close(shell* nonnull sh, int mark);
 
 static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int argc, char* nullable* nonnull argv)
 {
-        char* nullable* nullable save_argv = sh->argv;
-        int save_argc = sh->argc;
-        char* nullable* nullable save_aalloc = sh->argv_alloc;
-        size_t save_acap = sh->argv_alloc_len;
+        char* nullable* nullable save_argv = sh->cf.argv;
+        int save_argc = sh->cf.argc;
+        char* nullable* nullable save_aalloc = sh->cf.argv_alloc;
+        size_t save_acap = sh->cf.argv_alloc_len;
         var_scope* nonnull save_scope = sh->scope;
         var_scope* nullable save_fscope = sh->function_scope;
         int save_loop = sh->loop_depth;
-        const char* nullable save_fn = sh->funcname;
+        const char* nullable save_fn = sh->cf.funcname;
         /* a function with its own OPTIND must not disturb the caller's
          * getopts state (bash restores it on return) */
         getopts_state gs = sh_getopts_save();
@@ -1996,7 +1996,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         const char* nullable fnc = var_get_str(sh->scope, "FUNCNEST");
         if (fnc && *fnc) {
                 long lim = strtol(fnc, NULL, 10);
-                if (lim > 0 && sh->func_depth >= lim) {
+                if (lim > 0 && sh->cf.func_depth >= lim) {
                         warnx_("%s: maximum function nesting level exceeded (%ld)",
                                fn->name, lim);
                         sh_throw(sh, EXN_FATAL, 1, 0);
@@ -2004,15 +2004,15 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         }
 
         var_scope* nonnull fnscope = scope_new(sh->scope);
-        sh->argv = argc > 1 ? &argv[1] : NULL;
-        sh->argc = argc - 1;
-        sh->argv_alloc = NULL; /* the caller owns this list */
-        sh->argv_alloc_len = 0;
+        sh->cf.argv = argc > 1 ? &argv[1] : NULL;
+        sh->cf.argc = argc - 1;
+        sh->cf.argv_alloc = NULL; /* the caller owns this list */
+        sh->cf.argv_alloc_len = 0;
         sh->scope = fnscope;
         sh->function_scope = fnscope;
-        sh->func_depth++;
+        sh->cf.func_depth++;
         sh->loop_depth = 0;
-        sh->funcname = fn->name;
+        sh->cf.funcname = fn->name;
 
         exn_frame f;
         f.prev = sh->exn;
@@ -2027,9 +2027,9 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 if (apply_redirects(sh, fn->redirs, &fsv) < 0) {
                         sh->exn = f.prev;
                         sh->loop_depth = save_loop;
-                        sh->funcname = save_fn;
+                        sh->cf.funcname = save_fn;
                         sh_restore_options(sh);
-                        sh->func_depth--;
+                        sh->cf.func_depth--;
                         sh->scope = save_scope;
                         sh->function_scope = save_fscope;
                         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
@@ -2059,11 +2059,11 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         /* script files have an implicit "main" frame at the bottom; it is
          * appended after the first function's frame, whose pop restores
          * the array without it */
-        int save_main = sh->main_frames;
-        if (sh->ps.script_mode && sh->main_frames == 0 && !sh->funcname_disabled) {
+        int save_main = sh->cf.main_frames;
+        if (sh->ps.script_mode && sh->cf.main_frames == 0 && !sh->cf.funcname_disabled) {
                 var* nonnull mfv = var_set(sh->scope, "FUNCNAME");
                 var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
-                sh->main_frames = 1;
+                sh->cf.main_frames = 1;
         }
         int st = 0;
         if (setjmp(f.jb) == 0) {
@@ -2079,9 +2079,9 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 } else {
                         sh->exn = f.prev;
                         sh->loop_depth = save_loop;
-                        sh->funcname = save_fn;
+                        sh->cf.funcname = save_fn;
                         sh_restore_options(sh);
-                        sh->func_depth--;
+                        sh->cf.func_depth--;
                         sh->scope = save_scope;
                         sh->function_scope = save_fscope;
                         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
@@ -2094,7 +2094,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         arr_pop(sh, &lsv);
                         arr_pop(sh, &acsv);
                         arr_pop(sh, &avsv);
-                        sh->main_frames = save_main;
+                        sh->cf.main_frames = save_main;
                         rethrow(sh);
                 }
         }
@@ -2104,7 +2104,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         arr_pop(sh, &lsv);
         arr_pop(sh, &acsv);
         arr_pop(sh, &avsv);
-        sh->main_frames = save_main;
+        sh->cf.main_frames = save_main;
         if (fsaved)
                 save_stack_restore(&fsv);
         procsub_close(sh, pmark);
@@ -2113,7 +2113,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
          * and never recursively from inside a trap action */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
-            (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
+            (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
@@ -2121,9 +2121,9 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         }
 
         sh->loop_depth = save_loop;
-        sh->funcname = save_fn;
+        sh->cf.funcname = save_fn;
         sh_restore_options(sh);
-        sh->func_depth--;
+        sh->cf.func_depth--;
         sh->scope = save_scope;
         sh->function_scope = save_fscope;
         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
@@ -2173,7 +2173,7 @@ void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
                 sh->ts.traps[i].action = NULL;
                 sh->ts.ntrap_entries++;
         }
-        sh->ts.traps[i].set_depth = sh->func_depth;
+        sh->ts.traps[i].set_depth = sh->cf.func_depth;
         sh->ts.traps[i].reset = 0;
         free(sh->ts.traps[i].action);
         sh->ts.traps[i].action = action ? xstrdup(action) : NULL;
@@ -2295,7 +2295,7 @@ static void run_err_trap(shell* nonnull sh)
                         err_depth = sh->ts.traps[i].set_depth;
         /* the ERR trap is visible only at the depth where it was set
          * (or deeper with errtrace) */
-        if (sh->func_depth != err_depth && !sh->opt_errtrace)
+        if (sh->cf.func_depth != err_depth && !sh->opt_errtrace)
                 return;
         const char* nullable action = sh_get_trap(sh, TRAP_ERR);
         if (!action || !*action || action[0] == '-')
@@ -2364,20 +2364,20 @@ static void run_debug_trap(shell* nonnull sh, int line)
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].sig == TRAP_DEBUG)
                         dbg_depth = sh->ts.traps[i].set_depth;
-        if (sh->func_depth != dbg_depth && !sh->opt_functrace &&
+        if (sh->cf.func_depth != dbg_depth && !sh->opt_functrace &&
             !sh->shopt_extdebug)
                 return;
-        char* nullable* nullable save_argv = sh->argv;
-        int save_argc = sh->argc;
-        char* nullable* nullable save_aalloc = sh->argv_alloc;
-        size_t save_acap = sh->argv_alloc_len;
+        char* nullable* nullable save_argv = sh->cf.argv;
+        int save_argc = sh->cf.argc;
+        char* nullable* nullable save_aalloc = sh->cf.argv_alloc;
+        size_t save_acap = sh->cf.argv_alloc_len;
         char buf[32];
         char* nonnull args[1] = {buf};
         snprintf(buf, sizeof(buf), "%d", line);
-        sh->argv = args;
-        sh->argc = 1;
-        sh->argv_alloc = NULL; /* borrowed */
-        sh->argv_alloc_len = 0;
+        sh->cf.argv = args;
+        sh->cf.argc = 1;
+        sh->cf.argv_alloc = NULL; /* borrowed */
+        sh->cf.argv_alloc_len = 0;
         int save = sh->last_status;
         sh->ts.in_trap = 1;
         exec_text_at(sh, action, line > 0 ? line : 1);
@@ -2887,8 +2887,8 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 for (word_list* nullable w = c->u.for_cmd.words; w; w = w->next)
                         expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
         } else {
-                for (int i = 0; i < sh->argc; i++)
-                        sv_push(&words, xstrdup(sh->argv[i]));
+                for (int i = 0; i < sh->cf.argc; i++)
+                        sv_push(&words, xstrdup(sh->cf.argv[i]));
         }
         if (c->type == CMD_SELECT) {
                 if (words.len == 0) {
@@ -4410,7 +4410,7 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                 int stop = sh->exn_kind == EXN_EXIT || sh->exn_kind == EXN_ERREXIT ||
                            sh->exn_kind == EXN_FATAL || sh->exn_kind == EXN_EXPAND ||
                            (sh->exn_kind == EXN_RETURN &&
-                            (sh->func_depth > 0 || sh->source_depth > 0));
+                            (sh->cf.func_depth > 0 || sh->cf.source_depth > 0));
                 if (stop || end)
                         break;
                 /* drop the consumed prefix now and then */
@@ -4458,15 +4458,15 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
                 return 1;
         }
 
-        char* nullable* nullable save_argv = sh->argv;
-        int save_argc = sh->argc;
-        char* nullable* nullable save_aalloc = sh->argv_alloc;
-        size_t save_acap = sh->argv_alloc_len;
+        char* nullable* nullable save_argv = sh->cf.argv;
+        int save_argc = sh->cf.argc;
+        char* nullable* nullable save_aalloc = sh->cf.argv_alloc;
+        size_t save_acap = sh->cf.argv_alloc_len;
         if (argc > 0) {
-                sh->argv = argv;
-                sh->argc = argc;
-                sh->argv_alloc = NULL; /* borrowed */
-                sh->argv_alloc_len = 0;
+                sh->cf.argv = argv;
+                sh->cf.argc = argc;
+                sh->cf.argv_alloc = NULL; /* borrowed */
+                sh->cf.argv_alloc_len = 0;
         }
         /* push BASH_SOURCE[0] = path and FUNCNAME[0] = source */
         arr_save ssv = arr_push(sh, "BASH_SOURCE", path);
@@ -4487,7 +4487,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
                 avsv = args_push(sh, 1, src_argv);
         }
 
-        sh->source_depth++;
+        sh->cf.source_depth++;
         int save_line = sh->ps.current_line;
         sh->ps.current_line = 1; /* line numbers are relative to the sourced file */
         input_source* nullable limit = sh->ps.input;
@@ -4497,7 +4497,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
                 input_pop(&sh->ps.input);
         close(fd);
         sh->ps.current_line = save_line;
-        sh->source_depth--;
+        sh->cf.source_depth--;
         if (sh->exn_kind == EXN_RETURN) {
                 st = sh->exn_code;
                 sh->exn_kind = EXN_NONE; /* return only leaves the sourced file */
@@ -4524,7 +4524,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         /* RETURN trap after a sourced file, when in scope (bash) */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
-            (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
+            (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
@@ -4544,7 +4544,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->tty_fd = 0;
         sh->globals = scope_new(NULL);
         sh->scope = sh->globals;
-        sh->argv0 = xstrdup("evil");
+        sh->cf.argv0 = xstrdup("evil");
         sh->ps.nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
