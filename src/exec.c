@@ -1096,6 +1096,25 @@ static void unwind_redirects(int depth)
                 restore_fds(g_save_stack[--g_save_n]);
 }
 
+/* enter a protected frame: snapshot everything the exception path restores */
+static void exn_push(shell* nonnull sh, exn_frame* nonnull f)
+{
+        f->prev = sh->xs.exn;
+        f->redir_depth = g_save_n;
+        f->exec_depth = sh->nest.exec;
+        f->in_err_trap = sh->ts.in_err_trap;
+        sh->xs.exn = f;
+}
+
+/* after a longjmp: restore the snapshot and unlink the frame */
+static void exn_unwind(shell* nonnull sh, exn_frame* nonnull f)
+{
+        unwind_redirects(f->redir_depth);
+        sh->nest.exec = f->exec_depth;
+        sh->ts.in_err_trap = f->in_err_trap;
+        sh->xs.exn = f->prev;
+}
+
 static int redirect_to(shell* nonnull sh, redir_save* nullable sv, int from, int to)
 {
         save_fd(sv, to);
@@ -2078,11 +2097,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         sh->cf.funcname = fn->name;
 
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int pmark = procsub_mark(sh);
         redir_save fsv = {0};
         int fsaved = 0;
@@ -2132,9 +2147,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, fn->body);
         } else {
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 fsaved = 0;
                 if (sh->xs.exn_kind == EXN_RETURN) {
                         st = sh->xs.exn_code;
@@ -2686,18 +2699,12 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
 static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
 {
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int st;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, c);
         } else {
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 sh->xs.exn = f.prev;
                 if (sh->xs.exn_kind != EXN_ARITH && sh->xs.exn_kind != EXN_ABORT)
                         rethrow(sh);
@@ -2712,11 +2719,7 @@ static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
 static int exec_cond(shell* nonnull sh, command* nonnull c)
 {
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int save_ei = sh->xs.errexit_ignore++;
         int st = 0;
         if (setjmp(f.jb) == 0) {
@@ -2747,11 +2750,7 @@ static int exec_if(shell* nonnull sh, command* nonnull c)
 static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull st, int catch_arith)
 {
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int save_ei = sh->xs.errexit_ignore;
         if (catch_arith)
                 sh->xs.errexit_ignore++; /* condition is exempt from errexit */
@@ -2760,9 +2759,7 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
                 *st = catch_arith ? exec_catching_arith(sh, body)
                                   : exec_command(sh, body);
         } else {
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 sh->xs.errexit_ignore = save_ei;
                 if (sh->xs.exn_kind == EXN_BREAK) {
                         /* break N with fewer than N loops breaks out of all of
@@ -3437,11 +3434,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 return 0; /* -n: parse only, never execute */
         sh->ps.current_line = c->line;
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 if (sh->nest.exec > sh->ps.nest_max)
@@ -3497,17 +3490,11 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
 {
         int st;
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, left);
         } else {
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 sh->xs.exn = f.prev;
                 if (!((sh->xs.exn_kind == EXN_ARITH && sh->xs.resume_top) ||
                       (sh->xs.exn_kind == EXN_ABORT && sh->xs.resume_abort)))
@@ -4248,11 +4235,7 @@ int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_m
 int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level)
 {
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int status = 0;
         if (setjmp(f.jb) == 0) {
                 if (f.prev == NULL) {
@@ -4265,9 +4248,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
                                                       resume_top_level ? 2 : 0, base);
                 }
         } else {
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 switch (sh->xs.exn_kind) {
                 case EXN_EXIT:
                 case EXN_RETURN:
@@ -4346,11 +4327,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         sh->ar.keep = 0;
 
         exn_frame f;
-        f.prev = sh->xs.exn;
-        f.redir_depth = g_save_n;
-        f.exec_depth = sh->nest.exec;
-        f.in_err_trap = sh->ts.in_err_trap;
-        sh->xs.exn = &f;
+        exn_push(sh, &f);
         int save_resume = sh->xs.resume_top;
         int save_abort = sh->xs.resume_abort;
         sh->xs.resume_top = 1;
@@ -4414,9 +4391,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                         (*line)++;
                         *pos += used_last;
                 }
-                unwind_redirects(f.redir_depth);
-                sh->nest.exec = f.exec_depth;
-                sh->ts.in_err_trap = f.in_err_trap;
+                exn_unwind(sh, &f);
                 switch (sh->xs.exn_kind) {
                 case EXN_EXIT:
                 case EXN_RETURN:
