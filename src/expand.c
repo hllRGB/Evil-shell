@@ -290,7 +290,7 @@ static char* nonnull option_string(shell* nonnull sh)
                 sb_putc(&b, 'f');
         if (sh->opts.hashall)
                 sb_putc(&b, 'h');
-        if (sh->interactive)
+        if (sh->sess.interactive)
                 sb_putc(&b, 'i');
         /* k, p, r, H are not tracked */
         if (sh->opts.monitor)
@@ -486,16 +486,16 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         }
         if (!sub) {
                 if (!strcmp(name, "?")) {
-                        pval_push(&r, itoa_s(sh->last_status));
+                        pval_push(&r, itoa_s(sh->lc.status));
                         return r;
                 }
                 if (!strcmp(name, "$")) {
-                        pval_push(&r, itoa_s(sh->shell_pid));
+                        pval_push(&r, itoa_s(sh->proc.pid));
                         return r;
                 }
                 if (!strcmp(name, "!")) {
-                        if (sh->last_bg_pid > 0)
-                                pval_push(&r, itoa_s(sh->last_bg_pid));
+                        if (sh->lc.bg_pid > 0)
+                                pval_push(&r, itoa_s(sh->lc.bg_pid));
                         return r;
                 }
                 if (!strcmp(name, "#")) {
@@ -512,8 +512,8 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         var* nullable uv = var_find(sh->scope, "_");
                         if (uv && uv->value)
                                 pval_push(&r, uv->value);
-                        else if (sh->last_arg)
-                                pval_push(&r, sh->last_arg);
+                        else if (sh->lc.arg)
+                                pval_push(&r, sh->lc.arg);
                         return r;
                 }
                 if (!strcmp(name, "0")) {
@@ -2231,7 +2231,7 @@ static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonn
 {
         if (sh->shopts.failglob) {
                 warnx_("no match: %s", pat);
-                sh->last_status = 1;
+                sh->lc.status = 1;
                 sh->ec.expand_failed = 1;
         } else if (sh->shopts.nullglob) {
                 /* nothing */
@@ -2491,8 +2491,8 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                 const char* nullable path = fv.len ? fv.v[0] : "";
                                 int status = 1;
                                 char* nonnull content = read_file_strip_newlines(path, &status);
-                                e->sh->subst_status = status;
-                                e->sh->last_status = status;
+                                e->sh->lc.subst = status;
+                                e->sh->lc.status = status;
                                 xf_puts(e->xf, content, e->in_dq);
                                 if (e->in_dq)
                                         xf_mark_quoted(e->xf);
@@ -2504,8 +2504,8 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                                                     : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
-                        if (e->sh->subst_status >= 0)
-                                e->sh->last_status = e->sh->subst_status;
+                        if (e->sh->lc.subst >= 0)
+                                e->sh->lc.status = e->sh->lc.subst;
                         xf_puts(e->xf, res, e->in_dq);
                         if (e->in_dq)
                                 xf_mark_quoted(e->xf);
@@ -2517,8 +2517,8 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                                                     : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
-                        if (e->sh->subst_status >= 0)
-                                e->sh->last_status = e->sh->subst_status;
+                        if (e->sh->lc.subst >= 0)
+                                e->sh->lc.status = e->sh->lc.subst;
                         xf_puts(e->xf, res, e->in_dq);
                         if (e->in_dq)
                                 xf_mark_quoted(e->xf);
@@ -2534,7 +2534,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                         pid_t cpid = e->sh->hooks.spawn_ast(e->sh, parts->u.procsub.ast,
                                                                             child_in, child_out);
                                         if (cpid > 0)
-                                                e->sh->last_bg_pid = cpid; /* $! */
+                                                e->sh->lc.bg_pid = cpid; /* $! */
                                 }
                                 if (parts->u.procsub.direction)
                                         close(fds[0]);

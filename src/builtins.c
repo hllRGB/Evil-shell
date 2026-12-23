@@ -681,7 +681,7 @@ int bi_pwd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 int bi_exit(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         /* a bare exit in the EXIT trap keeps the triggering status */
-        int code = sh->ts.in_exit_trap ? sh->ts.exit_trap_status : sh->last_status;
+        int code = sh->ts.in_exit_trap ? sh->ts.exit_trap_status : sh->lc.status;
         int idx = 1;
         if (idx < argc && !strcmp(argv[idx], "--"))
                 idx++;
@@ -711,7 +711,7 @@ int bi_return(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 warnx_("return: can only `return' from a function or sourced script");
                 return 2;
         }
-        int code = sh->last_status;
+        int code = sh->lc.status;
         int idx = 1;
         if (idx < argc && !strcmp(argv[idx], "--"))
                 idx++;
@@ -957,7 +957,7 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 /* functions come after the variables, sorted by name (bash) */
                 strvec fnames;
                 sv_init(&fnames);
-                for (func_entry* nullable f = sh->functions; f; f = f->next)
+                for (func_entry* nullable f = sh->cmds.functions; f; f = f->next)
                         sv_push(&fnames, xstrdup(f->name));
                 qsort(fnames.v, fnames.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < fnames.len; k++) {
@@ -3146,7 +3146,7 @@ int bi_exec(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         free(exe);
         free(av);
         /* bash: execfail does not help inside a subshell */
-        if (!sh->interactive && (!sh->shopts.execfail || sh->in_subshell))
+        if (!sh->sess.interactive && (!sh->shopts.execfail || sh->sess.subshell))
                 sh_throw(sh, EXN_EXIT, st, 0);
         return st;
 }
@@ -3631,7 +3631,7 @@ static void job_remove(shell* nonnull sh, job* nonnull target)
 
 int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opts.monitor && !sh->interactive) {
+        if (!sh->opts.monitor && !sh->sess.interactive) {
                 warnx_("bg: no job control");
                 return 1;
         }
@@ -3648,7 +3648,7 @@ int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opts.monitor && !sh->interactive) {
+        if (!sh->opts.monitor && !sh->sess.interactive) {
                 warnx_("fg: no job control");
                 return 1;
         }
@@ -4012,12 +4012,12 @@ int bi_compgen(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         if (a) {
                 if (!strcmp(a, "command") || !strcmp(a, "c")) {
-                        for (func_entry* nullable f = sh->functions; f; f = f->next) {
+                        for (func_entry* nullable f = sh->cmds.functions; f; f = f->next) {
                                 compgen_line(prefix, f->name, suffix);
                                 printed++;
                         }
                 } else if (!strcmp(a, "function")) {
-                        for (func_entry* nullable f = sh->functions; f; f = f->next) {
+                        for (func_entry* nullable f = sh->cmds.functions; f; f = f->next) {
                                 compgen_line(prefix, f->name, suffix);
                                 printed++;
                         }

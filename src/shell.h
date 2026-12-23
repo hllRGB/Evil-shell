@@ -216,6 +216,39 @@ typedef struct exec_hooks {
                                         char* nullable* nonnull out);
 } exec_hooks;
 
+/* process and terminal identity: written once at startup, then read-only */
+typedef struct proc_ident {
+        pid_t pid;
+        pid_t pgid;
+        int tty;
+} proc_ident;
+
+/* how this process relates to the session (forked subshell / interactive) */
+typedef struct session_state {
+        int interactive;
+        int subshell;
+} session_state;
+
+/* observable results of the last command or expansion ($? $! $_ ...) */
+typedef struct last_cmd {
+        int status;
+        int subst;
+        pid_t bg_pid;
+        char* nullable arg;
+} last_cmd;
+
+/* command namespaces: functions and the hash table (inherited by forks) */
+typedef struct cmd_tables {
+        func_entry* nullable functions;
+        hashed_cmd* nullable hashed;
+} cmd_tables;
+
+/* startup debug flags (immutable after init) */
+typedef struct debug_flags {
+        int case_trace; /* EVIL_DEBUG_CASE */
+        int ast_dump;   /* EVIL_DUMP_AST */
+} debug_flags;
+
 /* loop/exec nesting: cleared and restored at function and subshell boundaries */
 typedef struct nest_state {
         int loop;
@@ -234,21 +267,18 @@ typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
 
-        int last_status;
-        pid_t last_bg_pid;
-        pid_t shell_pid;
+        last_cmd lc;
+        proc_ident proc;
 
         call_frame cf;
 
         nest_state nest;
-        int interactive;
-        int in_subshell;
+        session_state sess;
 
         /* exception and resume state */
         exception_state xs;
 
-        func_entry* nullable functions;
-        hashed_cmd* nullable hashed;
+        cmd_tables cmds;
 
         /* signal and trap state */
         trap_state ts;
@@ -267,20 +297,15 @@ typedef struct shell {
         /* hooks into exec.c (avoid header cycles) */
         exec_hooks hooks;
 
-        char* nullable last_arg;
         getopts_state getopts;
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
-        int debug_case;             /* EVIL_DEBUG_CASE: trace case matching */
-        int debug_ast;              /* EVIL_DUMP_AST: dump every parsed AST */
+        debug_flags dbg;
         job_state js;
-        pid_t shell_pgid;
-        int tty_fd;
 
         /* reader/parser state (input stack, lines, input mode) */
         parser_state ps;
 
         /* misc runtime state */
-        int subst_status;
         var_scope* nullable function_scope;
         arena_state ar;
 } shell;

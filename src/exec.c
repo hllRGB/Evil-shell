@@ -79,7 +79,7 @@ static int exn_status(shell* nonnull sh)
         case EXN_RETURN:
                 return sh->xs.exn_code;
         default:
-                return sh->last_status;
+                return sh->lc.status;
         }
 }
 
@@ -466,7 +466,7 @@ static void child_exit_trap(shell* nonnull sh, int st)
         const char* nullable et = sh_get_trap(sh, TRAP_EXIT);
         if (!et || !*et || et[0] == '-')
                 return;
-        sh->last_status = st;
+        sh->lc.status = st;
         exn_frame f2;
         f2.prev = NULL;
         f2.redir_depth = g_save_n;
@@ -492,7 +492,7 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
                         close(out_fd);
                 }
         }
-        sh->in_subshell++;
+        sh->sess.subshell++;
         reset_child_signals(sh);
         reset_subshell(sh);
         exn_frame f;
@@ -573,7 +573,7 @@ static char* nullable* nonnull build_env(shell* nonnull sh)
                         }
                 }
         }
-        for (func_entry* nullable f = sh->functions; f; f = f->next) {
+        for (func_entry* nullable f = sh->cmds.functions; f; f = f->next) {
                 if (!(f->attrs & V_EXPORT))
                         continue;
                 /* prefer the original body text: sh_command_to_text()
@@ -603,7 +603,7 @@ static char* nullable search_path_exec(shell* nonnull sh, const char* nonnull cm
 
 static hashed_cmd* nullable hash_find(shell* nonnull sh, const char* nonnull name)
 {
-        for (hashed_cmd* nullable h = sh->hashed; h; h = h->next)
+        for (hashed_cmd* nullable h = sh->cmds.hashed; h; h = h->next)
                 if (!strcmp(h->name, name))
                         return h;
         return NULL;
@@ -627,15 +627,15 @@ void sh_hash_insert(shell* nonnull sh, const char* nonnull name, const char* non
         } else {
                 h = xcalloc(1, sizeof(*h));
                 h->name = xstrdup(name);
-                h->next = sh->hashed;
-                sh->hashed = h;
+                h->next = sh->cmds.hashed;
+                sh->cmds.hashed = h;
         }
         h->path = xstrdup(path);
 }
 
 int sh_hash_remove(shell* nonnull sh, const char* nonnull name)
 {
-        hashed_cmd* nullable* nonnull pp = &sh->hashed;
+        hashed_cmd* nullable* nonnull pp = &sh->cmds.hashed;
         while (*pp) {
                 hashed_cmd* nonnull h = *pp;
                 if (!strcmp(h->name, name)) {
@@ -652,18 +652,18 @@ int sh_hash_remove(shell* nonnull sh, const char* nonnull name)
 
 void sh_hash_clear(shell* nonnull sh)
 {
-        while (sh->hashed) {
-                hashed_cmd* nullable n = sh->hashed->next;
-                free(sh->hashed->name);
-                free(sh->hashed->path);
-                free(sh->hashed);
-                sh->hashed = n;
+        while (sh->cmds.hashed) {
+                hashed_cmd* nullable n = sh->cmds.hashed->next;
+                free(sh->cmds.hashed->name);
+                free(sh->cmds.hashed->path);
+                free(sh->cmds.hashed);
+                sh->cmds.hashed = n;
         }
 }
 
 hashed_cmd* nullable sh_hash_list(shell* nonnull sh)
 {
-        return sh->hashed;
+        return sh->cmds.hashed;
 }
 
 int sh_hash_path(shell* nonnull sh, const char* nonnull name)
@@ -728,7 +728,7 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
         sh->cf.argv0 = xstrdup(path);
         sh->cf.argv = ac > 1 ? argv + 1 : NULL;
         sh->cf.argc = ac - 1;
-        sh->interactive = 0;
+        sh->sess.interactive = 0;
         sh->ps.script_mode = 1;
         sh->ps.script_path = path;
         int st = sh_exec_text(sh, text);
@@ -804,18 +804,18 @@ static void job_pgid_set(shell* nonnull sh, pid_t pid, pid_t pgid, int is_child)
 
 static void terminal_give(shell* nonnull sh, pid_t pgid)
 {
-        if (!sh->opts.monitor || !sh->interactive)
+        if (!sh->opts.monitor || !sh->sess.interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
-        tcsetpgrp(sh->tty_fd, pgid);
+        tcsetpgrp(sh->proc.tty, pgid);
 }
 
 static void terminal_take(shell* nonnull sh)
 {
-        if (!sh->opts.monitor || !sh->interactive)
+        if (!sh->opts.monitor || !sh->sess.interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
-        tcsetpgrp(sh->tty_fd, sh->shell_pgid);
+        tcsetpgrp(sh->proc.tty, sh->proc.pgid);
 }
 
 void sh_save_options(shell* nonnull sh)
@@ -1830,7 +1830,7 @@ static void free_array_items(array_item* nullable a)
 
 func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name)
 {
-        for (func_entry* nullable f = sh->functions; f; f = f->next)
+        for (func_entry* nullable f = sh->cmds.functions; f; f = f->next)
                 if (!strcmp(f->name, name))
                         return f;
         return NULL;
@@ -1838,7 +1838,7 @@ func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull nam
 
 int sh_unset_function(shell* nonnull sh, const char* nonnull name)
 {
-        func_entry* nullable* nonnull pp = &sh->functions;
+        func_entry* nullable* nonnull pp = &sh->cmds.functions;
         while (*pp) {
                 if (!strcmp((*pp)->name, name)) {
                         func_entry* nonnull d = *pp;
@@ -1870,8 +1870,8 @@ static func_entry* nonnull define_function(shell* nonnull sh, const char* nonnul
         if (!f) {
                 f = xcalloc(1, sizeof(*f));
                 f->name = xstrdup(name);
-                f->next = sh->functions;
-                sh->functions = f;
+                f->next = sh->cmds.functions;
+                sh->cmds.functions = f;
         }
         f->body = body;
         f->redirs = redirs;
@@ -2319,7 +2319,7 @@ void sh_run_exit_trap(shell* nonnull sh)
         int save_in = sh->ts.in_exit_trap;
         int save_st = sh->ts.exit_trap_status;
         sh->ts.in_exit_trap = 1;
-        sh->ts.exit_trap_status = sh->last_status;
+        sh->ts.exit_trap_status = sh->lc.status;
         run_trap_text(sh, copy);
         sh->ts.in_exit_trap = save_in;
         sh->ts.exit_trap_status = save_st;
@@ -2339,7 +2339,7 @@ static void run_err_trap(shell* nonnull sh)
         const char* nullable action = sh_get_trap(sh, TRAP_ERR);
         if (!action || !*action || action[0] == '-')
                 return;
-        int save = sh->last_status;
+        int save = sh->lc.status;
         int save_ignore = sh->xs.errexit_ignore;
         int save_line = sh->ps.trap_lineno;
         int save_et = sh->ts.in_err_trap;
@@ -2350,7 +2350,7 @@ static void run_err_trap(shell* nonnull sh)
         sh->ps.trap_lineno = save_line;
         sh->ts.in_err_trap = save_et;
         sh->xs.errexit_ignore = save_ignore;
-        sh->last_status = save;
+        sh->lc.status = save;
 }
 
 /* ================= dispatch ================= */
@@ -2417,11 +2417,11 @@ static void run_debug_trap(shell* nonnull sh, int line)
         sh->cf.argc = 1;
         sh->cf.argv_alloc = NULL; /* borrowed */
         sh->cf.argv_alloc_len = 0;
-        int save = sh->last_status;
+        int save = sh->lc.status;
         sh->ts.in_trap = 1;
         exec_text_at(sh, action, line > 0 ? line : 1);
         sh->ts.in_trap = 0;
-        sh->last_status = save;
+        sh->lc.status = save;
         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
 }
 
@@ -2473,7 +2473,7 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
         }
         job_pgid_set(sh, pid, pid, 0);
         add_job(sh, pid, c);
-        sh->last_bg_pid = pid;
+        sh->lc.bg_pid = pid;
         return 0;
 }
 
@@ -3057,7 +3057,7 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                                 }
                                 int m = sh->shopts.extglob ? sh_match_extglob(pat_use, q, subj_use)
                                                            : sh_match(pat_use, q, subj_use);
-                                if (sh->debug_case && !strcmp(subject, "arch"))
+                                if (sh->dbg.case_trace && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
                                                 pat, subject, m, executing);
                                 free(pat);
@@ -3222,7 +3222,7 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
 
         add_job(sh, pid, c->u.coproc.body);
         sh->js.jobs->coproc_name = xstrdup(c->u.coproc.name);
-        sh->last_bg_pid = pid;
+        sh->lc.bg_pid = pid;
         return 0;
 }
 
@@ -3438,7 +3438,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
                         c->type != CMD_FOR && c->type != CMD_CASE &&
                         c->type != CMD_SELECT && c->type != CMD_TIME &&
                         c->type != CMD_COPROC && c->type != CMD_GROUP;
-        sh->last_status = st;
+        sh->lc.status = st;
         /* bash refreshes PIPESTATUS for simple commands, subshells and
          * arithmetic/conditional commands (pipelines set it themselves) */
         if (c->type == CMD_SIMPLE || c->type == CMD_SUBSHELL ||
@@ -3482,7 +3482,7 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
                       (sh->xs.exn_kind == EXN_ABORT && sh->xs.resume_abort)))
                         rethrow(sh);
                 st = sh->xs.exn_code;
-                sh->last_status = st;
+                sh->lc.status = st;
         }
         sh->xs.exn = f.prev;
         return st;
@@ -3688,7 +3688,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         array_item *nullable arrays = NULL, *nullable *nonnull artail = &arrays;
         int cmd_seen = 0;
 
-        sh->subst_status = -1;
+        sh->lc.subst = -1;
 
         for (elem* nullable e = c->u.simple.elems; e; e = e->next) {
                 if (e->type == ELEM_ARRAY) {
@@ -3803,10 +3803,10 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                         } else {
                                 save_stack_push(&sv);
                                 saved = 1;
-                                st = sh->subst_status >= 0 ? sh->subst_status : 0;
+                                st = sh->lc.subst >= 0 ? sh->lc.subst : 0;
                         }
                 } else {
-                        st = sh->subst_status >= 0 ? sh->subst_status : 0;
+                        st = sh->lc.subst >= 0 ? sh->lc.subst : 0;
                 }
                 if (arr_st)
                         st = arr_st;
@@ -3874,12 +3874,12 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 }
         }
         /* $_ is the last argument, or empty for an assignment-only command */
-        free(sh->last_arg);
-        sh->last_arg = xstrdup(words.len ? words.v[words.len - 1] : "");
+        free(sh->lc.arg);
+        sh->lc.arg = xstrdup(words.len ? words.v[words.len - 1] : "");
         {
                 var* nonnull uv = var_set(sh->scope, "_");
                 free(uv->value);
-                uv->value = xstrdup(sh->last_arg);
+                uv->value = xstrdup(sh->lc.arg);
         }
         sv_free(&words);
         free_assigns(assigns);
@@ -3911,7 +3911,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 close(fds[1]);
                 if (!sh->shopts.inherit_errexit)
                         sh->opts.errexit = 0;
-                sh->in_subshell++;
+                sh->sess.subshell++;
                 reset_subshell(sh);
                 reset_child_signals(sh);
                 exn_frame f;
@@ -3942,7 +3942,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
         close(fds[0]);
         int wst = 0;
         waitpid(pid, &wst, 0);
-        sh->subst_status = status_from_wait(wst);
+        sh->lc.subst = status_from_wait(wst);
         char* nonnull r = sb_finish(&b);
         size_t len = strlen(r);
         while (len && r[len - 1] == '\n')
@@ -3981,7 +3981,7 @@ static int run_ast_capture(shell* nonnull sh, command* nonnull ast, char* nullab
                 saved = NULL;
         }
         free(saved);
-        sh->subst_status = st;
+        sh->lc.subst = st;
         return st;
 }
 
@@ -4006,7 +4006,7 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
                         dup2(out_fd, 1);
                         close(out_fd);
                 }
-                sh->in_subshell++;
+                sh->sess.subshell++;
                 reset_subshell(sh);
                 reset_child_signals(sh);
                 exn_frame f;
@@ -4121,7 +4121,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                         failed = 1;
                                         break;
                                 }
-                                if (sh->debug_ast) {
+                                if (sh->dbg.ast_dump) {
                                         fflush(stdout);
                                         ast_dump(c, stderr);
                                 }
@@ -4152,7 +4152,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 free(subs.v);
-                if (c && sh->debug_ast) {
+                if (c && sh->dbg.ast_dump) {
                         fflush(stdout);
                         ast_dump(c, stderr);
                 }
@@ -4237,7 +4237,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
                         status = sh->xs.exn_code;
                         break;
                 default:
-                        status = sh->last_status;
+                        status = sh->lc.status;
                         break;
                 }
         }
@@ -4347,7 +4347,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                 }
                                 break;
                         }
-                        if (sh->debug_ast) {
+                        if (sh->dbg.ast_dump) {
                                 fflush(stdout);
                                 ast_dump(c, stderr);
                         }
@@ -4388,7 +4388,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         st = sh->xs.exn_code;
                         break;
                 default:
-                        st = sh->last_status;
+                        st = sh->lc.status;
                         break;
                 }
         }
@@ -4578,9 +4578,9 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 sigemptyset(&sa.sa_mask);
                 sigaction(SIGCHLD, &sa, NULL);
         }
-        sh->shell_pid = getpid();
-        sh->shell_pgid = getpgrp();
-        sh->tty_fd = 0;
+        sh->proc.pid = getpid();
+        sh->proc.pgid = getpgrp();
+        sh->proc.tty = 0;
         sh->globals = scope_new(NULL);
         sh->scope = sh->globals;
         sh->cf.argv0 = xstrdup("evil");
@@ -4612,7 +4612,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                         setopt_set_by_name(sh, t, 1);
                 free(cp);
         }
-        sh->subst_status = -1;
+        sh->lc.subst = -1;
         for (char* nullable* nonnull e = envp; e && *e; e++) {
                 const char* nullable eq = strchr(*e, '=');
                 if (!eq)
@@ -4682,8 +4682,8 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         }
 
         /* debug switches are read once, not on every command */
-        sh->debug_case = getenv("EVIL_DEBUG_CASE") != NULL;
-        sh->debug_ast = getenv("EVIL_DUMP_AST") != NULL;
+        sh->dbg.case_trace = getenv("EVIL_DEBUG_CASE") != NULL;
+        sh->dbg.ast_dump = getenv("EVIL_DUMP_AST") != NULL;
 
         /* keep an inherited logical PWD when it names the current directory */
         const char* nullable env_pwd = var_get_str(sh->globals, "PWD");

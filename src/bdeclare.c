@@ -533,7 +533,7 @@ static int decl_functions(shell* nonnull sh, int argc, char* nullable* nonnull a
                 /* bash lists functions sorted by name */
                 strvec names;
                 sv_init(&names);
-                for (func_entry* nullable f = sh->functions; f; f = f->next) {
+                for (func_entry* nullable f = sh->cmds.functions; f; f = f->next) {
                         if (readonly_mode && !(f->attrs & V_READONLY))
                                 continue;
                         if (export_mode && !(f->attrs & V_EXPORT))
