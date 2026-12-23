@@ -11,13 +11,18 @@
 
 /* ================= xfields ================= */
 
+#define XF_INLINE 64
+
 typedef struct xfield {
-        char* nullable buf; /* s and q share one allocation: s = buf, q = buf + cap */
+        char* nullable buf; /* heap backing when heap: s = buf, q = buf + cap */
         char* nullable s;
         unsigned char* nullable q;
         size_t len;
         size_t cap;
         int has_quoted;
+        int heap; /* buf owns the storage; otherwise small/qsmall do */
+        char small[XF_INLINE];
+        unsigned char qsmall[XF_INLINE];
 } xfield;
 
 typedef struct xfields {
@@ -41,6 +46,12 @@ static void xf_new_field(xfields* nonnull x)
         if (x->len == x->cap) {
                 x->cap = x->cap ? x->cap * 2 : 4;
                 x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
+                /* fields with inline storage point into themselves: rebase */
+                for (size_t i = 0; i < x->len; i++)
+                        if (!x->v[i].heap && x->v[i].s) {
+                                x->v[i].s = x->v[i].small;
+                                x->v[i].q = x->v[i].qsmall;
+                        }
         }
         xf_field_init(&x->v[x->len++]);
 }
@@ -49,30 +60,31 @@ static void xf_grow(xfield* nonnull f, size_t need)
 {
         if (f->len + need + 1 <= f->cap)
                 return;
-        size_t old_cap = f->cap;
-        size_t nc = f->cap ? f->cap : 32;
+        size_t nc = f->cap ? f->cap : XF_INLINE;
         while (nc < f->len + need + 1)
                 nc *= 2;
-        f->buf = xrealloc(f->buf, nc * 2);
-        f->s = f->buf;
-        f->q = (unsigned char*)f->buf + nc;
-        if (old_cap && f->len)
-                memmove(f->q, f->buf + old_cap, f->len);
+        if (!f->heap && nc <= XF_INLINE) { /* stays on the struct */
+                f->cap = nc;
+                f->s = f->small;
+                f->q = f->qsmall;
+                return;
+        }
+        char* nonnull nb = xrealloc(f->heap ? f->buf : NULL, nc * 2);
+        char* nonnull nq = nb + nc;
+        if (f->len) {
+                if (f->heap) {
+                        /* s stays at nb; only the q half moves */
+                        memmove(nq, nb + f->cap, f->len);
+                } else {
+                        memcpy(nb, f->small, f->len);
+                        memcpy(nq, f->qsmall, f->len);
+                }
+        }
+        f->buf = nb;
+        f->s = nb;
+        f->q = (unsigned char*)nq;
         f->cap = nc;
-}
-
-static void xf_putc(xfields* nonnull x, int c, int quoted)
-{
-        if (x->len == 0)
-                xf_new_field(x);
-        xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, 1);
-        f->s[f->len] = (char)c;
-        f->q[f->len] = (unsigned char)quoted;
-        f->len++;
-        f->s[f->len] = '\0'; /* keep it NUL-terminated */
-        if (quoted == 1)
-                f->has_quoted = 1;
+        f->heap = 1;
 }
 
 static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
@@ -112,6 +124,23 @@ static void xf_putn(xfields* nonnull x, const char* nonnull s, const unsigned ch
                 }
 }
 
+/* append n bytes that all share one quoting state in one go */
+static void xf_put_run(xfields* nonnull x, const char* nonnull s, size_t n, int quoted)
+{
+        if (n == 0)
+                return;
+        if (x->len == 0)
+                xf_new_field(x);
+        xfield* nonnull f = &x->v[x->len - 1];
+        xf_grow(f, n);
+        memcpy(f->s + f->len, s, n);
+        memset(f->q + f->len, quoted, n); /* 2 = glob-active literal */
+        f->len += n;
+        f->s[f->len] = '\0';
+        if (quoted == 1)
+                f->has_quoted = 1;
+}
+
 static void xf_mark_quoted(xfields* nonnull x)
 {
         if (x->len == 0)
@@ -127,7 +156,8 @@ static void xf_break(xfields* nonnull x)
 static void xf_free(xfields* nonnull x)
 {
         for (size_t i = 0; i < x->len; i++)
-                free(x->v[i].buf);
+                if (x->v[i].heap)
+                        free(x->v[i].buf);
         free(x->v);
         xfs_init(x);
 }
@@ -147,6 +177,40 @@ static const char* nonnull shell_ifs(shell* nonnull sh)
         return v ? v : " \t\n";
 }
 
+/* every byte a single-byte character: the multibyte helpers degenerate */
+static int str_ascii(const char* nonnull s)
+{
+        for (; *s; s++)
+                if ((unsigned char)*s >= 0x80)
+                        return 0;
+        return 1;
+}
+
+static size_t str_char_len(const char* nonnull s)
+{
+        size_t n = 0;
+        for (; *s; s++, n++)
+                if ((unsigned char)*s >= 0x80)
+                        return n + mb_str_len(s);
+        return n;
+}
+
+static size_t str_byte_off(const char* nonnull s, size_t idx)
+{
+        if (!str_ascii(s))
+                return mb_byte_off(s, idx);
+        size_t n = strlen(s);
+        return idx < n ? idx : n;
+}
+
+/* one character's byte count, ASCII without the locale call */
+static size_t char_bytes_fast(const char* nonnull s)
+{
+        if (*s && (unsigned char)*s < 0x80)
+                return 1;
+        return mb_char_bytes(s);
+}
+
 static char* nonnull join_vals(char* nonnull* nullable v, size_t n, const char* nonnull sep)
 {
         strbuf b;
@@ -161,6 +225,18 @@ static char* nonnull join_vals(char* nonnull* nullable v, size_t n, const char* 
 
 static char* nonnull join_vals_all(xfields* nonnull x)
 {
+        if (x->len == 1) {
+                /* single field: hand its buffer over instead of copying */
+                xfield* nonnull f = &x->v[0];
+                if (!f->s)
+                        return xstrdup("");
+                if (!f->heap)
+                        return xstrndup(f->s, f->len);
+                char* nonnull r = f->buf;
+                f->buf = f->s = NULL;
+                f->q = NULL;
+                return r;
+        }
         strbuf b;
         sb_init(&b);
         for (size_t i = 0; i < x->len; i++) {
@@ -751,12 +827,12 @@ static int pat_literal(const char* nonnull pat, const unsigned char* nonnull q)
 /* byte offsets of every character boundary: nchars+1 entries */
 static size_t* nonnull char_boundaries(shell* nonnull sh, const char* nonnull s, size_t* nonnull count_out)
 {
-        size_t n = mb_str_len(s);
+        size_t n = str_char_len(s);
         size_t* nonnull b = sc_alloc(sh, (n + 1) * sizeof(size_t));
         b[0] = 0;
         size_t off = 0;
         for (size_t i = 0; i < n; i++) {
-                off += mb_char_bytes(s + off);
+                off += char_bytes_fast(s + off);
                 b[i + 1] = off;
         }
         *count_out = n + 1;
@@ -807,44 +883,64 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                         const char* nonnull repl, int global, int mode)
 {
         char* nonnull s = *sp;
-        size_t nb;
-        size_t* nonnull bd = char_boundaries(sh, s, &nb);
-        size_t total = bd[nb - 1];
         strbuf out;
         sb_init(&out);
 
-        if (mode == 1) { /* prefix */
-                size_t best = sh_match_prefix_len(pat, q, s, total, sh->shopts.extglob, 1);
+        if (mode == 1 || mode == 2) { /* prefix / suffix: boundaries are not needed */
+                size_t total = strlen(s);
+                size_t best = mode == 1
+                                  ? sh_match_prefix_len(pat, q, s, total, sh->shopts.extglob, 1)
+                                  : sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, 1);
                 if (best != SIZE_MAX) {
-                        sb_put_repl(&out, repl, s, best);
-                        sb_puts(&out, s + best);
+                        if (mode == 1) {
+                                sb_put_repl(&out, repl, s, best);
+                                sb_puts(&out, s + best);
+                        } else {
+                                sb_putn(&out, s, best);
+                                sb_put_repl(&out, repl, s + best, total - best);
+                        }
                         sc_free(sh, s);
-                        sc_free(sh, bd);
                         *sp = sc_take(sh, sb_finish(&out));
                         return;
                 }
                 sb_free(&out);
-                sc_free(sh, bd);
-                return;
-        }
-        if (mode == 2) { /* suffix */
-                size_t best = sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, 1);
-                if (best != SIZE_MAX) {
-                        sb_putn(&out, s, best);
-                        sb_put_repl(&out, repl, s + best, total - best);
-                        sc_free(sh, s);
-                        sc_free(sh, bd);
-                        *sp = sc_take(sh, sb_finish(&out));
-                        return;
-                }
-                sb_free(&out);
-                sc_free(sh, bd);
                 return;
         }
 
+        int literal = pat_literal(pat, q);
+        if (literal && str_ascii(s)) {
+                /* byte offsets are character boundaries: plain byte scan */
+                size_t total = strlen(s);
+                size_t plen = strlen(pat);
+                size_t i = 0;
+                int changed = 0;
+                while (i < total) {
+                        if (plen && i + plen <= total && !memcmp(s + i, pat, plen)) {
+                                sb_put_repl(&out, repl, s + i, plen);
+                                i += plen;
+                                changed = 1;
+                                if (!global) {
+                                        sb_puts(&out, s + i);
+                                        break;
+                                }
+                        } else {
+                                sb_putc(&out, s[i++]);
+                        }
+                }
+                if (!changed) {
+                        sb_free(&out);
+                        return;
+                }
+                sc_free(sh, s);
+                *sp = sc_take(sh, sb_finish(&out));
+                return;
+        }
+
+        size_t nb;
+        size_t* nonnull bd = char_boundaries(sh, s, &nb);
+        size_t total = bd[nb - 1];
         size_t ci = 0;
         int changed = 0;
-        int literal = pat_literal(pat, q);
         size_t plen = literal ? strlen(pat) : 0;
         size_t* nullable ends = NULL;
         if (!literal) {
@@ -992,6 +1088,13 @@ static char* nonnull oparg_pattern(expctx* nonnull e, word* nullable argword, co
 /* convert one multibyte character (upper/lower); *adv = bytes consumed */
 static char* nonnull mb_convert_char(const char* nonnull p, size_t* nonnull adv, int upper)
 {
+        if ((unsigned char)*p < 0x80) { /* ASCII: no locale calls */
+                *adv = 1;
+                char* nonnull o = xmalloc(2);
+                o[0] = upper ? (char)toupper((unsigned char)*p) : (char)tolower((unsigned char)*p);
+                o[1] = 0;
+                return o;
+        }
         mbstate_t st;
         memset(&st, 0, sizeof(st));
         wchar_t wc;
@@ -1377,17 +1480,19 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 char* nonnull offtxt = colon < 0 ? xstrndup(inner + i, n - i) : xstrndup(inner + i, (size_t)colon - i);
                 char* nullable lentxt = colon < 0 ? NULL : xstrndup(inner + colon + 1, n - colon - 1);
                 int err = 0;
-                char* nonnull offexp = expand_to_string(sh, offtxt);
+                char* nonnull offexp = expand_text_needs_pass(offtxt) ? expand_to_string(sh, offtxt) : offtxt;
                 intmax_t off = arith_eval(sh, offexp, &err);
-                free(offexp);
+                if (offexp != offtxt)
+                        free(offexp);
                 if (err)
                         sh_error(sh, 1, "arithmetic syntax error in substring offset: %s", offtxt);
                 intmax_t llen = -1;
                 int has_len = 0;
                 if (lentxt) {
-                        char* nonnull lenexp = expand_to_string(sh, lentxt);
+                        char* nonnull lenexp = expand_text_needs_pass(lentxt) ? expand_to_string(sh, lentxt) : lentxt;
                         llen = arith_eval(sh, lenexp, &err);
-                        free(lenexp);
+                        if (lenexp != lentxt)
+                                free(lenexp);
                         has_len = 1;
                         if (err)
                                 sh_error(sh, 1, "arithmetic syntax error in substring length: %s", lentxt);
@@ -1486,7 +1591,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 }
                 for (size_t k = 0; k < v->n; k++) {
                         char* nonnull s = v->v[k];
-                        intmax_t len = (intmax_t)mb_str_len(s);
+                        intmax_t len = (intmax_t)str_char_len(s);
                         intmax_t o = off;
                         if (o < 0)
                                 o += len;
@@ -1505,8 +1610,8 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                 cnt = 0;
                         if (o + cnt > len)
                                 cnt = len - o;
-                        size_t bs = mb_byte_off(s, (size_t)o);
-                        size_t be = mb_byte_off(s, (size_t)(o + cnt));
+                        size_t bs = str_byte_off(s, (size_t)o);
+                        size_t be = str_byte_off(s, (size_t)(o + cnt));
                         char* nonnull ns = xstrndup(s + bs, be - bs);
                         pval_set(v, k, ns);
                 }
@@ -1529,7 +1634,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                         sb_init(&out);
                         const char* nonnull p = s;
                         while (*p) {
-                                size_t adv = mb_char_bytes(p);
+                                size_t adv = char_bytes_fast(p);
                                 char* nonnull one = xstrndup(p, adv);
                                 int m = q ? pattern_match(sh, pat, q, one) : 1;
                                 free(one);
@@ -1749,15 +1854,13 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
         check_nounset(e, name, inner, n, r->op_start, v, *at, *star);
 
         if (r->length) {
-                char* nonnull s;
-                if (*at || *star)
-                        s = itoa_s((intmax_t)v->n);
-                else
-                        s = itoa_s((intmax_t)mb_str_len(v->n ? v->v[0] : ""));
-                xf_puts(e->xf, s, e->in_dq);
+                char lbuf[32];
+                intmax_t num = (*at || *star) ? (intmax_t)v->n
+                                              : (intmax_t)str_char_len(v->n ? v->v[0] : "");
+                snprintf(lbuf, sizeof(lbuf), "%jd", num);
+                xf_puts(e->xf, lbuf, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
-                free(s);
                 pval_free(v);
                 free(indirect_name);
                 return 1;
@@ -1770,6 +1873,15 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
         return 0;
 }
 
+static void copy_into(char* nonnull dst, size_t cap, const char* nonnull src)
+{
+        size_t l = strlen(src);
+        if (l >= cap)
+                l = cap - 1;
+        memcpy(dst, src, l);
+        dst[l] = 0;
+}
+
 static void expand_param_part(expctx* nonnull e, word_part* nonnull part)
 {
         if (part->u.param.len == 0)
@@ -1779,9 +1891,9 @@ static void expand_param_part(expctx* nonnull e, word_part* nonnull part)
         pref r;
         memset(&r, 0, sizeof(r));
         if (part->u.param.name)
-                snprintf(r.name, sizeof(r.name), "%s", part->u.param.name);
+                copy_into(r.name, sizeof(r.name), part->u.param.name);
         if (part->u.param.sub) {
-                snprintf(r.sub, sizeof(r.sub), "%s", part->u.param.sub);
+                copy_into(r.sub, sizeof(r.sub), part->u.param.sub);
                 r.has_sub = 1;
         }
         r.length = (int)part->u.param.length;
@@ -1861,7 +1973,14 @@ static void split_one(shell* nonnull sh, xfield* nonnull f, xfields* nonnull out
                 if (len == 0 && !f->has_quoted)
                         return;
                 xf_new_field(out);
-                out->v[out->len - 1] = *f;
+                xfield* nonnull nf = &out->v[out->len - 1];
+                *nf = *f;
+                if (!f->heap && f->s) { /* inline storage: rebind to the new home */
+                        memcpy(nf->small, f->small, f->len + 1);
+                        memcpy(nf->qsmall, f->qsmall, f->len);
+                        nf->s = nf->small;
+                        nf->q = nf->qsmall;
+                }
                 memset(f, 0, sizeof(*f));
                 return;
         }
@@ -2514,16 +2633,11 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                 int save = e->in_dq;
                 e->in_dq = (parts->quoted || e->force_dq) ? 1 : 0;
                 switch (parts->type) {
-                case WE_LITERAL:
-                        for (size_t i = 0; i < parts->u.lit.len; i++) {
-                                char lc = parts->u.lit.text[i];
-                                /* 2 = literal source text: glob-active but
-                                 * never split */
-                                xf_putc(e->xf, lc,
-                                        (parts->quoted || e->in_dq) ? 1
-                                                                    : (e->oparg ? 0 : 2));
-                        }
+                case WE_LITERAL: {
+                        int qv = (parts->quoted || e->in_dq) ? 1 : (e->oparg ? 0 : 2);
+                        xf_put_run(e->xf, parts->u.lit.text, parts->u.lit.len, qv);
                         break;
+                }
                 case WE_PARAM:
                         expand_param_part(e, parts);
                         break;
@@ -2655,6 +2769,33 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
                 return xstrdup("");
         if (!w->parts)
                 return xstrdup(w->explicit_empty ? "" : (w->text ? w->text : ""));
+        if (!w->parts->next && w->parts->type == WE_LITERAL)
+                return xstrndup(w->parts->u.lit.text, w->parts->u.lit.len);
+        if (!w->parts->next && w->parts->type == WE_PARAM) {
+                /* plain ${name}: skip the field machinery entirely */
+                word_part* nonnull p = w->parts;
+                const char* nonnull nm = p->u.param.name;
+                if (p->u.param.len && nm && nm[0] && !p->u.param.sub && !p->u.param.length &&
+                    !p->u.param.indirect && p->u.param.op_start >= p->u.param.len &&
+                    strcmp(nm, "@") && strcmp(nm, "*")) {
+                        int at, star;
+                        pval v = get_named(sh, nm, NULL, &at, &star);
+                        expctx e = {.sh = sh};
+                        check_nounset(&e, nm, p->u.param.text, p->u.param.len,
+                                      p->u.param.op_start, &v, at, star);
+                        char* nonnull r;
+                        if (v.n == 1 && !v.a) { /* own the string: hand it over */
+                                r = v.v[0];
+                                v.v[0] = NULL;
+                        } else if (v.n == 0) {
+                                r = xstrdup("");
+                        } else {
+                                r = join_vals(v.v, v.n, "");
+                        }
+                        pval_free(&v);
+                        return r;
+                }
+        }
         xfields xf = {0};
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
@@ -2733,6 +2874,30 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
 {
         if (!w || !w->parts)
                 return expand_pattern(sh, w ? w->text : "", qmask);
+        /* all-literal parts: the field would be their concatenation */
+        size_t total = 0;
+        int all_lit = 1;
+        for (word_part* nullable p = w->parts; p; p = p->next) {
+                if (p->type != WE_LITERAL) {
+                        all_lit = 0;
+                        break;
+                }
+                total += p->u.lit.len;
+        }
+        if (all_lit) {
+                char* nonnull r = xmalloc(total + 1);
+                unsigned char* nonnull q = xmalloc(total + 1);
+                size_t k = 0;
+                for (word_part* nullable p = w->parts; p; p = p->next) {
+                        memcpy(r + k, p->u.lit.text, p->u.lit.len);
+                        memset(q + k, p->quoted ? 1 : 0, p->u.lit.len);
+                        k += p->u.lit.len;
+                }
+                r[total] = 0;
+                q[total] = 0;
+                *qmask = q;
+                return r;
+        }
         xfields xf = {0};
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
