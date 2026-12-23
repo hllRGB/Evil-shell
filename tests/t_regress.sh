@@ -1382,6 +1382,13 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== test: three arguments with -a/-o"
+( [ -z -a ] ]; echo "a=$?" )
+( [ -z -a -a ]; echo "b=$?" )
+( [ "" -a x ]; echo "c=$?" )
+( [ "" -o x ]; echo "d=$?" )
+( [ x -o "" ]; echo "e=$?" )
+
 echo "== arith: nounset reads unset variables as errors =="
 ( set -o nounset; (( undef1++ )) ); echo "st=$?"
 ( set -o nounset; x=$(( y + 5 )) ); echo "st=$?"

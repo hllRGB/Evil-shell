@@ -293,10 +293,12 @@ int bi_test(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (!strcmp(av[0], "(") && !strcmp(av[2], ")"))
                         return av[1][0] ? 0 : 1;
-                if (!strcmp(av[1], "-a") || !strcmp(av[1], "-o")) {
-                        warnx_("%s: too many arguments", nm);
-                        return 2;
-                }
+                /* bash reads `[ -z -a ] ]' as -z AND ]: each side is a
+                 * one-argument expression (non-empty string) */
+                if (!strcmp(av[1], "-a"))
+                        return (av[0][0] && av[2][0]) ? 0 : 1;
+                if (!strcmp(av[1], "-o"))
+                        return (av[0][0] || av[2][0]) ? 0 : 1;
                 warnx_("%s: %s: binary operator expected", nm, av[1]);
                 return 2;
         }
