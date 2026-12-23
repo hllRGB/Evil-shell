@@ -3321,15 +3321,17 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 if (ref) {
                         word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = p->subs->v[ref->index];
+                        part->nofork = 1;
                         if (s[2] == '|')
-                                part->nofork = 1;
+                                part->valsub = 1;
                         return s + (ref->end - ref->start);
                 }
                 if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast)) {
                         word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = ast;
+                        part->nofork = 1;
                         if (s[2] == '|')
-                                part->nofork = 1;
+                                part->valsub = 1;
                         return s + close + 1;
                 }
         }

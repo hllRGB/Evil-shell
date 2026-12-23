@@ -4078,10 +4078,120 @@ static char* nonnull cmd_substitute_ast(shell* nonnull sh, command* nonnull ast)
         return capture_output(sh, NULL, ast);
 }
 
+/* ${ cmd; }: run the AST in the current shell with stdout on a temporary
+ * file, then read back what it printed (bash function_substitute). Variable
+ * changes persist; the substitution value is the captured output. */
+static char* nonnull read_captured_output(int fd)
+{
+        strbuf b;
+        sb_init(&b);
+        char buf[8192];
+        int nullbyte = 0;
+        for (;;) {
+                ssize_t n = read(fd, buf, sizeof(buf));
+                if (n < 0 && errno == EINTR)
+                        continue;
+                if (n <= 0)
+                        break;
+                ssize_t run = 0;
+                for (ssize_t i = 0; i < n; i++) {
+                        if (buf[i] != 0) {
+                                run++;
+                                continue;
+                        }
+                        if (run) {
+                                sb_putn(&b, buf + i - run, (size_t)run);
+                                run = 0;
+                        }
+                        nullbyte = 1;
+                }
+                if (run)
+                        sb_putn(&b, buf + n - run, (size_t)run);
+        }
+        if (nullbyte)
+                warnx_("warning: command substitution: ignored null byte in input");
+        char* nonnull r = sb_finish(&b);
+        size_t len = strlen(r);
+        while (len && r[len - 1] == '\n')
+                r[--len] = 0;
+        return r;
+}
+
+static int run_ast_stdout(shell* nonnull sh, command* nonnull ast, char* nullable* nonnull out)
+{
+        fflush(NULL);
+        FILE* nullable tf = tmpfile();
+        int fd = tf ? fileno(tf) : -1;
+        int saved = fd >= 0 ? fcntl(1, F_DUPFD_CLOEXEC, 10) : -1;
+        int saved_errno = errno;
+        if (fd < 0 || (saved < 0 && saved_errno != EBADF) || dup2(fd, 1) < 0) {
+                warnx_("cannot capture standard output: %s", strerror(errno));
+                if (saved >= 0)
+                        close(saved);
+                if (tf)
+                        fclose(tf);
+                *out = xstrdup("");
+                sh->lc.subst = 1;
+                return 1;
+        }
+        int save_errexit = sh->opts.errexit;
+        /* -e is off inside the funsub unless inherit_errexit (bash) */
+        if (!sh->shopts.inherit_errexit)
+                sh->opts.errexit = 0;
+        sh->nest.funsub++; /* `return' is in scope (bash pushes a context) */
+        exn_frame f;
+        exn_push(sh, &f);
+        int st = 0;
+        if (setjmp(f.jb) == 0) {
+                st = exec_command(sh, ast);
+                sh->nest.funsub--;
+                fflush(NULL);
+                if (saved >= 0) {
+                        dup2(saved, 1);
+                        close(saved);
+                } else {
+                        close(1);
+                }
+                sh->opts.errexit = save_errexit;
+                sh->xs.exn = f.prev;
+        } else {
+                sh->nest.funsub--;
+                exn_unwind(sh, &f);
+                if (sh->xs.exn_kind == EXN_EXIT) {
+                        /* bash leaves stdout captured while the EXIT trap runs;
+                         * the process is leaving anyway */
+                        rethrow(sh);
+                }
+                fflush(NULL);
+                if (saved >= 0) {
+                        dup2(saved, 1);
+                        close(saved);
+                } else {
+                        close(1);
+                }
+                sh->opts.errexit = save_errexit;
+                if (sh->xs.exn_kind == EXN_RETURN) {
+                        st = sh->xs.exn_code;
+                        sh->xs.exn_kind = EXN_NONE; /* handled by this frame */
+                } else {
+                        rethrow(sh);
+                }
+        }
+        if (lseek(fd, 0, SEEK_SET) < 0)
+                warnx_("capture: %s", strerror(errno));
+        *out = read_captured_output(fd);
+        fclose(tf);
+        sh->lc.subst = st;
+        return st;
+}
+
 /* ${| cmd; }: run in the current shell; the result is REPLY (bash).
  * REPLY is an initially-unset local variable for the duration. */
-static int run_ast_capture(shell* nonnull sh, command* nonnull ast, char* nullable* nonnull out)
+static int run_ast_capture(shell* nonnull sh, command* nonnull ast, int valsub,
+                           char* nullable* nonnull out)
 {
+        if (!valsub)
+                return run_ast_stdout(sh, ast, out);
         var* nullable rv = var_find(sh->scope, "REPLY");
         char* nullable saved = (rv && rv->value) ? xstrdup(rv->value) : NULL;
         if (rv) {

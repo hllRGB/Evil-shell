@@ -707,7 +707,7 @@ int bi_exit(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_return(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (sh->cf.func_depth == 0 && sh->cf.source_depth == 0) {
+        if (sh->cf.func_depth == 0 && sh->cf.source_depth == 0 && sh->nest.funsub == 0) {
                 warnx_("return: can only `return' from a function or sourced script");
                 return 2;
         }

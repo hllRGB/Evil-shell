@@ -2649,7 +2649,12 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                 case WE_CMDSUB: {
                         if (parts->nofork && e->sh->hooks.run_ast_capture) {
                                 char* nullable res = NULL;
-                                e->sh->hooks.run_ast_capture(e->sh, parts->u.cmdsub.ast, &res);
+                                e->sh->hooks.run_ast_capture(e->sh, parts->u.cmdsub.ast,
+                                                            parts->valsub, &res);
+                                /* later expansions on the same command line see
+                                 * the funsub's status as $? (bash) */
+                                if (!parts->valsub && e->sh->lc.subst >= 0)
+                                        e->sh->lc.status = e->sh->lc.subst;
                                 xf_puts(e->xf, res ? res : "", e->in_dq);
                                 if (e->in_dq)
                                         xf_mark_quoted(e->xf);

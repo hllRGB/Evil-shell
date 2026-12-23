@@ -228,7 +228,7 @@ typedef struct exec_hooks {
         pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
                                     int out_fd);
         int (*nullable run_ast_capture)(struct shell* nonnull sh, command* nonnull ast,
-                                        char* nullable* nonnull out);
+                                        int valsub, char* nullable* nonnull out);
 } exec_hooks;
 
 /* process and terminal identity: written once at startup, then read-only */
@@ -271,6 +271,7 @@ typedef struct debug_flags {
 typedef struct nest_state {
         int loop;
         int exec;
+        int funsub; /* ${ cmd; } bodies: `return' is in scope (bash) */
 } nest_state;
 
 /* arena of the current input unit: where allocations go and how the unit
