@@ -806,6 +806,14 @@ static void next_token(parser* nonnull p)
         }
 }
 
+/* re-read the current token under the current masks and flags */
+static void parser_relex(parser* nonnull p)
+{
+        p->have_peek = 0;
+        p->lx.pos = p->tok.start;
+        next_token(p);
+}
+
 static token peek_token(parser* nonnull p)
 {
         if (!p->have_peek) {
@@ -1017,7 +1025,7 @@ static int alias_try(parser* nonnull p, size_t start, size_t end, int quoted)
         return expanded;
 }
 
-static int alias_check_hook(void* nonnull owner, size_t start, size_t end, int quoted)
+static int alias_check_hook(parser* nonnull owner, size_t start, size_t end, int quoted)
 {
         return alias_try(owner, start, end, quoted);
 }
@@ -1692,8 +1700,7 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
                         resolve_heredocs(p);
                         next_token(p);
                 } else {
-                        p->lx.pos = p->tok.start;
-                        next_token(p);
+                        parser_relex(p);
                 }
         }
         command* nullable cond = parse_list(p, NULL);
@@ -1904,9 +1911,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
         p->alias_casepat = 1; /* patterns never expand aliases (bash) */
         if (p->tok.type != TOK_WORD && p->tok.type != TOK_LPAREN) {
                 /* the pattern start was read under the caller's masks */
-                p->have_peek = 0;
-                p->lx.pos = p->tok.start;
-                next_token(p);
+                parser_relex(p);
         }
         if (p->tok.type == TOK_LPAREN)
                 advance(p); /* optional leading ( */
@@ -2981,9 +2986,7 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
         sp.term_mask = TOK_RBRACE | TOK_EOF;
         /* the first token was read before the masks were set */
-        sp.have_peek = 0;
-        sp.lx.pos = sp.tok.start;
-        next_token(&sp);
+        parser_relex(&sp);
         command* nullable ast = NULL;
         if (!parse_list_catch(&sp, NULL, &ast)) {
                 arena_restore(p->a, cp);
@@ -3040,7 +3043,7 @@ static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
 
 /* lexer hook: speculatively parse a $(...) to find its real end.
  * The arena is rewound; the ast is discarded (compile_word re-parses). */
-static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
+static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
 {
         parser* nonnull p = owner;
         arena_checkpoint cp = arena_save(p->a);
@@ -3088,9 +3091,7 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
         sp.term_mask = TOK_RBRACE | TOK_EOF;
         /* the first token was read before the masks were set */
-        sp.have_peek = 0;
-        sp.lx.pos = sp.tok.start;
-        next_token(&sp);
+        parser_relex(&sp);
         command* nullable ast = NULL;
         if (!parse_list_catch(&sp, NULL, &ast)) {
                 int res = sub_parse_result(&sp);
@@ -3112,7 +3113,7 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
         return SUB_PARSE_OK;
 }
 
-static size_t parser_scan_funsub(void* nonnull owner, size_t start)
+static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
 {
         parser* nonnull p = owner;
         arena_checkpoint cp = arena_save(p->a);

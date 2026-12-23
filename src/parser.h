@@ -140,12 +140,13 @@ typedef struct lexer {
 
         /* optional parser hook: returns the absolute offset just past the
          * matching `)' of a `$(` at `start', or 0 when it cannot tell. */
-        void* nullable owner;
-        size_t (*nullable scan_cmdsub)(void* nullable owner, size_t start);
-        size_t (*nullable scan_funsub)(void* nullable owner, size_t start);
+        struct parser* nullable owner;
+        size_t (*nullable scan_cmdsub)(struct parser* nullable owner, size_t start);
+        size_t (*nullable scan_funsub)(struct parser* nullable owner, size_t start);
         /* returns 1 when the word was alias-expanded: the lexer restarts
          * at the (rewritten) current position */
-        int (*nullable alias_check)(void* nullable owner, size_t start, size_t end, int quoted);
+        int (*nullable alias_check)(struct parser* nullable owner, size_t start, size_t end,
+                                    int quoted);
 } lexer;
 
 /* ================= parser ================= */
