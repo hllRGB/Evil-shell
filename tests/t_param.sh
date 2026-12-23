@@ -24,4 +24,8 @@ p='a*'
 echo "${x#$p}" "${x#a*}" "${x#"a*"}"
 echo "${x/$p/Z}"
 printf '<%s>' "${y:-{1,2}}"; echo
+EVILT_A=1 EVILT_B=2
+echo "${!EVILT_@}" "${!EVILT_*}"
+unset EVILT_A EVILT_B
+echo "${!EVILT_@}"
 echo done

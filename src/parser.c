@@ -684,7 +684,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                                 return make_token(lx, TOK_RBRACE, start, lx->pos);
                         }
                         if (term_mask & TOK_RBRACE)
-                                return make_token(lx, TOK_EOF, start, start);
+                                return make_token(lx, TOK_EOF, start, start + 1);
                         /* otherwise it is an ordinary word character */
                 }
 

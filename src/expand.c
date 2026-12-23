@@ -543,7 +543,6 @@ static void collect_prefix_names(shell* nonnull sh, const char* nonnull prefix, 
                         }
         for (size_t i = 0; i < names.len; i++)
                 pval_push_owned(out, names.v[i]);
-        free(names.v);
 }
 
 static pval get_named(shell* nonnull sh, const char* nonnull name, const char* nullable sub,

@@ -2050,26 +2050,90 @@ static arr_save arr_push(shell* nonnull sh, const char* nonnull varname, const c
         return sv;
 }
 
-/* push a whole argument vector (BASH_ARGV); popped with arr_pop */
-static arr_save args_push(shell* nonnull sh, int argc, char* nullable* nullable argv)
+/* BASH_ARGC/BASH_ARGV are a stack with the newest frame at index 0.
+ * Frames are pushed and popped in place (bash's push_args/pop_args), never
+ * detached: a main frame seeded while a frame is active must survive that
+ * frame's pop. */
+static var* nonnull arg_array(shell* nonnull sh, const char* nonnull name)
 {
-        arr_save sv = {0};
-        var* nullable v = var_find(sh->scope, "BASH_ARGV");
+        var* nonnull v = var_find(sh->scope, name);
         if (!v)
-                v = var_set(sh->scope, "BASH_ARGV");
+                v = var_set(sh->scope, name);
         v->attrs |= V_ARRAY;
-        arr_detach(&sv, v);
+        return v;
+}
+
+static void arr_shift_right(var* nonnull v, size_t n)
+{
+        if (n == 0)
+                return;
+        intmax_t max = var_array_max(v);
+        for (intmax_t i = max; i >= 0; i--) {
+                char* nullable val = var_array_get(v, i);
+                if (val)
+                        var_array_set(v, (size_t)i + n, val);
+                else
+                        var_array_unset(v, i + (intmax_t)n);
+        }
+}
+
+static void arr_shift_left(var* nonnull v)
+{
+        intmax_t max = var_array_max(v);
+        if (max < 0)
+                return;
+        for (intmax_t i = 1; i <= max; i++) {
+                char* nullable val = var_array_get(v, i);
+                if (val)
+                        var_array_set(v, (size_t)(i - 1), val);
+                else
+                        var_array_unset(v, i - 1);
+        }
+        var_array_unset(v, max);
+}
+
+/* push one call frame: ARGC entry plus its ARGV block, both at index 0 */
+static void args_frame_push(shell* nonnull sh, int argc, char* nullable* nullable argv)
+{
+        var* nonnull av = arg_array(sh, "BASH_ARGC");
+        var* nonnull vv = arg_array(sh, "BASH_ARGV");
+        arr_shift_right(av, 1);
+        arr_shift_right(vv, (size_t)argc);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", argc);
+        var_array_set(av, 0, buf);
         for (int i = 0; i < argc; i++)
-                var_array_set(v, (size_t)i, argv[argc - 1 - i] ? argv[argc - 1 - i] : "");
-        var_array_iter it = {0};
-        intmax_t idx;
-        char* nonnull val;
-        while (arr_saved_next(&sv, &it, &idx, &val))
-                var_array_set(v, (size_t)argc + (size_t)idx, val);
-        sv.v = v;
-        sv.name = "BASH_ARGV";
-        sv.id = v->id;
-        return sv;
+                var_array_set(vv, (size_t)i, argv[argc - 1 - i] ? argv[argc - 1 - i] : "");
+}
+
+static void args_frame_pop(shell* nonnull sh)
+{
+        var* nullable av = var_find_raw(sh->scope, "BASH_ARGC");
+        if (!av || !(av->attrs & V_ARRAY))
+                return;
+        char* nullable top = var_array_get(av, 0);
+        int count = top ? atoi(top) : 0;
+        arr_shift_left(av);
+        var* nullable vv = var_find_raw(sh->scope, "BASH_ARGV");
+        if (!vv || !(vv->attrs & V_ARRAY))
+                return;
+        for (int i = 0; i < count; i++)
+                arr_shift_left(vv);
+}
+
+/* seed the main frame at the bottom (never popped) */
+void sh_args_init(shell* nonnull sh)
+{
+        var* nonnull av = arg_array(sh, "BASH_ARGC");
+        var* nonnull vv = arg_array(sh, "BASH_ARGV");
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", sh->cf.argc);
+        var_array_set(av, (size_t)(var_array_max(av) + 1), buf);
+        intmax_t base = var_array_max(vv) + 1;
+        for (int i = 0; i < sh->cf.argc; i++)
+                var_array_set(vv, (size_t)(base + i),
+                              sh->cf.argv[sh->cf.argc - 1 - i] ? sh->cf.argv[sh->cf.argc - 1 - i] : "");
+        sh->cf.args_seeded = 1;
 }
 
 static void arr_pop(shell* nonnull sh, arr_save* nonnull sv)
@@ -2085,16 +2149,6 @@ static void arr_pop(shell* nonnull sh, arr_save* nonnull sv)
         cur->array = sv->arr;
         cur->array_len = sv->len;
         cur->sparse = sv->sparse;
-}
-
-/* seed the main frame of BASH_ARGC/BASH_ARGV (never popped) */
-void sh_args_init(shell* nonnull sh)
-{
-        char abuf[32];
-        snprintf(abuf, sizeof(abuf), "%d", sh->cf.argc);
-        arr_push(sh, "BASH_ARGC", abuf);
-        args_push(sh, sh->cf.argc, sh->cf.argv);
-        sh->cf.args_seeded = 1;
 }
 
 /* restore positional parameters saved around a function/source/trap; an
@@ -2179,14 +2233,10 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         char lbuf[32];
         snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
-        char abuf[32];
-        arr_save acsv = {0};
-        arr_save avsv = {0};
+        int args_frame = 0;
         if (sh->shopts.extdebug) {
-                snprintf(abuf, sizeof(abuf), "%d", argc > 0 ? argc - 1 : 0);
-                acsv = arr_push(sh, "BASH_ARGC", abuf);
-                avsv = args_push(sh, argc > 0 ? argc - 1 : 0,
-                                 argc > 0 ? argv + 1 : NULL);
+                args_frame_push(sh, argc > 0 ? argc - 1 : 0, argc > 0 ? argv + 1 : NULL);
+                args_frame = 1;
         }
         /* script files have an implicit "main" frame at the bottom; it is
          * appended after the first function's frame, whose pop restores
@@ -2222,8 +2272,8 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         arr_pop(sh, &ssv);
                         arr_pop(sh, &fnsv);
                         arr_pop(sh, &lsv);
-                        arr_pop(sh, &acsv);
-                        arr_pop(sh, &avsv);
+                        if (args_frame)
+                                args_frame_pop(sh);
                         sh->cf.main_frames = save_main;
                         rethrow(sh);
                 }
@@ -2232,8 +2282,8 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         arr_pop(sh, &ssv);
         arr_pop(sh, &fnsv);
         arr_pop(sh, &lsv);
-        arr_pop(sh, &acsv);
-        arr_pop(sh, &avsv);
+        if (args_frame)
+                args_frame_pop(sh);
         sh->cf.main_frames = save_main;
         if (fsaved)
                 save_stack_restore(&fsv);
@@ -4748,15 +4798,11 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
         /* BASH_ARGC/BASH_ARGV: the source frame holds its arguments, or the
          * filename itself when none were given (bash) */
-        char abuf[32];
-        snprintf(abuf, sizeof(abuf), "%d", argc > 0 ? argc : 1);
-        arr_save acsv = arr_push(sh, "BASH_ARGC", abuf);
-        arr_save avsv;
         if (argc > 0) {
-                avsv = args_push(sh, argc, argv);
+                args_frame_push(sh, argc, argv);
         } else {
                 char* nullable src_argv[1] = {(char*)path};
-                avsv = args_push(sh, 1, src_argv);
+                args_frame_push(sh, 1, src_argv);
         }
 
         sh->cf.source_depth++;
@@ -4781,8 +4827,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
                 arr_pop(sh, &ssv);
                 arr_pop(sh, &fnsv);
                 arr_pop(sh, &lsv);
-                arr_pop(sh, &acsv);
-                arr_pop(sh, &avsv);
+                args_frame_pop(sh);
                 rethrow(sh);
         }
         if (argc > 0) {
@@ -4791,8 +4836,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         arr_pop(sh, &ssv);
         arr_pop(sh, &fnsv);
         arr_pop(sh, &lsv);
-        arr_pop(sh, &acsv);
-        arr_pop(sh, &avsv);
+        args_frame_pop(sh);
         /* RETURN trap after a sourced file, when in scope (bash) */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
