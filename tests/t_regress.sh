@@ -1382,6 +1382,11 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== cd: logical path edge cases =="
+( cd /tmp; d=$(mktemp -d); cd "$d"; rmdir "$d"; pwd; echo "st=$?" )
+( d=$(mktemp -d); cd "$d"; rmdir "$d"; cd /tmp; echo "$(basename "$OLDPWD")"; echo "st=$?" )
+( cd nonexistent_ZZ/..; echo "st=$?" )
+
 echo "== test: three arguments with -a/-o"
 ( [ -z -a ] ]; echo "a=$?" )
 ( [ -z -a -a ]; echo "b=$?" )

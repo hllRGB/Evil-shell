@@ -479,13 +479,11 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         if (physical < 0)
                 physical = sh->opts.physical; /* set -P */
-        /* logical current dir (bash -L default), from the tracked path */
+        /* logical current dir (bash -L default), from the tracked path.
+         * It stays valid when the directory was removed (bash keeps OLDPWD) */
         const char* nullable pwdv = sh->logical_pwd;
-        struct stat pst, cst;
-        char* nullable oldpwd;
-        if (pwdv && pwdv[0] == '/' && stat(pwdv, &pst) == 0 &&
-            stat(".", &cst) == 0 && pst.st_dev == cst.st_dev &&
-            pst.st_ino == cst.st_ino)
+        char* nullable oldpwd = NULL;
+        if (pwdv && pwdv[0] == '/')
                 oldpwd = xstrdup(pwdv);
         else
                 oldpwd = getcwd(NULL, 0);
@@ -546,10 +544,14 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 else
                         sb_printf(&b, "%s/%s", oldpwd ? oldpwd : "/", target);
                 char* nonnull abs = sb_finish(&b);
-                logical = canon_logical(abs);
+                /* bash canonicalizes only an existing path (canonpath
+                 * PATH_CHECKEXISTS): `cd x/..' fails when x does not exist */
+                struct stat tst;
+                if (stat(abs, &tst) == 0)
+                        logical = canon_logical(abs);
                 free(abs);
         }
-        int crc = chdir(physical ? target : logical);
+        int crc = chdir(physical ? target : (logical ? logical : target));
         if (crc < 0 && sh->shopts.cdable_vars && !strchr(dir, '/')) {
                 /* cdable_vars: the operand names a variable holding DIR */
                 const char* nullable dv = var_get_str(sh->scope, dir);
@@ -582,7 +584,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 free(oldpwd);
                 return 1;
         }
-        char* nullable newpwd = physical ? getcwd(NULL, 0) : logical;
+        char* nullable newpwd = (physical || !logical) ? getcwd(NULL, 0) : logical;
         if (!newpwd)
                 newpwd = xstrdup(target);
         int st = 0;
@@ -651,13 +653,11 @@ int bi_pwd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         if (!physical) {
                 /* the internally tracked logical path, not $PWD: tampering
-                 * with the variable does not affect pwd -L (bash) */
+                 * with the variable does not affect pwd -L (bash). It is
+                 * printed even when the directory no longer exists. */
                 const char* nullable pwd = sh->logical_pwd;
-                if (pwd && pwd[0] == '/') {
-                        struct stat sa, sb;
-                        if (stat(pwd, &sa) == 0 && stat(".", &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino)
-                                return pwd_write(pwd);
-                }
+                if (pwd && pwd[0] == '/')
+                        return pwd_write(pwd);
         }
         char* nullable p = getcwd(NULL, 0);
         if (!p) {
