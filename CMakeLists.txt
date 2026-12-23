@@ -19,15 +19,43 @@ target_compile_options(evil PRIVATE
   -fno-omit-frame-pointer)
 target_link_libraries(evil PRIVATE m)
 
+option(EVIL_STATIC "Link the shell statically (disables readline)" OFF)
+if(EVIL_STATIC)
+  target_link_options(evil PRIVATE -static)
+endif()
+
 option(EVIL_NULLABILITY_COMPLETENESS "Warn about missing nullability annotations" OFF)
 if(EVIL_NULLABILITY_COMPLETENESS)
   target_compile_options(evil PRIVATE -Wnullability-completeness)
 endif()
 
-# static analysis: clang --analyze over all sources
+# static analysis: clang --analyze over all sources.
+# The checker list is kept in sync with tests/run_scanbuild.sh.
+set(EVIL_ANALYZER_CHECKERS
+  core.BitwiseShift
+  deadcode.DeadStores
+  optin.core.EnumCastOutOfRange
+  optin.core.FixedAddressDereference
+  optin.core.UnconditionalVAArg
+  optin.portability.UnixAPI
+  optin.taint.GenericTaint
+  optin.taint.TaintedAlloc
+  optin.taint.TaintedDiv
+  security.insecureAPI.UncheckedReturn
+  unix.Errno
+  unix.StdCLibraryFunctions
+  unix.Stream
+  unix.cstring.BadSizeArg
+  unix.cstring.NotNullTerminated
+  unix.cstring.NullArg
+)
+set(EVIL_ANALYZER_ARGS -Xanalyzer -analyzer-config -Xanalyzer mode=deep)
+foreach(chk ${EVIL_ANALYZER_CHECKERS})
+  list(APPEND EVIL_ANALYZER_ARGS -Xanalyzer -analyzer-checker=${chk})
+endforeach()
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
-          -std=gnu23 -Isrc ${EVIL_SOURCES}
+          ${EVIL_ANALYZER_ARGS} -std=gnu23 -Isrc ${EVIL_SOURCES}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running clang static analyzer"
   VERBATIM)
@@ -56,6 +84,18 @@ add_custom_target(check-bash
   COMMENT "Running bash's own test suite against evil"
   VERBATIM)
 
+# oils spec suite (differential against bash, report only)
+set(OILS_DIR "/mnt/data/git/oils" CACHE PATH "oils source tree")
+find_program(PYTHON3_EXECUTABLE python3)
+if(PYTHON3_EXECUTABLE AND EXISTS ${OILS_DIR}/spec)
+  add_custom_target(check-oils
+    COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_oils_spec.py $<TARGET_FILE:evil> ${OILS_DIR}
+    DEPENDS evil
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Running the oils spec suite against evil"
+    VERBATIM)
+endif()
+
 # clang-format over the sources (help_docs.h is generated: leave it alone)
 find_program(CLANG_FORMAT_EXECUTABLE clang-format)
 file(GLOB EVIL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
@@ -78,11 +118,14 @@ if(SCAN_BUILD_EXECUTABLE)
     VERBATIM)
 endif()
 
-# GNU readline for the interactive REPL (optional but expected here)
-find_path(READLINE_INCLUDE_DIR readline/readline.h)
-find_library(READLINE_LIBRARY readline)
-if(READLINE_INCLUDE_DIR AND READLINE_LIBRARY)
-  target_include_directories(evil PRIVATE ${READLINE_INCLUDE_DIR})
-  target_link_libraries(evil PRIVATE ${READLINE_LIBRARY})
-  target_compile_definitions(evil PRIVATE HAVE_READLINE=1)
+# GNU readline for the interactive REPL (optional but expected here).
+# Not linked in static builds: only the shared object is commonly installed.
+if(NOT EVIL_STATIC)
+  find_path(READLINE_INCLUDE_DIR readline/readline.h)
+  find_library(READLINE_LIBRARY readline)
+  if(READLINE_INCLUDE_DIR AND READLINE_LIBRARY)
+    target_include_directories(evil PRIVATE ${READLINE_INCLUDE_DIR})
+    target_link_libraries(evil PRIVATE ${READLINE_LIBRARY})
+    target_compile_definitions(evil PRIVATE HAVE_READLINE=1)
+  endif()
 endif()

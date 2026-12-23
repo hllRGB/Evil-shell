@@ -3,7 +3,10 @@
 #define SH_SHELL_H
 
 #include "ast.h"
+#include "input.h"
 #include "var.h"
+
+struct shell; /* forward: function-pointer fields name it before the typedef */
 
 enum { EXN_NONE = 0,
        EXN_EXIT,
@@ -12,25 +15,29 @@ enum { EXN_NONE = 0,
        EXN_CONTINUE,
        EXN_ERREXIT,
        EXN_FATAL,
-       EXN_CMDERR,
+       EXN_EXPAND, /* expansion error: discard the command (bash) */
        EXN_ARITH,
        EXN_ABORT };
 
 typedef struct exn_frame {
         jmp_buf jb;
-        struct exn_frame* prev;
+        struct exn_frame* nullable prev;
         int redir_depth; /* active redirect saves to unwind on catch */
+        int exec_depth; /* exec nesting at frame entry */
+        int arena_depth; /* command-arena depth at frame entry */
+        int in_err_trap;
 } exn_frame;
 
 typedef struct func_entry {
-        char* name;
-        char* source;      /* file where the function was defined */
-        char* source_text; /* original definition text (persistent copy) */
-        char* body_text;   /* original body text (for environment export) */
-        command* body;
-        redirect* redirs;
+        char* nonnull name;
+        char* nullable source;      /* file where the function was defined */
+        char* nullable source_text; /* original definition text (persistent copy) */
+        char* nullable body_text;   /* original body text (for environment export) */
+        command* nonnull body;
+        redirect* nullable redirs;
+        int line;  /* definition line */
         int attrs; /* V_READONLY, ... */
-        struct func_entry* next;
+        struct func_entry* nullable next;
 } func_entry;
 
 typedef struct job {
@@ -39,21 +46,21 @@ typedef struct job {
         int status;
         int done;
         int stopped;
-        int nohup;         /* disown -h: never send SIGHUP */
-        char* cmd;         /* rendered command text */
-        char* coproc_name; /* coprocess variable name, if any */
-        struct job* next;
+        int nohup;                  /* disown -h: never send SIGHUP */
+        char* nullable cmd;         /* rendered command text */
+        char* nullable coproc_name; /* coprocess variable name, if any */
+        struct job* nullable next;
 } job;
 
 /* cached command -> pathname (the `hash' builtin) */
 typedef struct hashed_cmd {
-        char* name;
-        char* path;
+        char* nonnull name;
+        char* nonnull path;
         unsigned hits;
-        struct hashed_cmd* next;
+        struct hashed_cmd* nullable next;
 } hashed_cmd;
 
-static inline void job_free(job* j)
+static inline void job_free(job* nullable j)
 {
         if (!j)
                 return;
@@ -67,8 +74,20 @@ typedef struct sh_opt_save {
         int depth;
         int errexit, errtrace, nounset, xtrace, verbose, noglob, noexec;
         int allexport, monitor, notify, noclobber, physical, pipefail, onecmd, posix;
-        struct sh_opt_save* next;
+        struct sh_opt_save* nullable next;
 } sh_opt_save;
+
+/* set -o option state */
+typedef struct shell_options {
+        int errexit, nounset, xtrace, verbose, noglob;
+        int restricted; /* -r: restricted shell */
+        int braceexpand;
+        int hashall;
+        int noexec, allexport, posix, monitor, notify;
+        int onecmd, noclobber, physical, errtrace, functrace;
+        int pipefail;
+        sh_opt_save* nullable saves; /* undo log for `local -' */
+} shell_options;
 
 enum {
         TRAP_EXIT = 0,
@@ -83,119 +102,246 @@ typedef struct trap_entry {
         int sig;
         int set_depth; /* function depth when the trap was set */
         int reset;     /* inherited into a subshell but reset there */
-        char* action;
+        char* nullable action;
 } trap_entry;
 
-typedef struct shell {
-        var_scope* globals;
-        var_scope* scope;
+/* signal/trap state: saved and restored at command and subshell boundaries */
+typedef struct trap_state {
+        trap_entry traps[SH_MAX_SIG + 8];
+        int ntrap_entries;
+        /* signals whose disposition is not SIG_DFL (bit per signal):
+         * a forked child only has to reset those */
+        unsigned long long sig_dirty;
+        volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
+        volatile sig_atomic_t signal_any; /* fast check: any pending signal */
+        int in_trap;
+        int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
+        volatile sig_atomic_t last_signal;
+        volatile sig_atomic_t sigchld; /* a child died: reap at the next boundary */
+        int exit_trap_armed; /* caught fatal signals to run EXIT trap */
+        int in_exit_trap;
+        int exit_trap_status; /* status that triggered the EXIT trap */
+} trap_state;
 
-        int last_status;
-        pid_t last_bg_pid;
-        pid_t shell_pid;
+/* reader/parser-facing shell state: the input stack, the line being
+ * executed and the input mode. Saved/restored at command boundaries. */
+typedef struct parser_state {
+        input_source* nullable input; /* input source stack */
+        int nest_max;                 /* EVIL_NEST_MAX */
+        int mode_c;                   /* -c: command string */
+        int mode_s;                   /* -s / stdin input */
+        int script_mode;              /* running a script file (not -c/stdin) */
+        int current_line;  /* line of the command being executed */
+        int last_cmd_line; /* line of the last command that ran */
+        int trap_lineno;   /* $LINENO inside a trap: the triggering line */
+} parser_state;
 
-        int pipefail;
-        int errexit_ignore;
+/* per-command execution context: resources owned by the running command */
+typedef struct exec_ctx {
+        int* nullable procsub_fds; /* process-substitution fds */
+        int procsub_n;
+        int procsub_cap;
+        int expand_failed; /* failglob: abandon the current command */
+        int pipe_amp;      /* |&: dup 2>&1 after command redirections */
+        /* scratch arena for command-scoped temporaries: the outermost
+         * exec_command() checkpoints it, nested calls share it */
+        arena scratch;
+        int scratch_depth;
+} exec_ctx;
 
-        char* argv0;
-        char** argv; /* positional parameters */
+/* a child that was reaped; `wait PID' can be repeated */
+typedef struct reaped_child {
+        int pid;
+        int status;
+} reaped_child;
+
+/* job control state */
+typedef struct job_state {
+        job* nullable jobs;
+        reaped_child* nullable reaped;
+        int nreaped;
+        int reaped_cap;
+} job_state;
+
+/* positional parameters and function/source call depths */
+typedef struct call_frame {
+        char* nullable argv0;
+        char* nullable* nullable argv; /* positional parameters */
         int argc;
-        char** saved_argv;
-        int saved_argc;
-
+        char* nullable* nullable argv_alloc; /* owned base of argv (NULL when borrowed) */
+        size_t argv_alloc_len;               /* entries in argv_alloc, including the NULL */
         int func_depth;
         int source_depth;
-        int loop_depth;
-        int interactive;
-        int in_subshell;
+        const char* nullable funcname;
+        int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
+        int main_frames;       /* FUNCNAME 'main' frames currently pushed */
+        int args_seeded;       /* BASH_ARGC/BASH_ARGV main frame exists */
+} call_frame;
 
-        exn_frame* exn;
+/* state-only option not backed by a dedicated field */
+typedef struct extra_opt {
+        char* nonnull name;
+        int on;
+        int kind; /* 0 = shopt namespace, 1 = set -o namespace */
+        struct extra_opt* nullable next;
+} extra_opt;
+
+/* shopt option state; builtins.c has the single name -> field table */
+typedef struct shopt_options {
+        int extglob, nullglob, failglob, dotglob;
+        int nocaseglob, globstar, lastpipe, globskipdots;
+        int expand_aliases, sourcepath, inherit_errexit;
+        int huponexit, nocasematch;
+        int extdebug;
+        int xpg_echo;
+        int execfail;
+        int shift_verbose;
+        int localvar_inherit;
+        int localvar_unset;
+        int cdable_vars;
+} shopt_options;
+
+/* getopts internal state; saved around function calls with local OPTIND.
+ * The OPTIND/OPTARG variables themselves live in the variable scope. */
+typedef struct getopts_state {
+        int pos;               /* position inside a combined -abc argument */
+        int ind_last;          /* last OPTIND value seen */
+        var* nullable ind_var; /* OPTIND binding it belonged to */
+        int assigned;          /* OPTIND was assigned: restart */
+} getopts_state;
+
+/* exception/resume machinery: the active frame, the pending exception and
+ * the flags that decide whether a command or the reader resumes */
+typedef struct exception_state {
+        exn_frame* nullable exn;
         int exn_kind;
         int exn_code;
         int exn_count;
+        int resume_top;   /* resume after arithmetic errors at top-level commands */
+        int resume_abort; /* ... and after assignment-abort errors (file units) */
+        int errexit_ignore;
+} exception_state;
 
-        func_entry* functions;
-        job* jobs;
-        hashed_cmd* hashed;
+/* hooks into exec.c (avoid header cycles) */
+typedef struct exec_hooks {
+        char* nonnull (*nullable cmdsub_ast)(struct shell* nonnull sh, command* nonnull ast);
+        pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
+                                    int out_fd);
+        int (*nullable run_ast_capture)(struct shell* nonnull sh, command* nonnull ast,
+                                        char* nullable* nonnull out);
+} exec_hooks;
 
-        trap_entry traps[SH_MAX_SIG + 8];
-        int ntrap_entries;
-        volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
-        volatile sig_atomic_t signal_any; /* fast check: any pending signal */
+/* process and terminal identity: written once at startup, then read-only */
+typedef struct proc_ident {
+        pid_t pid;
+        pid_t pgid;
+        int tty;
+} proc_ident;
 
-        int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
-        int opt_braceexpand;
-        int opt_hashall;
-        int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
-        int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace, opt_functrace;
-        int in_trap;
-        volatile sig_atomic_t last_signal;
-        int exit_trap_armed; /* caught fatal signals to run EXIT trap */
+/* how this process relates to the session (forked subshell / interactive) */
+typedef struct session_state {
+        int interactive;
+        int subshell;
+} session_state;
 
-        /* process-substitution fds owned by the current command */
-        int procsub_fds[256];
-        int procsub_n;
-        int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
-        int shopt_nocaseglob, shopt_globstar, shopt_lastpipe, shopt_globskipdots;
-        int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
-        int shopt_huponexit, shopt_nocasematch;
+/* observable results of the last command or expansion ($? $! $_ ...) */
+typedef struct last_cmd {
+        int status;
+        int subst;
+        pid_t bg_pid;
+        char* nullable arg;
+} last_cmd;
+
+/* command namespaces: functions, the hash table and disabled builtins
+ * (all inherited by forks) */
+typedef struct cmd_tables {
+        func_entry* nullable functions;
+        hashed_cmd* nullable hashed;
+        strvec disabled;
+} cmd_tables;
+
+/* startup debug flags (immutable after init) */
+typedef struct debug_flags {
+        int case_trace;     /* EVIL_DEBUG_CASE */
+        int ast_dump;       /* EVIL_DUMP_AST */
+        int scratch_poison; /* EVIL_DEBUG_ARENA: poison restored scratch */
+} debug_flags;
+
+/* loop/exec nesting: cleared and restored at function and subshell boundaries */
+typedef struct nest_state {
+        int loop;
+        int exec;
+} nest_state;
+
+/* arena of the current input unit: where allocations go and how the unit
+ * releases them (flush into main or reset the temporary arena) */
+typedef struct arena_state {
+        arena* nullable cur;
+        int keep;
+        arena main; /* persistent arena for the top-level flow (flushed) */
+} arena_state;
+
+typedef struct shell {
+        var_scope* nonnull globals;
+        var_scope* nonnull scope;
+
+        last_cmd lc;
+        proc_ident proc;
+
+        call_frame cf;
+
+        nest_state nest;
+        session_state sess;
+
+        /* exception and resume state */
+        exception_state xs;
+
+        cmd_tables cmds;
+
+        /* signal and trap state */
+        trap_state ts;
+
+        /* set -o option state */
+        shell_options opts;
+
+        /* process-substitution and other per-command resources */
+        exec_ctx ec;
+        /* shopt option state */
+        shopt_options shopts;
+        extra_opt* nullable extra_opts; /* state-only options of both namespaces */
 
         unsigned int rand_state;
         time_t start_time;
 
         /* hooks into exec.c (avoid header cycles) */
-        char* (*cmdsub)(struct shell* sh, const char* text);
-        pid_t (*spawn_text)(struct shell* sh, const char* text, int in_fd, int out_fd);
-        int (*run_text)(struct shell* sh, const char* text);
-        char* (*cmdsub_ast)(struct shell* sh, command* ast);
-        pid_t (*spawn_ast)(struct shell* sh, command* ast, int in_fd, int out_fd);
-        int (*run_ast_capture)(struct shell* sh, command* ast, char** out);
+        exec_hooks hooks;
 
-        char* last_arg;
-        const char* funcname;
-        int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
-        int optind_assigned;   /* OPTIND was assigned: getopts restarts */
-        int expand_failed;     /* failglob: abandon the current command */
-        int mode_c;            /* -c: command string */
-        int mode_s;            /* -s / stdin input */
-        char* logical_pwd;     /* $PWD as tracked internally (pwd -L) */
-        int shopt_extdebug;
-        int shopt_xpg_echo;
-        int shopt_execfail;
-        int shopt_shift_verbose;
-        int shopt_localvar_inherit;
-        int shopt_localvar_unset;
-        int shopt_cdable_vars;
-        int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
-        /* statuses of reaped children, so `wait PID' can be repeated */
-        struct {
-                int pid;
-                int status;
-        } reaped[64];
-        int nreaped;
-        int script_mode; /* running a script file (not -c/stdin) */
-        const char* script_path;
-        int main_frames;  /* FUNCNAME 'main' frames currently pushed */
-        int resume_top;   /* resume after arithmetic errors at top-level commands */
-        int resume_abort; /* ... and after assignment-abort errors (file units) */
-        int current_line; /* line of the command being executed */
-        pid_t shell_pgid;
-        int tty_fd;
-        sh_opt_save* opt_saves;
+        getopts_state getopts;
+        char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
+        strvec dirstack;            /* pushd/popd stack, bottom first */
+        debug_flags dbg;
+        job_state js;
+
+        /* reader/parser state (input stack, lines, input mode) */
+        parser_state ps;
 
         /* misc runtime state */
-        int subst_status;
-        var_scope* function_scope;
-        arena* cur_arena;
-        int arena_keep;
-        arena main_arena; /* persistent arena for the top-level flow (flushed) */
+        var_scope* nullable function_scope;
+        arena_state ar;
 } shell;
 
 /* implemented in exec.c: print error and abort current command */
-void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
+    PRINTF_FMT(3, 4) NORETURN;
 /* like sh_error but only aborts the current command, not the shell */
-void sh_cmd_error(shell* nonnull sh, int status, const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
+    PRINTF_FMT(3, 4) NORETURN;
 /* arithmetic error: aborts the current input unit (bash semantics) */
-void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...) PRINTF_FMT(2, 3);
+void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...)
+    PRINTF_FMT(2, 3) NORETURN;
+
+/* shared with btest.c: one-letter file test and file comparisons */
+int sh_file_test(char o, const char* nonnull arg);
+int sh_file_cmp(const char* nonnull a, const char* nonnull op, const char* nonnull b);
 
 #endif

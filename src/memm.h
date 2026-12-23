@@ -6,7 +6,6 @@
 #include "common.h"
 
 #define STALLOC_BLOCK_SIZE (size_t)4096
-#define ST_PAGESIZE (size_t)4096
 
 typedef struct stblock_str {
         uint8_t* nonnull capa;
@@ -26,37 +25,20 @@ typedef struct stcp_str {
         uint8_t* nonnull ptr;
 } STCHECKPOINT_T;
 
-nodiscard STAREA_T* nonnull stnew(void);
 /* embedded-arena lifecycle: init allocates the first block, clear frees it */
 void stinit(STAREA_T* nonnull area);
 void stclear(STAREA_T* nonnull area);
-void stdestroy(STAREA_T* nonnull area);
 nodiscard void* nonnull stalloc(STAREA_T* nonnull area, size_t size);
-nodiscard void* nullable stgrow(STAREA_T* nonnull area, size_t size);
 void stflush(STAREA_T* nonnull area);
+/* debug: fill the memory a checkpoint would discard with POISON */
+void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison);
 nodiscard void* nonnull stalignalloc(STAREA_T* nonnull area, size_t size, uint8_t align);
 nodiscard STCHECKPOINT_T stcheckpoint(STAREA_T* nonnull area);
 void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp);
 
-nodiscard always_inline void* nonnull __attribute__((assume_aligned(2))) stalloc2(STAREA_T* nonnull area, size_t size)
-{
-        return stalignalloc(area, size, 2);
-}
-
-nodiscard always_inline void* nonnull __attribute__((assume_aligned(4))) stalloc4(STAREA_T* nonnull area, size_t size)
-{
-        return stalignalloc(area, size, 4);
-}
-
-nodiscard always_inline void* nonnull __attribute__((assume_aligned(8))) stalloc8(STAREA_T* nonnull area, size_t size)
-{
-        return stalignalloc(area, size, 8);
-}
-
 nodiscard void* nonnull xmalloc(size_t size);
-nodiscard void* nonnull xaligned_alloc(size_t alignment, size_t size);
 nodiscard void* nonnull xcalloc(size_t count, size_t size);
 nodiscard void* nonnull xrealloc(void* nullable ptr, size_t size);
-void xfree(void* nonnull ptr);
+void xfree(void* nullable ptr);
 
 #endif

@@ -1,0 +1,8 @@
+# LeakSanitizer suppressions for by-design lifetime allocations.
+
+# Arena blocks live until the process exits. Suppress only the arena
+# allocator, not the xmalloc/xrealloc wrappers in memm.c.
+leak:stnewblk
+
+# Shell-lifetime state (variables, functions, traps) is not freed at exit.
+leak:shell_init

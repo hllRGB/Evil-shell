@@ -5,12 +5,12 @@
 #include "shell.h"
 
 typedef struct builtin {
-        const char* name;
-        int (*fn)(shell* sh, int argc, char** argv);
+        const char* nonnull name;
+        int (*nonnull fn)(shell* nonnull sh, int argc, char* nullable* nonnull argv);
         int special;
 } builtin;
 
-const builtin* nullable find_builtin(const char* nonnull name);
+const builtin* nullable find_builtin(shell* nonnull sh, const char* nonnull name);
 /* append all enabled shopt option names (for $BASHOPTS) */
 void shopt_all(shell* nonnull sh, strvec* nonnull out);
 /* enable bash's default shopt options (called from shell_init) */
@@ -29,13 +29,15 @@ int shell_unary_special(shell* nonnull sh, const char* nonnull op,
 /* an assignment to DIRSTACK updates the directory stack */
 void sh_dirstack_from_array(shell* nonnull sh);
 
+/* read-only alias table lookup for the parser */
+const char* nullable sh_alias_lookup(const char* nonnull name);
+
 /* getopts internal state, saved around function calls with local OPTIND */
-typedef struct getopts_state {
-        int pos;
-        int ind_last;
-        var* ind_var;
-} getopts_state;
-getopts_state sh_getopts_save(void);
-void sh_getopts_restore(getopts_state gs);
+getopts_state sh_getopts_save(shell* nonnull sh);
+void sh_getopts_restore(shell* nonnull sh, getopts_state gs);
+
+/* cache of reaped child statuses, so `wait PID' can be repeated */
+int sh_reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st);
+void sh_reaped_add(shell* nonnull sh, pid_t pid, int st);
 
 #endif

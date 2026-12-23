@@ -5,14 +5,8 @@
 
 static void memory_abort(const char* nonnull name)
 {
-        perror(name);
-        abort();
-}
-
-static void memory_error(const char* nonnull msg)
-{
-        fputs(msg, stderr);
-        abort();
+        /* one OOM policy for the whole shell (see xstrdup in util.c) */
+        die("%s: out of memory", name);
 }
 
 /* discard ok */ static size_t stfreeblocks(STBLOCK_T* nonnull block)
@@ -43,14 +37,6 @@ nodiscard static STBLOCK_T* nonnull stnewblk(size_t size)
 
 // ----------------------------------------------------------------------------------------------------
 
-nodiscard STAREA_T* nonnull stnew(void)
-{
-        auto area = (STAREA_T * nonnull) xmalloc(sizeof(STAREA_T));
-        area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
-        area->flush_size = STALLOC_BLOCK_SIZE;
-        return area;
-}
-
 /* initialize an embedded arena (the caller owns the STAREA_T storage) */
 void stinit(STAREA_T* nonnull area)
 {
@@ -72,12 +58,19 @@ void stclear(STAREA_T* nonnull area)
         area->flush_size = 0;
 }
 
-/* no size overflow handling: triggering it is too hard. */
+/* does [FROM, FROM+size) fit inside B? Written as a subtraction so the
+ * comparison itself cannot overflow. */
+static int block_fits(const STBLOCK_T* nonnull b, const uint8_t* nonnull from, size_t size)
+{
+        return from >= b->body && from <= b->capa && size <= (size_t)(b->capa - from);
+}
+
+/* no size overflow handling needed: block_fits() makes the arithmetic safe */
 nodiscard void* nonnull stalloc(STAREA_T* nonnull area, size_t size)
 {
-        if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
+        if (UNLIKELY(!block_fits(area->lastblock, area->lastblock->top, size))) {
                 if (UNLIKELY(area->lastblock->next) &&
-                    LIKELY(area->lastblock->next->body + size <= area->lastblock->next->capa)) {
+                    LIKELY(block_fits(area->lastblock->next, area->lastblock->next->body, size))) {
                         // for checkpoint: every block passed by strewind has
                         // top == body (strewind guarantees this), so a rewound
                         // block can be reused from its start
@@ -111,26 +104,6 @@ void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp)
         }
 }
 
-/* like stalloc but returns nullptr instead of chaining a new block.
- * Well suited to growing strings/arrays: the region is unaligned and
- * contiguous with the previous allocation.
- * Only valid for the most recent stalloc/stgrow region; any allocation
- * in between changes the target.
- *
- * Standard realloc fallback: if stgrow fails and you really need the
- * space, stalloc(size + newrequired), memcpy the old data and use the
- * result - never just access past the failed region (out of bounds).
- * That region is already size + newrequired, so do not stgrow again. */
-nodiscard void* nullable stgrow(STAREA_T* nonnull area, size_t size)
-{
-        if (UNLIKELY(area->lastblock->top + size > area->lastblock->capa)) {
-                return nullptr;
-        }
-        auto ptr = area->lastblock->top;
-        area->lastblock->top += size;
-        return ptr;
-}
-
 /* Note: 1 <= align <= 8 (new blocks are 8-byte aligned) */
 nodiscard always_inline void* nonnull stalignalloc(STAREA_T* nonnull area, size_t size, uint8_t align)
 {
@@ -151,33 +124,30 @@ void stflush(STAREA_T* nonnull area)
         }
 }
 
-always_inline void stdestroy(STAREA_T* nonnull area)
+/* Overwrite every byte a restore to CP would hand back, so a stale pointer
+ * into the discarded region reads poison instead of plausible data. */
+void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
 {
-        stfreeblocks(area->blocks);
-        xfree(area);
+        (void)area;
+        for (STBLOCK_T* nonnull b = cp.blk; b; b = b->next) {
+                uint8_t* from = b == cp.blk ? cp.ptr : b->body;
+                if (from < b->top)
+                        memset(from, poison, (size_t)(b->top - from));
+        }
 }
 
 nodiscard always_inline void* nonnull xmalloc(size_t size)
 {
-        void* ptr = malloc(size);
+        void* nullable ptr = malloc(size);
         if (UNLIKELY(ptr == nullptr)) {
                 memory_abort("xmalloc");
         }
         return ptr;
 }
 
-nodiscard always_inline void* nonnull xaligned_alloc(size_t alignment, size_t size)
-{
-        void* ptr = aligned_alloc(alignment, size);
-        if (UNLIKELY(ptr == nullptr)) {
-                memory_abort("xaligned_alloc");
-        }
-        return ptr;
-}
-
 nodiscard always_inline void* nonnull xcalloc(size_t count, size_t size)
 {
-        void* ptr = calloc(count, size);
+        void* nullable ptr = calloc(count, size);
         if (ptr == nullptr) {
                 memory_abort("xcalloc");
         }
@@ -186,17 +156,18 @@ nodiscard always_inline void* nonnull xcalloc(size_t count, size_t size)
 
 nodiscard always_inline void* nonnull xrealloc(void* nullable ptr, size_t size)
 {
-        if (UNLIKELY(size == 0)) {
-                memory_error("xmalloc: size cannot be zero.");
-        }
-        void* new_ptr = realloc(ptr, size);
+        /* callers never want a zero-size block; keep the non-null contract
+         * instead of aborting (C23 makes realloc(p, 0) undefined) */
+        if (UNLIKELY(size == 0))
+                size = 1;
+        void* nullable new_ptr = realloc(ptr, size);
         if (UNLIKELY(new_ptr == nullptr)) {
                 memory_abort("xrealloc");
         }
         return new_ptr;
 }
 
-always_inline void xfree(void* nonnull ptr)
+always_inline void xfree(void* nullable ptr)
 {
         free(ptr);
 }

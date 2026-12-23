@@ -1,7 +1,9 @@
 // vim: set sw=8 ts=8 et:
 #include "exec.h"
 
+#include "builtins.h"
 #include "expand.h"
+#include "input.h"
 #include "parser.h"
 
 #if defined(HAVE_READLINE)
@@ -9,153 +11,7 @@
 #include <readline/readline.h>
 #endif
 
-static char* read_fd_all(int fd)
-{
-        strbuf b;
-        sb_init(&b);
-        char buf[8192];
-        for (;;) {
-                ssize_t n = read(fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
-        return sb_finish(&b);
-}
-
-static char* read_file(const char* path)
-{
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-                warnx_("%s: %s", path, strerror(errno));
-                return NULL;
-        }
-        char* text = read_fd_all(fd);
-        close(fd);
-        return text;
-}
-
-static int run_top(shell* sh, const char* text, int resume_top_level)
-{
-        exn_frame f;
-        f.prev = NULL;
-        f.redir_depth = sh_redirect_depth();
-        sh->exn = &f;
-        int status = 0;
-        if (setjmp(f.jb) == 0) {
-                status = sh_exec_text_reuse(sh, text, resume_top_level);
-        } else {
-                sh_unwind_redirects(f.redir_depth);
-                switch (sh->exn_kind) {
-                case EXN_EXIT:
-                case EXN_RETURN:
-                case EXN_ERREXIT:
-                case EXN_FATAL:
-                case EXN_ARITH:
-                case EXN_ABORT:
-                        status = sh->exn_code;
-                        break;
-                default:
-                        status = sh->last_status;
-                        break;
-                }
-        }
-        sh->exn = NULL;
-        return status;
-}
-
-static char* expand_prompt(shell* sh, const char* ps)
-{
-        strbuf b;
-        sb_init(&b);
-        char host[256] = "";
-        gethostname(host, sizeof(host));
-        for (const char* p = ps; *p; p++) {
-                if (*p != '\\' || !p[1]) {
-                        sb_putc(&b, *p);
-                        continue;
-                }
-                p++;
-                switch (*p) {
-                case 'u': {
-                        const char* u = var_get_str(sh->scope, "USER");
-                        if (!u) {
-                                struct passwd* pw = getpwuid(getuid());
-                                u = pw ? pw->pw_name : "";
-                        }
-                        sb_puts(&b, u);
-                        break;
-                }
-                case 'h':
-                case 'H': {
-                        char h[256];
-                        snprintf(h, sizeof(h), "%s", host);
-                        if (*p == 'h') {
-                                char* dot = strchr(h, '.');
-                                if (dot)
-                                        *dot = 0;
-                        }
-                        sb_puts(&b, h);
-                        break;
-                }
-                case 'w':
-                case 'W': {
-                        const char* pwd = var_get_str(sh->scope, "PWD");
-                        if (!pwd)
-                                pwd = ".";
-                        const char* home = var_get_str(sh->scope, "HOME");
-                        strbuf tmp;
-                        sb_init(&tmp);
-                        if (home && *home && !strncmp(pwd, home, strlen(home)))
-                                sb_printf(&tmp, "~%s", pwd + strlen(home));
-                        else
-                                sb_puts(&tmp, pwd);
-                        char* full = sb_finish(&tmp);
-                        if (*p == 'W') {
-                                char* slash = strrchr(full, '/');
-                                if (slash && slash[1])
-                                        sb_puts(&b, slash + 1);
-                                else
-                                        sb_puts(&b, full);
-                        } else {
-                                sb_puts(&b, full);
-                        }
-                        free(full);
-                        break;
-                }
-                case '$':
-                        sb_putc(&b, geteuid() == 0 ? '#' : '$');
-                        break;
-                case 's':
-                        sb_puts(&b, "evil");
-                        break;
-                case 'v':
-                        sb_puts(&b, "0.1");
-                        break;
-                case 'e':
-                        sb_putc(&b, 27);
-                        break;
-                case 'n':
-                        sb_putc(&b, '\n');
-                        break;
-                case '\\':
-                        sb_putc(&b, '\\');
-                        break;
-                case '[':
-                case ']':
-                        break;
-                default:
-                        sb_putc(&b, '\\');
-                        sb_putc(&b, *p);
-                        break;
-                }
-        }
-        return sb_finish(&b);
-}
-
-static int repl(shell* sh)
+static int repl(shell* nonnull sh)
 {
         strbuf pending;
         sb_init(&pending);
@@ -164,13 +20,13 @@ static int repl(shell* sh)
         using_history();
 #endif
         for (;;) {
-                const char* raw = pending.len ? var_get_str(sh->scope, "PS2")
-                                              : var_get_str(sh->scope, "PS1");
+                const char* nullable raw = pending.len ? var_get_str(sh->scope, "PS2")
+                                                       : var_get_str(sh->scope, "PS1");
                 if (!raw)
                         raw = pending.len ? "> " : "$ ";
-                char* prompt = expand_prompt(sh, raw);
+                char* nonnull prompt = sh_prompt_expand(sh, raw);
 #if defined(HAVE_READLINE)
-                char* line = readline(prompt);
+                char* nullable line = readline(prompt);
                 free(prompt);
                 if (!line)
                         break;
@@ -183,7 +39,7 @@ static int repl(shell* sh)
                 fputs(prompt, stderr);
                 fflush(stderr);
                 free(prompt);
-                char* line = NULL;
+                char* nullable line = NULL;
                 size_t cap = 0;
                 ssize_t n = getline(&line, &cap, stdin);
                 if (n < 0) {
@@ -197,10 +53,13 @@ static int repl(shell* sh)
                 arena a;
                 arena_init(&a);
                 parser p;
-                parser_init_at(&p, &a, pending.s, pending.len, 1, 1);
-                p.braceexpand = sh->opt_braceexpand;
-                command* c = parse_script(&p);
-                int incomplete = (!c && p.incomplete);
+                parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopts.extglob, NULL);
+                p.no_error_output = 1; /* completeness probe */
+                parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
+                p.braceexpand = sh->opts.braceexpand;
+                command* nullable c = parse_script(&p);
+                int incomplete = p.lx.hd.incomplete ||
+                                 (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
                 if (incomplete)
                         continue;
@@ -210,11 +69,11 @@ static int repl(shell* sh)
                         sb_init(&pending);
                         continue;
                 }
-                status = run_top(sh, pending.s, 1);
+                status = sh_run_top(sh, pending.s, 1);
                 sb_free(&pending);
                 sb_init(&pending);
-                if (sh->exn_kind == EXN_EXIT) {
-                        sh->exn_kind = EXN_NONE;
+                if (sh->xs.exn_kind == EXN_EXIT) {
+                        sh->xs.exn_kind = EXN_NONE;
                         break;
                 }
         }
@@ -222,59 +81,65 @@ static int repl(shell* sh)
         return status;
 }
 
-static int file_readable(const char* p)
+/* Non-interactive stdin: parse and run one command at a time. The input
+ * stack reads a pipe one byte at a time (like bash) so child commands and
+ * `read' see the rest; a seekable fd is buffered and synced before exec. */
+static int run_stream(shell* nonnull sh, int fd)
+{
+        input_source* nullable limit = sh->ps.input;
+        input_push_fd(&sh->ps.input, fd);
+        int status = sh_run_input(sh, limit);
+        while (sh->ps.input != limit)
+                input_pop(&sh->ps.input);
+        if (sh->xs.exn_kind == EXN_EXIT)
+                sh->xs.exn_kind = EXN_NONE;
+        return status;
+}
+
+static int file_readable(const char* nullable p)
 {
         return p && *p && access(p, R_OK) == 0;
 }
 
 /* bash resolves a script file without '/' through PATH */
-static char* find_script_path(const char* name)
+static char* nullable find_script_path(const char* nonnull name)
 {
         if (strchr(name, '/'))
                 return xstrdup(name);
         /* bash first tries the literal path, then searches PATH */
         if (access(name, R_OK) == 0)
                 return xstrdup(name);
-        const char* path = getenv("PATH");
+        const char* nullable path = getenv("PATH");
         if (!path)
-                path = "/usr/local/sbin:/usr/local/bin:/usr/bin";
-        char* pc = xstrdup(path);
-        char* save = NULL;
-        char* res = NULL;
-        for (char* d = strtok_r(pc, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
-                if (!*d)
-                        d = ".";
-                strbuf b;
-                sb_init(&b);
-                sb_printf(&b, "%s/%s", d, name);
-                if (access(b.s, X_OK) == 0) {
-                        res = sb_finish(&b);
-                        break;
-                }
-                sb_free(&b);
+                path = SH_DEFAULT_PATH;
+        const char* nullable cur = path;
+        char* nullable cand;
+        while ((cand = path_search_next(path, &cur, name))) {
+                if (access(cand, X_OK) == 0)
+                        return cand;
+                free(cand);
         }
-        free(pc);
-        return res;
+        return NULL;
 }
 
 /* bash startup files: profile for login shells, rc for interactive,
  * BASH_ENV for non-interactive shells */
-static void run_startup_files(shell* sh, int login, int interactive, int norc, int noprofile,
-                              const char* rcfile)
+static void run_startup_files(shell* nonnull sh, int login, int interactive, int norc, int noprofile,
+                              const char* nullable rcfile)
 {
-        char* home = var_get_str(sh->scope, "HOME");
+        char* nullable home = var_get_str(sh->scope, "HOME");
         if (login) {
                 if (noprofile)
                         return;
                 if (file_readable("/etc/profile"))
                         sh_source(sh, "/etc/profile", 0, NULL);
-                static const char* const profs[] = {".bash_profile", ".bash_login", ".profile", NULL};
+                static const char* nullable const profs[] = {".bash_profile", ".bash_login", ".profile", NULL};
                 for (int k = 0; home && profs[k]; k++) {
                         strbuf b;
                         sb_init(&b);
                         sb_printf(&b, "%s/%s", home, profs[k]);
                         int ok = file_readable(b.s);
-                        char* path = sb_finish(&b);
+                        char* nonnull path = sb_finish(&b);
                         if (ok) {
                                 sh_source(sh, path, 0, NULL);
                                 free(path);
@@ -293,12 +158,12 @@ static void run_startup_files(shell* sh, int login, int interactive, int norc, i
                 }
                 if (home) {
                         /* evil-specific rc takes precedence over .bashrc */
-                        const char* names[] = {".evilrc", ".bashrc", NULL};
+                        const char* nullable names[] = {".evilrc", ".bashrc", NULL};
                         for (int k = 0; names[k]; k++) {
                                 strbuf b;
                                 sb_init(&b);
                                 sb_printf(&b, "%s/%s", home, names[k]);
-                                char* path = sb_finish(&b);
+                                char* nonnull path = sb_finish(&b);
                                 int ok = file_readable(path);
                                 if (ok)
                                         sh_source(sh, path, 0, NULL);
@@ -309,16 +174,16 @@ static void run_startup_files(shell* sh, int login, int interactive, int norc, i
                 }
                 return;
         }
-        const char* be = var_get_str(sh->scope, "BASH_ENV");
+        const char* nullable be = var_get_str(sh->scope, "BASH_ENV");
         if (be && *be) {
-                char* path = expand_to_string(sh, be);
+                char* nonnull path = expand_to_string(sh, be);
                 if (file_readable(path))
                         sh_source(sh, path, 0, NULL);
                 free(path);
         }
 }
 
-int main(int argc, char** argv)
+int main(int argc, char* nullable* nonnull argv)
 {
         setlocale(LC_ALL, "");
         shell sh;
@@ -327,12 +192,12 @@ int main(int argc, char** argv)
         int cmd_string = 0, force_stdin = 0, interactive = 0;
         int login = argv[0] && argv[0][0] == '-';
         int norc = 0, noprofile = 0;
-        const char* rcfile = NULL;
-        const char* command = NULL;
+        const char* nullable rcfile = NULL;
+        const char* nullable command = NULL;
         int i = 1;
         int saw_short = 0; /* GNU long options must precede short ones */
         for (; i < argc; i++) {
-                char* a = argv[i];
+                char* nonnull a = argv[i];
                 if (!strcmp(a, "--")) {
                         i++;
                         break;
@@ -351,9 +216,9 @@ int main(int argc, char** argv)
                         } else if ((!strcmp(a, "--rcfile") || !strcmp(a, "--init-file")) && i + 1 < argc) {
                                 rcfile = argv[++i];
                         } else if (!strcmp(a, "--posix")) {
-                                sh.opt_posix = 1;
+                                sh.opts.posix = 1;
                         } else if (!strcmp(a, "--verbose")) {
-                                sh.opt_verbose = 1;
+                                sh.opts.verbose = 1;
                         } else if (!strcmp(a, "--version")) {
                                 printf("evil 0.1\n");
                                 return 0;
@@ -384,41 +249,45 @@ int main(int argc, char** argv)
                         break;
                 saw_short = 1;
                 int on = a[0] == '-';
-                for (char* q = a + 1; *q; q++) {
+                for (char* nonnull q = a + 1; *q; q++) {
                         char c = *q;
-                        if (c == 'c' || c == 's' || c == 'i' || c == 'l') {
-                                if (!on)
-                                        continue;
+                        /* bash ignores the sign for -c/-s/-l (parse_shell_options) */
+                        if (c == 'c' || c == 's' || c == 'l') {
                                 if (c == 'c')
                                         cmd_string = 1;
                                 else if (c == 's')
                                         force_stdin = 1;
-                                else if (c == 'i')
-                                        interactive = 1;
                                 else
                                         login = 1;
                                 continue;
                         }
-                        if (c == 'r')
-                                continue; /* restricted mode: accepted, not enforced */
+                        if (c == 'i') {
+                                interactive = on;
+                                continue;
+                        }
+                        if (c == 'r') {
+                                sh.opts.restricted = 1;
+                                continue;
+                        }
                         if (c == 'o' || c == 'O') {
                                 if (i + 1 >= argc)
                                         continue;
-                                char* optname = argv[++i];
+                                char* nonnull optname = argv[++i];
                                 if (c == 'o') {
                                         char opt[3] = {on ? '-' : '+', 'o', 0};
-                                        char* setargs[3] = {(char*)"set", opt, optname};
+                                        char* nullable setargs[3] = {(char*)"set", opt, optname};
                                         sh_run_builtin_argv(&sh, 3, setargs);
                                 } else {
-                                        char* shargs[3] = {(char*)"shopt", (char*)(on ? "-s" : "-u"),
-                                                           optname};
+                                        char* nullable shargs[3] = {(char*)"shopt", (char*)(on ? "-s" : "-u"),
+                                                                    optname};
                                         sh_run_builtin_argv(&sh, 3, shargs);
                                 }
                                 continue;
                         }
                         char opt[3] = {on ? '-' : '+', c, 0};
-                        char* setargs[2] = {(char*)"set", opt};
-                        sh_run_builtin_argv(&sh, 2, setargs);
+                        char* nullable setargs[2] = {(char*)"set", opt};
+                        if (sh_run_builtin_argv(&sh, 2, setargs) != 0)
+                                return 2; /* bash: invalid option is a usage error */
                 }
         }
 
@@ -429,87 +298,113 @@ int main(int argc, char** argv)
                 }
                 command = argv[i++];
                 if (i < argc) {
-                        sh.argv0 = xstrdup(argv[i]);
-                        sh.argv = &argv[i + 1];
-                        sh.argc = argc - i - 1;
+                        sh.cf.argv0 = xstrdup(argv[i]);
+                        sh.cf.argv = &argv[i + 1];
+                        sh.cf.argc = argc - i - 1;
                 } else {
                         /* bash: $0 is the shell as invoked */
-                        sh.argv0 = xstrdup(argv[0]);
-                        sh.argv = NULL;
-                        sh.argc = 0;
+                        sh.cf.argv0 = xstrdup(argv[0]);
+                        sh.cf.argv = NULL;
+                        sh.cf.argc = 0;
                 }
         } else if (!force_stdin && i < argc) {
-                sh.argv0 = xstrdup(argv[i]);
-                sh.argv = &argv[i + 1];
-                sh.argc = argc - i - 1;
-                var* bs = var_set(sh.scope, "BASH_SOURCE");
+                sh.cf.argv0 = xstrdup(argv[i]);
+                sh.cf.argv = &argv[i + 1];
+                sh.cf.argc = argc - i - 1;
+                var* nonnull bs = var_set(sh.scope, "BASH_SOURCE");
                 bs->attrs |= V_ARRAY;
                 var_array_set(bs, 0, argv[i]);
-                var* bl = var_set(sh.scope, "BASH_LINENO");
+                var* nonnull bl = var_set(sh.scope, "BASH_LINENO");
                 bl->attrs |= V_ARRAY;
                 var_array_set(bl, 0, "0");
         } else {
-                sh.argv0 = xstrdup("evil");
-                sh.argv = &argv[i];
-                sh.argc = argc - i;
+                sh.cf.argv0 = xstrdup("evil");
+                sh.cf.argv = &argv[i];
+                sh.cf.argc = argc - i;
         }
 
-        sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
+        if (sh.shopts.extdebug)
+                sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
         if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
                 interactive = 1;
-        sh.interactive = interactive;
-        if (interactive && sh.opt_monitor == 0)
-                sh.opt_monitor = 1; /* bash enables job control interactively */
+        sh.sess.interactive = interactive;
+        if (interactive && !var_find(sh.globals, "PS1")) {
+                /* bash only gives PS1 a default in interactive shells */
+                var* nonnull ps1 = var_create(sh.globals, "PS1");
+                ps1->value = xstrdup("\\s-\\v\\$ ");
+        }
+        if (interactive && sh.opts.monitor == 0)
+                sh.opts.monitor = 1; /* bash enables job control interactively */
 
-        if (!sh.opt_noexec)
+        if (!sh.opts.noexec)
                 run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
 
         if (force_stdin)
-                sh.mode_s = 1;
+                sh.ps.mode_s = 1;
         int status = 0;
         if (cmd_string) {
-                sh.mode_c = 1;
-                status = run_top(&sh, command, 0);
+                sh.ps.mode_c = 1;
+                input_source* nullable limit = sh.ps.input;
+                input_push_string(&sh.ps.input, command, strlen(command));
+                status = sh_run_input(&sh, limit);
+                while (sh.ps.input != limit)
+                        input_pop(&sh.ps.input);
         } else if (!force_stdin && i < argc) {
-                sh.script_mode = 1;
-                sh.script_path = argv[i];
-                char* script_file = find_script_path(argv[i]);
+                sh.ps.script_mode = 1;
+                char* nullable script_file = find_script_path(argv[i]);
                 if (!script_file) {
                         warnx_("%s: No such file or directory", argv[i]);
                         return 127;
                 }
-                char* text = read_file(script_file);
-                free(script_file);
-                if (!text)
+                int fd = open(script_file, O_RDONLY | O_CLOEXEC);
+                if (fd < 0) {
+                        warnx_("%s: %s", script_file, strerror(errno));
+                        free(script_file);
                         return 127;
-                if ((unsigned char)text[0] == 0x7f && !strncmp(text + 1, "ELF", 3)) {
+                }
+                int seekable = lseek(fd, 0, SEEK_CUR) >= 0;
+                char magic[4];
+                ssize_t m = read(fd, magic, sizeof(magic));
+                if (m < 0)
+                        m = 0;
+                if (m == 4 && (unsigned char)magic[0] == 0x7f &&
+                    !strncmp(magic + 1, "ELF", 3)) {
                         warnx_("%s: cannot execute binary file", argv[i]);
-                        free(text);
+                        close(fd);
+                        free(script_file);
                         return 126;
                 }
-                status = run_top(&sh, text, 1);
-                free(text);
+                if (m > 0 && seekable)
+                        lseek(fd, -(off_t)m, SEEK_CUR);
+                input_source* nullable limit = sh.ps.input;
+                input_push_fd(&sh.ps.input, fd);
+                if (m > 0 && !seekable)
+                        input_push_string(&sh.ps.input, magic, (size_t)m);
+                status = sh_run_input(&sh, limit);
+                while (sh.ps.input != limit)
+                        input_pop(&sh.ps.input);
+                close(fd);
+                free(script_file);
         } else if (interactive) {
                 status = repl(&sh);
         } else {
-                char* text = read_fd_all(0);
-                sh.mode_s = 1;
-                status = run_top(&sh, text, 1);
-                free(text);
+                sh.ps.mode_s = 1;
+                status = run_stream(&sh, 0);
         }
 
         /* EXIT trap */
         exn_frame f;
         f.prev = NULL;
-        sh.exn = &f;
-        sh.last_status = status;
+        f.arena_depth = sh.ec.scratch_depth;
+        sh.xs.exn = &f;
+        sh.lc.status = status;
         if (setjmp(f.jb) == 0) {
                 sh_run_exit_trap(&sh);
         } else {
-                if (sh.exn_kind == EXN_EXIT)
-                        status = sh.exn_code;
+                if (sh.xs.exn_kind == EXN_EXIT)
+                        status = sh.xs.exn_code;
         }
-        sh.exn = NULL;
+        sh.xs.exn = NULL;
         fflush(NULL);
         return status;
 }

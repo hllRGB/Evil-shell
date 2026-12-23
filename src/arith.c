@@ -9,38 +9,63 @@ typedef struct atok {
                AT_NAME,
                AT_OP } type;
         intmax_t num;
-        const char* name; /* span into the expression text */
+        const char* nullable name; /* span into the expression text */
         size_t name_len;
-        const char* sub; /* NULL = no subscript */
+        const char* nullable sub; /* NULL = no subscript */
         size_t sub_len;
         char op[4];
 } atok;
 
 typedef struct ap {
-        shell* sh;
-        const char* p;
+        shell* nonnull sh;
+        const char* nonnull p;
         atok t;
         int err;
         int depth;
         int noeval;
+        const char* nullable err_name; /* err == 5: the unbound variable */
+        size_t err_name_len;
 } ap;
 
 typedef struct aval {
         intmax_t val;
-        int lval;
-        var* v;
-        int is_assoc;
-        char* key;
-        int has_idx;
+        var* nullable v;
+        char* nullable key;
         intmax_t idx;
-        const char* name; /* pending lvalue name when v is unset */
+        const char* nullable name; /* pending lvalue name when v is unset */
         size_t name_len;
+        int lval;
+        int is_assoc;
+        int has_idx;
+        int unset; /* read of a variable that does not exist (nounset) */
 } aval;
 
-static intmax_t a_comma(ap* a);
-static aval a_assign(ap* a);
-static aval a_ternary(ap* a);
-static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err);
+static intmax_t a_comma(ap* nonnull a);
+static aval a_assign(ap* nonnull a);
+static aval a_ternary(ap* nonnull a);
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err);
+
+/* ASCII classification: bash tokenizes arithmetic as ASCII, and the ctype
+ * macros cost a function call per character. */
+static int a_isdigit(unsigned char c)
+{
+        return c >= '0' && c <= '9';
+}
+
+static int a_isalpha(unsigned char c)
+{
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static int a_isalnum(unsigned char c)
+{
+        return a_isdigit(c) || a_isalpha(c);
+}
+
+static int a_isxdigit(unsigned char c)
+{
+        return a_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
 
 static int digit_val(int c)
 {
@@ -57,15 +82,99 @@ static int digit_val(int c)
         return -1;
 }
 
-static void a_next(ap* a)
+/* Match the operator at p; copy it into op and return its length (0 = none).
+ * Mirrors the old table order: two-char forms win over one-char prefixes. */
+static int a_op_match(const char* nonnull p, char op[4])
+{
+        int n;
+        switch (p[0]) {
+        case '<':
+                n = p[1] == '<' ? (p[2] == '=' ? 3 : 2) : p[1] == '=' ? 2 : 1;
+                break;
+        case '>':
+                n = p[1] == '>' ? (p[2] == '=' ? 3 : 2) : p[1] == '=' ? 2 : 1;
+                break;
+        case '*':
+                n = p[1] == '*' ? (p[2] == '=' ? 3 : 2) : p[1] == '=' ? 2 : 1;
+                break;
+        case '&':
+        case '|':
+        case '+':
+        case '-':
+                n = p[1] == p[0] ? 2 : p[1] == '=' ? 2 : 1;
+                break;
+        case '=':
+        case '!':
+                n = p[1] == '=' ? 2 : 1;
+                break;
+        case '/':
+        case '%':
+        case '^':
+                n = p[1] == '=' ? 2 : 1;
+                break;
+        case '~':
+        case '?':
+        case ':':
+        case ',':
+        case '(':
+        case ')':
+        case '[':
+        case ']':
+                n = 1;
+                break;
+        default:
+                return 0;
+        }
+        memcpy(op, p, (size_t)n);
+        op[n] = 0;
+        return n;
+}
+
+/* base#digits: rare path kept out of a_next so its hot frame needs no
+ * stack-protector array. R points at the '#'. */
+static __attribute__((noinline)) void a_base_num(ap* nonnull a, const char* nonnull q,
+                                                 const char* nonnull r)
+{
+        /* validate the base like bash (C integer constant) */
+        char bbuf[32];
+        size_t blen = (size_t)(r - q);
+        if (blen >= sizeof(bbuf))
+                blen = sizeof(bbuf) - 1;
+        memcpy(bbuf, q, blen);
+        bbuf[blen] = '\0';
+        char* nullable bend = NULL;
+        errno = 0;
+        long bv = strtol(bbuf, &bend, 0);
+        if (errno || !bend || *bend || bv < 2 || bv > 64)
+                a->err = 1;
+        intmax_t base = bv;
+        r++;
+        intmax_t v = 0;
+        int any = 0;
+        while (a_isalnum((unsigned char)*r) || *r == '@' || *r == '_') {
+                int d = digit_val((unsigned char)*r);
+                /* base <= 36: letters are case-insensitive */
+                if (base <= 36 && *r >= 'A' && *r <= 'Z')
+                        d = *r - 'A' + 10;
+                if (d < 0 || d >= base) {
+                        a->err = 1;
+                        break;
+                }
+                v = (intmax_t)((uintmax_t)v * (uintmax_t)base + (uintmax_t)d);
+                any = 1;
+                r++;
+        }
+        if (!any)
+                a->err = 1;
+        a->p = r;
+        a->t.type = AT_NUM;
+        a->t.num = v;
+}
+
+static void a_next(ap* nonnull a)
 {
         while (*a->p == ' ' || *a->p == '\t' || *a->p == '\n')
                 a->p++;
-        a->t.name = NULL;
-        a->t.name_len = 0;
-        a->t.sub = NULL;
-        a->t.sub_len = 0;
-        a->t.op[0] = 0;
 
         char c = *a->p;
         if (!c) {
@@ -77,12 +186,13 @@ static void a_next(ap* a)
         if (c == '$' && a->p[1]) {
                 a->p++;
                 if (*a->p == '{') {
-                        const char* q = a->p + 1;
-                        const char* ns = q;
+                        const char* nonnull q = a->p + 1;
+                        const char* nonnull ns = q;
                         while (*q && *q != '}')
                                 q++;
                         a->t.name = ns;
                         a->t.name_len = (size_t)(q - ns);
+                        a->t.sub = NULL;
                         if (*q == '}')
                                 q++;
                         a->p = q;
@@ -92,72 +202,40 @@ static void a_next(ap* a)
                 c = *a->p;
         }
 
-        if (isdigit((unsigned char)c)) {
-                const char* q = a->p;
+        if (a_isdigit((unsigned char)c)) {
+                const char* nonnull q = a->p;
                 intmax_t v = 0;
-                /* base#digits */
-                const char* r = q;
-                intmax_t base = 0;
-                while (isdigit((unsigned char)*r))
-                        base = (intmax_t)((uintmax_t)base * 10 + (uintmax_t)(*r++ - '0'));
-                if (*r == '#' && r > q) {
-                        /* validate the base like bash (C integer constant) */
-                        char bbuf[32];
-                        size_t blen = (size_t)(r - q);
-                        if (blen >= sizeof(bbuf))
-                                blen = sizeof(bbuf) - 1;
-                        memcpy(bbuf, q, blen);
-                        bbuf[blen] = '\0';
-                        char* bend = NULL;
-                        errno = 0;
-                        long bv = strtol(bbuf, &bend, 0);
-                        if (errno || !bend || *bend || bv < 2 || bv > 64)
-                                a->err = 1;
-                        base = bv;
+                /* one scan: decimal value and end of the digit run */
+                const char* nonnull r = q;
+                while (a_isdigit((unsigned char)*r)) {
+                        v = (intmax_t)((uintmax_t)v * 10 + (uintmax_t)(*r - '0'));
                         r++;
-                        int any = 0;
-                        while (isalnum((unsigned char)*r) || *r == '@' || *r == '_') {
-                                int d = digit_val((unsigned char)*r);
-                                /* base <= 36: letters are case-insensitive */
-                                if (base <= 36 && *r >= 'A' && *r <= 'Z')
-                                        d = *r - 'A' + 10;
-                                if (d < 0 || d >= base) {
-                                        a->err = 1;
-                                        break;
-                                }
-                                v = (intmax_t)((uintmax_t)v * (uintmax_t)base + (uintmax_t)d);
-                                any = 1;
-                                r++;
-                        }
-                        if (!any)
-                                a->err = 1;
-                        a->p = r;
-                        a->t.type = AT_NUM;
-                        a->t.num = v;
+                }
+                /* base#digits */
+                if (*r == '#' && r > q) {
+                        a_base_num(a, q, r);
                         return;
                 }
                 if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
                         q += 2;
-                        while (isxdigit((unsigned char)*q)) {
-                                v = (intmax_t)((uintmax_t)v * 16
-                                               + (uintmax_t)(isdigit((unsigned char)*q)
-                                                                     ? *q - '0'
-                                                                     : tolower((unsigned char)*q) - 'a' + 10));
+                        v = 0;
+                        while (a_isxdigit((unsigned char)*q)) {
+                                v = (intmax_t)((uintmax_t)v * 16 + (uintmax_t)(a_isdigit((unsigned char)*q)
+                                                                                   ? *q - '0'
+                                                                                   : (*q | 0x20) - 'a' + 10));
                                 q++;
                         }
-                } else if (q[0] == '0' && isdigit((unsigned char)q[1])) {
+                } else if (q[0] == '0' && a_isdigit((unsigned char)q[1])) {
                         q++;
-                        while (isdigit((unsigned char)*q)) {
+                        v = 0;
+                        while (a_isdigit((unsigned char)*q)) {
                                 if (*q > '7')
                                         a->err = 1;
                                 v = (intmax_t)((uintmax_t)v * 8 + (uintmax_t)(*q - '0'));
                                 q++;
                         }
                 } else {
-                        while (isdigit((unsigned char)*q)) {
-                                v = (intmax_t)((uintmax_t)v * 10 + (uintmax_t)(*q - '0'));
-                                q++;
-                        }
+                        q = r; /* plain decimal: already accumulated */
                 }
                 a->p = q;
                 a->t.type = AT_NUM;
@@ -165,15 +243,16 @@ static void a_next(ap* a)
                 return;
         }
 
-        if (isalpha((unsigned char)c) || c == '_') {
-                const char* ns = a->p;
-                while (isalnum((unsigned char)*a->p) || *a->p == '_')
+        if (a_isalpha((unsigned char)c) || c == '_') {
+                const char* nonnull ns = a->p;
+                while (a_isalnum((unsigned char)*a->p) || *a->p == '_')
                         a->p++;
                 a->t.name = ns;
                 a->t.name_len = (size_t)(a->p - ns);
+                a->t.sub = NULL;
                 if (*a->p == '[') {
-                        const char* start = a->p + 1;
-                        const char* q = start;
+                        const char* nonnull start = a->p + 1;
+                        const char* nonnull q = start;
                         int depth = 0;
                         while (*q) {
                                 if (*q == '\\' && q[1]) {
@@ -207,31 +286,27 @@ static void a_next(ap* a)
                 return;
         }
 
-        static const char* const ops[] = {
-            "<<=", ">>=", "**=", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>",
-            "++", "--", "**", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=",
-            "=", "+", "-", "*", "/", "%", "!", "~", "^", "&", "|", "<", ">",
-            "?", ":", ",", "(", ")", "[", "]", NULL};
-        for (size_t i = 0; ops[i]; i++) {
-                size_t n = strlen(ops[i]);
-                if (strncmp(a->p, ops[i], n) == 0) {
-                        memcpy(a->t.op, ops[i], n + 1);
-                        a->p += n;
-                        a->t.type = AT_OP;
-                        return;
-                }
+        int n = a_op_match(a->p, a->t.op);
+        if (n) {
+                a->p += n;
+                a->t.type = AT_OP;
+                return;
         }
         a->err = 1;
         a->p++;
         a->t.type = AT_END;
 }
 
-static int a_is_op(ap* a, const char* op)
+static int a_is_op(ap* nonnull a, const char* nonnull op)
 {
-        return a->t.type == AT_OP && strcmp(a->t.op, op) == 0;
+        if (a->t.type != AT_OP)
+                return 0;
+        if (a->t.op[0] != op[0] || a->t.op[1] != op[1])
+                return 0;
+        return op[1] == 0 || a->t.op[2] == op[2];
 }
 
-static void a_expect_op(ap* a, const char* op)
+static void a_expect_op(ap* nonnull a, const char* nonnull op)
 {
         if (!a_is_op(a, op)) {
                 a->err = 1;
@@ -242,10 +317,33 @@ static void a_expect_op(ap* a, const char* op)
 
 /* ---- values ---- */
 
-static intmax_t eval_str(ap* a, const char* s, int depth)
+/* A plain decimal integer (no leading zero, so no octal reinterpretation)
+ * evaluates to itself; skip the full recursive parse for it. */
+static int simple_dec(const char* nonnull s, intmax_t* nonnull out)
+{
+        if (s[0] == '0' && s[1] == 0) {
+                *out = 0;
+                return 1;
+        }
+        if (s[0] < '1' || s[0] > '9')
+                return 0;
+        uintmax_t v = 0;
+        for (const char* p = s; *p; p++) {
+                if (*p < '0' || *p > '9')
+                        return 0;
+                v = v * 10 + (uintmax_t)(*p - '0');
+        }
+        *out = (intmax_t)v;
+        return 1;
+}
+
+static intmax_t eval_str(ap* nonnull a, const char* nullable s, int depth)
 {
         if (!s || !*s)
                 return 0;
+        intmax_t simple;
+        if (simple_dec(s, &simple))
+                return simple;
         if (depth > 256) { /* recursion guard for self-referential values */
                 a->err = 1;
                 return 0;
@@ -257,22 +355,23 @@ static intmax_t eval_str(ap* a, const char* s, int depth)
         return v;
 }
 
-static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_assoc, const char* key, int depth)
+static intmax_t elem_value(ap* nonnull a, var* nullable v, int has_idx, intmax_t idx, int is_assoc, const char* nullable key, int depth)
 {
         if (!v)
                 return 0;
-        char* s = NULL;
+        char* nullable s = NULL;
         if (is_assoc) {
                 s = var_assoc_get(v, key);
         } else if (has_idx && !(v->attrs & (V_ARRAY | V_ASSOC))) {
                 if (idx == 0)
                         s = v->value;
         } else if (has_idx || (v->attrs & V_ARRAY)) {
-                intmax_t i = idx;
-                if (i < 0)
-                        i += (intmax_t)v->array_len;
-                if (i >= 0 && (size_t)i < v->array_len)
-                        s = v->array[i];
+                if (has_idx && idx < 0) {
+                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : -1;
+                        if (idx + max + 1 < 0)
+                                warnx_("%s: bad array subscript", v->name);
+                }
+                s = var_array_get(v, idx);
         } else if (v->attrs & V_ASSOC) {
                 s = var_assoc_get(v, "0");
         } else {
@@ -281,10 +380,56 @@ static intmax_t elem_value(ap* a, var* v, int has_idx, intmax_t idx, int is_asso
         return eval_str(a, s, depth + 1);
 }
 
-static void assign_lval(ap* a, aval* l, intmax_t val)
+/* nounset: reading an unset variable for its value is fatal. An assignment
+ * target clears UNSET before this is reached. */
+static void a_check_unset(ap* nonnull a, aval* nonnull v)
+{
+        if (!a->sh->opts.nounset || !v->unset)
+                return;
+        if (!a->err) {
+                a->err = 5;
+                a->err_name = v->name;
+                a->err_name_len = v->name_len;
+        }
+        v->unset = 0;
+}
+
+/* Format V as decimal into BUF (32 bytes); returns the first character. */
+static char* nonnull a_itoa(intmax_t v, char buf[32])
+{
+        uintmax_t u = v < 0 ? 0 - (uintmax_t)v : (uintmax_t)v;
+        char* p = buf + 32;
+        *--p = 0;
+        do {
+                *--p = (char)('0' + (int)(u % 10));
+                u /= 10;
+        } while (u);
+        if (v < 0)
+                *--p = '-';
+        return p;
+}
+
+/* Store BUF in V, reusing the old buffer when it is large enough. */
+static void a_store(var* nonnull v, const char* nonnull buf)
+{
+        size_t need = strlen(buf);
+        if (v->value && strlen(v->value) >= need)
+                memcpy(v->value, buf, need + 1);
+        else {
+                free(v->value);
+                v->value = xstrdup(buf);
+        }
+}
+
+static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
 {
         if (a->noeval)
                 return;
+        /* a negative subscript out of range does not create the variable */
+        if (!l->v && l->name && l->has_idx && !l->is_assoc && l->idx < 0) {
+                warnx_("%.*s[%jd]: bad array subscript", (int)l->name_len, l->name, l->idx);
+                return;
+        }
         if (!l->v && l->name) {
                 char nbuf[256];
                 size_t n = l->name_len < sizeof(nbuf) - 1 ? l->name_len
@@ -293,7 +438,7 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
                 nbuf[n] = 0;
                 l->v = var_set(a->sh->scope, nbuf);
         }
-        var* v = l->v;
+        var* nullable v = l->v;
         if (!v)
                 return;
         if (v->attrs & V_READONLY) {
@@ -302,30 +447,38 @@ static void assign_lval(ap* a, aval* l, intmax_t val)
                         a->err = 4; /* already reported */
                 return;
         }
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%jd", val);
+        char nbuf[32];
+        const char* buf = a_itoa(val, nbuf);
         if (l->is_assoc) {
                 var_assoc_set(v, l->key, buf);
         } else if (l->has_idx || (v->attrs & (V_ARRAY | V_ASSOC))) {
                 /* a subscripted assignment always makes an array (bash) */
                 intmax_t i = l->idx;
+                if (i < 0) {
+                        /* a scalar still has element 0 for writes (bash) */
+                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : 0;
+                        i += max + 1;
+                }
                 if (i < 0)
-                        i += (intmax_t)v->array_len;
-                if (i < 0)
-                        return; /* out of range: no write (bash: bad subscript) */
-                if (v->attrs & V_ASSOC)
-                        var_assoc_set(v, buf, buf); /* unusual path */
-                else
+                        return; /* the read of the element already warned */
+                if (!(v->attrs & (V_ARRAY | V_ASSOC)) && !l->has_idx) {
+                        /* plain assignment to a scalar */
+                        a_store(v, buf);
+                } else if (v->attrs & V_ASSOC) {
+                        /* no subscript on an associative variable: key "0" */
+                        var_assoc_set(v, l->has_idx ? buf : "0", buf);
+                } else {
+                        /* an explicit subscript always makes an array (bash) */
                         var_array_set(v, (size_t)i, buf);
+                }
         } else {
-                free(v->value);
-                v->value = xstrdup(buf);
+                a_store(v, buf);
         }
 }
 
 /* ---- grammar ---- */
 
-static aval a_primary(ap* a)
+static aval a_primary(ap* nonnull a)
 {
         aval r = {0};
         if (a->t.type == AT_NUM) {
@@ -339,20 +492,31 @@ static aval a_primary(ap* a)
                 int has_sub = a->t.sub != NULL;
                 size_t nl = a->t.name_len < sizeof(name) - 1 ? a->t.name_len
                                                              : sizeof(name) - 1;
+                if (nl != a->t.name_len)
+                        a->err = 1; /* truncated name would hit the wrong variable */
                 memcpy(name, a->t.name, nl);
                 name[nl] = 0;
                 if (has_sub) {
                         size_t sl = a->t.sub_len < sizeof(sub) - 1 ? a->t.sub_len
                                                                    : sizeof(sub) - 1;
+                        if (sl != a->t.sub_len)
+                                a->err = 1;
                         memcpy(sub, a->t.sub, sl);
                         sub[sl] = 0;
                 } else {
                         sub[0] = 0;
                 }
-                const char* name_span = a->t.name;
+                const char* nonnull name_span = a->t.name;
                 size_t name_span_len = a->t.name_len;
                 a_next(a);
-                var* v = var_find(a->sh->scope, name);
+                /* dynamic even if an environment variable of that name
+                 * exists (bash) */
+                if (!has_sub && name[0] == 'L' && !strcmp(name, "LINENO")) {
+                        r.val = a->sh->ps.trap_lineno > 0 ? a->sh->ps.trap_lineno
+                                                          : a->sh->ps.current_line;
+                        return r;
+                }
+                var* nullable v = var_find(a->sh->scope, name);
                 if (has_sub) {
                         if (v && (v->attrs & V_ASSOC)) {
                                 r.lval = 1;
@@ -363,7 +527,7 @@ static aval a_primary(ap* a)
                                 return r;
                         }
                         int err = 0;
-                        char* subexp = expand_to_string(a->sh, sub);
+                        char* nonnull subexp = expand_to_string(a->sh, sub);
                         intmax_t idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
                         free(subexp);
                         if (err)
@@ -376,6 +540,7 @@ static aval a_primary(ap* a)
                                 r.name = name_span;
                                 r.name_len = name_span_len;
                                 r.val = 0;
+                                r.unset = !a->noeval;
                                 return r;
                         }
                         r.lval = 1;
@@ -384,40 +549,51 @@ static aval a_primary(ap* a)
                         return r;
                 }
                 if (!v) {
-                        if (!strcmp(name, "RANDOM")) {
-                                a->sh->rand_state = a->sh->rand_state * 1103515245u + 12345u;
-                                r.val = (a->sh->rand_state >> 16) & 0x7fff;
-                                return r;
-                        }
-                        if (!strcmp(name, "SECONDS")) {
-                                r.val = (intmax_t)(time(NULL) - a->sh->start_time);
-                                return r;
-                        }
-                        if (!strcmp(name, "UID")) {
-                                r.val = getuid();
-                                return r;
-                        }
-                        if (!strcmp(name, "EUID")) {
-                                r.val = geteuid();
-                                return r;
-                        }
-                        if (!strcmp(name, "PPID")) {
-                                r.val = getppid();
-                                return r;
-                        }
-                        if (!strcmp(name, "BASHPID")) {
-                                r.val = getpid();
-                                return r;
-                        }
-                        if (!strcmp(name, "LINENO")) {
-                                r.val = 0;
-                                return r;
+                        switch (name[0]) {
+                        case 'R':
+                                if (!strcmp(name, "RANDOM")) {
+                                        a->sh->rand_state = a->sh->rand_state * 1103515245u + 12345u;
+                                        r.val = (a->sh->rand_state >> 16) & 0x7fff;
+                                        return r;
+                                }
+                                break;
+                        case 'S':
+                                if (!strcmp(name, "SECONDS")) {
+                                        r.val = (intmax_t)(time(NULL) - a->sh->start_time);
+                                        return r;
+                                }
+                                break;
+                        case 'U':
+                                if (!strcmp(name, "UID")) {
+                                        r.val = getuid();
+                                        return r;
+                                }
+                                break;
+                        case 'E':
+                                if (!strcmp(name, "EUID")) {
+                                        r.val = geteuid();
+                                        return r;
+                                }
+                                break;
+                        case 'P':
+                                if (!strcmp(name, "PPID")) {
+                                        r.val = getppid();
+                                        return r;
+                                }
+                                break;
+                        case 'B':
+                                if (!strcmp(name, "BASHPID")) {
+                                        r.val = getpid();
+                                        return r;
+                                }
+                                break;
                         }
                         /* unset variable: plain reference is 0 and does not create it */
                         r.lval = 1;
                         r.name = name_span;
                         r.name_len = name_span_len;
                         r.val = 0;
+                        r.unset = !a->noeval;
                         return r;
                 }
                 r.lval = 1;
@@ -436,7 +612,7 @@ static aval a_primary(ap* a)
         return r;
 }
 
-static aval a_postfix(ap* a)
+static aval a_postfix(ap* nonnull a)
 {
         aval v = a_primary(a);
         while (a_is_op(a, "++") || a_is_op(a, "--")) {
@@ -444,6 +620,7 @@ static aval a_postfix(ap* a)
                 a_next(a);
                 if (!v.lval)
                         a->err = 1;
+                a_check_unset(a, &v);
                 intmax_t old = v.val;
                 assign_lval(a, &v, old + (inc ? 1 : -1));
                 v.val = old;
@@ -452,11 +629,11 @@ static aval a_postfix(ap* a)
         return v;
 }
 
-static aval a_unary(ap* a);
+static aval a_unary(ap* nonnull a);
 
 /* ---- binary operators: precedence climbing ---- */
 
-static int binop_prec(const char* op)
+static int binop_prec(const char* nonnull op)
 {
         if (op[2])
                 return 0; /* only the compound assignments <<= >>= **= are 3 chars */
@@ -507,7 +684,24 @@ static intmax_t ipow(intmax_t b, intmax_t e)
         return r;
 }
 
-static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
+/* shift count the way the hardware/bash does: only the low bits count.
+ * Masking keeps the C operation defined for negative or huge counts. */
+static unsigned shift_count(intmax_t n)
+{
+        return (unsigned)n & (unsigned)(sizeof(intmax_t) * CHAR_BIT - 1);
+}
+
+static intmax_t shift_left(intmax_t l, intmax_t r)
+{
+        return (intmax_t)((uintmax_t)l << shift_count(r));
+}
+
+static intmax_t shift_right(intmax_t l, intmax_t r)
+{
+        return l >> shift_count(r);
+}
+
+static intmax_t binop_apply(ap* nonnull a, char c0, char c1, intmax_t l, intmax_t r)
 {
         switch (c0) {
         case '*':
@@ -544,11 +738,11 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
                 return (intmax_t)((uintmax_t)l - (uintmax_t)r);
         case '<':
                 if (c1 == '<')
-                        return (intmax_t)((uintmax_t)l << r);
+                        return shift_left(l, r);
                 return c1 == '=' ? l <= r : l < r;
         case '>':
                 if (c1 == '>')
-                        return l >> r;
+                        return shift_right(l, r);
                 return c1 == '=' ? l >= r : l > r;
         case '=':
                 return l == r;
@@ -565,41 +759,59 @@ static intmax_t binop_apply(ap* a, char c0, char c1, intmax_t l, intmax_t r)
         }
 }
 
-static aval a_unary(ap* a)
+static aval a_pre_incdec(ap* nonnull a, int inc)
 {
-        if (a_is_op(a, "!")) {
-                a_next(a);
-                aval v = a_unary(a);
-                return (aval){.val = !v.val};
-        }
-        if (a_is_op(a, "~")) {
-                a_next(a);
-                aval v = a_unary(a);
-                return (aval){.val = ~v.val};
-        }
-        if (a_is_op(a, "+")) {
-                a_next(a);
-                return a_unary(a);
-        }
-        if (a_is_op(a, "-")) {
-                a_next(a);
-                aval v = a_unary(a);
-                return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val)};
-        }
-        if (a_is_op(a, "++") || a_is_op(a, "--")) {
-                int inc = a->t.op[0] == '+';
-                a_next(a);
-                aval v = a_unary(a);
-                if (!v.lval)
-                        a->err = 1;
-                intmax_t nv = v.val + (inc ? 1 : -1);
-                assign_lval(a, &v, nv);
-                return (aval){.val = nv};
+        a_next(a);
+        aval v = a_unary(a);
+        if (!v.lval)
+                a->err = 1;
+        a_check_unset(a, &v);
+        intmax_t nv = v.val + (inc ? 1 : -1);
+        assign_lval(a, &v, nv);
+        return (aval){.val = nv};
+}
+
+static aval a_unary(ap* nonnull a)
+{
+        if (a->t.type == AT_OP) {
+                char c1 = a->t.op[1];
+                switch (a->t.op[0]) {
+                case '!':
+                        if (!c1) {
+                                a_next(a);
+                                aval v = a_unary(a);
+                                return (aval){.val = !v.val, .unset = v.unset};
+                        }
+                        break;
+                case '~':
+                        a_next(a);
+                        {
+                                aval v = a_unary(a);
+                                return (aval){.val = ~v.val, .unset = v.unset};
+                        }
+                case '+':
+                        if (!c1) {
+                                a_next(a);
+                                return a_unary(a);
+                        }
+                        if (c1 == '+')
+                                return a_pre_incdec(a, 1);
+                        break;
+                case '-':
+                        if (!c1) {
+                                a_next(a);
+                                aval v = a_unary(a);
+                                return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val), .unset = v.unset};
+                        }
+                        if (c1 == '-')
+                                return a_pre_incdec(a, 0);
+                        break;
+                }
         }
         return a_postfix(a);
 }
 
-static aval a_binary(ap* a, int min_prec)
+static aval a_binary(ap* nonnull a, int min_prec)
 {
         aval l = a_unary(a);
         for (;;) {
@@ -612,6 +824,7 @@ static aval a_binary(ap* a, int min_prec)
                 int right = c0 == '*' && c1 == '*';
                 a_next(a);
                 if ((c0 == '&' && c1 == '&') || (c0 == '|' && c1 == '|')) {
+                        a_check_unset(a, &l);
                         int skip = c0 == '&' ? !l.val : l.val;
                         if (skip && !a->noeval) {
                                 a->noeval = 1;
@@ -620,11 +833,14 @@ static aval a_binary(ap* a, int min_prec)
                                 l.val = c0 == '|' ? 1 : 0;
                         } else {
                                 aval r = a_binary(a, prec + 1);
+                                a_check_unset(a, &r);
                                 l.val = c0 == '&' ? (l.val && r.val)
                                                   : (l.val || r.val);
                         }
                 } else {
                         aval r = a_binary(a, prec + (right ? 0 : 1));
+                        a_check_unset(a, &l);
+                        a_check_unset(a, &r);
                         l.val = binop_apply(a, c0, c1, l.val, r.val);
                 }
                 l.lval = 0;
@@ -632,11 +848,12 @@ static aval a_binary(ap* a, int min_prec)
         return l;
 }
 
-static aval a_ternary(ap* a)
+static aval a_ternary(ap* nonnull a)
 {
         aval c = a_binary(a, 1);
         if (!a_is_op(a, "?"))
                 return c;
+        a_check_unset(a, &c); /* the condition is read */
         a_next(a);
         if (c.val && !a->noeval) {
                 aval m = a_assign(a);
@@ -658,9 +875,9 @@ static aval a_ternary(ap* a)
         return e;
 }
 
-static int is_assign_op(const char* op)
+static int is_assign_op(const char* nonnull op)
 {
-        static const char* const ops[] = {
+        static const char* nonnull const ops[] = {
             "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=", "**=", NULL};
         for (int i = 0; ops[i]; i++)
                 if (!strcmp(op, ops[i]))
@@ -668,7 +885,7 @@ static int is_assign_op(const char* op)
         return 0;
 }
 
-static aval a_assign(ap* a)
+static aval a_assign(ap* nonnull a)
 {
         aval l = a_ternary(a);
         if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
@@ -676,18 +893,26 @@ static aval a_assign(ap* a)
                 snprintf(op, sizeof(op), "%s", a->t.op);
                 a_next(a);
                 aval r = a_assign(a);
+                if (!strcmp(op, "=")) {
+                        l.unset = 0; /* the target is assigned, not read */
+                        a_check_unset(a, &r);
+                } else {
+                        a_check_unset(a, &l);
+                        a_check_unset(a, &r);
+                }
                 intmax_t nv;
                 if (!strcmp(op, "=")) {
                         nv = r.val;
                 } else if (!strcmp(op, "+=")) {
-                        nv = l.val + r.val;
+                        nv = (intmax_t)((uintmax_t)l.val + (uintmax_t)r.val);
                 } else if (!strcmp(op, "-=")) {
-                        nv = l.val - r.val;
+                        nv = (intmax_t)((uintmax_t)l.val - (uintmax_t)r.val);
                 } else if (!strcmp(op, "*=")) {
-                        nv = l.val * r.val;
+                        nv = (intmax_t)((uintmax_t)l.val * (uintmax_t)r.val);
                 } else if (!strcmp(op, "/=")) {
                         if (r.val == 0) {
-                                a->err = 1;
+                                if (!a->err && !a->noeval)
+                                        a->err = 2; /* division by 0 */
                                 nv = 0;
                         } else if (l.val == INTMAX_MIN && r.val == -1) {
                                 nv = INTMAX_MIN; /* avoid SIGFPE; bash wraps */
@@ -696,7 +921,8 @@ static aval a_assign(ap* a)
                         }
                 } else if (!strcmp(op, "%=")) {
                         if (r.val == 0) {
-                                a->err = 1;
+                                if (!a->err && !a->noeval)
+                                        a->err = 2; /* division by 0 */
                                 nv = 0;
                         } else if (l.val == INTMAX_MIN && r.val == -1) {
                                 nv = 0; /* bash: INTMAX_MIN % -1 == 0 */
@@ -704,9 +930,9 @@ static aval a_assign(ap* a)
                                 nv = l.val % r.val;
                         }
                 } else if (!strcmp(op, "<<=")) {
-                        nv = (intmax_t)((uintmax_t)l.val << r.val);
+                        nv = shift_left(l.val, r.val);
                 } else if (!strcmp(op, ">>=")) {
-                        nv = l.val >> r.val;
+                        nv = shift_right(l.val, r.val);
                 } else if (!strcmp(op, "&=")) {
                         nv = l.val & r.val;
                 } else if (!strcmp(op, "^=")) {
@@ -732,31 +958,41 @@ static aval a_assign(ap* a)
         return l;
 }
 
-static intmax_t a_comma(ap* a)
+static intmax_t a_comma(ap* nonnull a)
 {
         aval v = a_assign(a);
         while (a_is_op(a, ",")) {
+                a_check_unset(a, &v); /* a discarded expression is still evaluated */
                 a_next(a);
                 v = a_assign(a);
         }
+        a_check_unset(a, &v);
         return v.val;
 }
 
-static intmax_t arith_depth(shell* sh, const char* expr, int depth, int* err)
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err)
 {
         ap a = {.sh = sh, .p = expr, .depth = depth};
         a_next(&a);
-        if (a.t.type == AT_END)
-                return 0; /* empty expression is 0 */
+        if (a.t.type == AT_END) {
+                /* empty expression is 0, but an invalid leading character
+                 * is a syntax error */
+                if (err)
+                        *err = a.err;
+                return 0;
+        }
         intmax_t v = a_comma(&a);
-        if (a.t.type != AT_END)
+        if (a.t.type != AT_END && a.err != 5)
                 a.err = 1;
+        if (a.err == 5)
+                sh_error(sh, 1, "%.*s: unbound variable", (int)a.err_name_len,
+                         a.err_name ? a.err_name : "");
         if (err)
                 *err = a.err;
         return v;
 }
 
-intmax_t arith_eval(shell* sh, const char* expr, int* err)
+intmax_t arith_eval(shell* nonnull sh, const char* nonnull expr, int* nullable err)
 {
         int e = 0;
         intmax_t v = arith_depth(sh, expr, 0, &e);

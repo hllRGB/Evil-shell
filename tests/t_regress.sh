@@ -62,10 +62,10 @@ sx=abcdef
 echo "${sx:$(echo 2):$(echo 2)}"
 
 echo "== cmdsub: file read =="
-printf 'line1\nline2\n\n' > /tmp/evil_regress_file.txt
-fv=$(</tmp/evil_regress_file.txt); echo "[$fv]"
-echo $(</tmp/evil_regress_missing) st=$?
-rm -f /tmp/evil_regress_file.txt
+printf 'line1\nline2\n\n' > ${TMPDIR:-/tmp}/evil_regress_file.txt
+fv=$(<${TMPDIR:-/tmp}/evil_regress_file.txt); echo "[$fv]"
+echo $(<${TMPDIR:-/tmp}/evil_regress_missing) st=$?
+rm -f ${TMPDIR:-/tmp}/evil_regress_file.txt
 
 echo "== cmdsub: heredoc with ) in body =="
 hv=$(cat <<EOF
@@ -339,7 +339,7 @@ echo "== local: no-arg listing =="
 ( f_ll2(){ local; echo "st=$?"; }; f_ll2 )
 
 echo "== if: redirect after elif/fi =="
-( rm -f /tmp/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > /tmp/evil_regress_ifr; cat /tmp/evil_regress_ifr; rm -f /tmp/evil_regress_ifr )
+( rm -f ${TMPDIR:-/tmp}/evil_regress_ifr; if true; then echo hi; elif false; then :; fi > ${TMPDIR:-/tmp}/evil_regress_ifr; cat ${TMPDIR:-/tmp}/evil_regress_ifr; rm -f ${TMPDIR:-/tmp}/evil_regress_ifr )
 ( if true; then echo hi; elif false; then :; fi > /nonexistent/x; echo "st=$?" )
 
 echo "== export: arrays, unset and identifiers =="
@@ -423,28 +423,28 @@ echo "== kill: options =="
 ( kill --help > /dev/null ); echo "st=$?"
 
 echo "== source searches PATH for readable files =="
-mkdir -p /tmp/evil_regress_sp
-echo 'echo SOURCED' > /tmp/evil_regress_sp/sf
-chmod 644 /tmp/evil_regress_sp/sf
-( PATH=/tmp/evil_regress_sp:$PATH; source sf; echo "st=$?" )
-rm -rf /tmp/evil_regress_sp
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_sp
+echo 'echo SOURCED' > ${TMPDIR:-/tmp}/evil_regress_sp/sf
+chmod 644 ${TMPDIR:-/tmp}/evil_regress_sp/sf
+( PATH=${TMPDIR:-/tmp}/evil_regress_sp:$PATH; source sf; echo "st=$?" )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_sp
 
 echo "== source: directory and positional args =="
-printf 'echo "in: $# [$1]"\n' > /tmp/evil_regress_sa.sh
-( set -- a b; source /tmp/evil_regress_sa.sh x y; echo "out: $# [$1]" )
-f_sa(){ source /tmp/evil_regress_sa.sh; }
+printf 'echo "in: $# [$1]"\n' > ${TMPDIR:-/tmp}/evil_regress_sa.sh
+( set -- a b; source ${TMPDIR:-/tmp}/evil_regress_sa.sh x y; echo "out: $# [$1]" )
+f_sa(){ source ${TMPDIR:-/tmp}/evil_regress_sa.sh; }
 ( f_sa one two; echo "out: $# [$1]" )
 ( source /tmp ); echo "st=$?"
-rm -f /tmp/evil_regress_sa.sh
+rm -f ${TMPDIR:-/tmp}/evil_regress_sa.sh
 
 echo "== source -p, getopts --, readonly BASHOPTS =="
 ( getopts -- a o -a; echo "st=$? o=$o" )
-mkdir -p /tmp/evil_regress_srcdir
-echo 'echo SOURCED' > /tmp/evil_regress_srcdir/myfile
-( cd /; source -p /tmp/evil_regress_srcdir myfile; echo "st=$?" )
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_srcdir
+echo 'echo SOURCED' > ${TMPDIR:-/tmp}/evil_regress_srcdir/myfile
+( cd /; source -p ${TMPDIR:-/tmp}/evil_regress_srcdir myfile; echo "st=$?" )
 ( source -p ); echo "st=$?"
 ( BASHOPTS=x ); echo "st=$?"
-rm -rf /tmp/evil_regress_srcdir
+rm -rf ${TMPDIR:-/tmp}/evil_regress_srcdir
 
 echo "== help topics =="
 help cd
@@ -457,7 +457,7 @@ help -d 'c*'
 
 echo "== job specs =="
 ( false & wait %+; echo "st=$?" )
-( true & false & wait %-; echo "st=$?"; wait; echo done )
+( ( sleep 0.1; exit 3 ) & ( sleep 0.2; exit 4 ) & wait %-; echo "st=$?"; wait; echo done )
 ( sleep 5 & p=$!; kill %-; wait $p; echo "st=$?" )
 ( sleep 5 & a=$!; sleep 5 & b=$!; kill %-; wait $a; echo "a=$?"; wait $b; echo "b=$?" )
 ( sleep 5 & p=$!; kill %slee; wait; echo done )
@@ -470,9 +470,13 @@ echo "== coproc fds are close-on-exec =="
 ( coproc { echo hi; }; read -u ${COPROC[0]} x; echo "x=$x"; wait )
 ( coproc { echo hi; }; cat <&${COPROC[0]}; wait )
 
+echo "== subshells start with an empty job table =="
+( sleep 0.2 & ( jobs ); wait )
+( true & sleep 0.2; ( false & true & wait %1; echo "sub=$?"; wait ); wait )
+
 echo "== %N counts from the oldest job =="
-( false & true & wait %1; echo "st=$?"; wait; echo done )
-( true & false & wait %1; echo "st=$?"; wait; echo done )
+( ( sleep 0.1; exit 3 ) & ( sleep 0.2; exit 4 ) & wait %1; echo "st=$?"; wait; echo done )
+( ( sleep 0.2; exit 4 ) & ( sleep 0.1; exit 3 ) & wait %1; echo "st=$?"; wait; echo done )
 
 echo "== cdable_vars =="
 ( myvar=/tmp; shopt -s cdable_vars; cd myvar; pwd )
@@ -499,11 +503,20 @@ echo "== disown =="
 
 echo "== jobs =="
 ( sleep 0.2 & jobs | grep -c '^\[1\]+  Running'; jobs -l | grep -cE '^\[1\]\+ +[0-9]+ Running'; jobs -p | grep -cE '^[0-9]+$'; wait )
+( sleep 0.2 & jobs | sed 's/sleep 0.2/sleep CMD/'; wait )
 ( sleep 0.2 & sleep 0.2 & jobs | sed 's/sleep.*//' ; wait )
 
 echo "== wait: repeated pid and -n ids =="
 ( (exit 3) & p=$!; wait $p; echo "1:$?"; wait $p; echo "2:$?"; (exit 4) & q=$!; wait $q; echo "3:$?"; wait $p; echo "4:$?" )
 ( sleep 0.05 & a=$!; sleep 0.01 & b=$!; wait -n $a; echo "n=$?"; wait $b; echo "b=$?"; wait $a; echo "a=$?" )
+
+echo "== EXIT trap does not fire from SIGCHLD =="
+( trap 'echo exit-trap' EXIT; /bin/true; echo "after=$?" )
+
+echo "== wait: invalid arguments =="
+( wait bad; echo "st=$?" )
+( wait 999999; echo "st=$?" )
+( wait -n bad; echo "st=$?" )
 
 echo "== wait: options =="
 ( sleep 0.02 & wait -n; echo "st=$?" )
@@ -609,17 +622,17 @@ echo "== ulimit =="
 ( ulimit -Z ); echo "st=$?"
 
 echo "== globstar =="
-rm -rf /tmp/evil_regress_gs
-mkdir -p /tmp/evil_regress_gs/a/b /tmp/evil_regress_gs/c
-touch /tmp/evil_regress_gs/f1 /tmp/evil_regress_gs/a/f2 /tmp/evil_regress_gs/a/b/f3
-ln -s /tmp/evil_regress_gs/a /tmp/evil_regress_gs/link
-( cd /tmp/evil_regress_gs; shopt -s globstar; echo **; echo **/; echo a/**/f*; echo a/** )
-rm -rf /tmp/evil_regress_gs
+rm -rf ${TMPDIR:-/tmp}/evil_regress_gs
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_gs/a/b ${TMPDIR:-/tmp}/evil_regress_gs/c
+touch ${TMPDIR:-/tmp}/evil_regress_gs/f1 ${TMPDIR:-/tmp}/evil_regress_gs/a/f2 ${TMPDIR:-/tmp}/evil_regress_gs/a/b/f3
+ln -s ${TMPDIR:-/tmp}/evil_regress_gs/a ${TMPDIR:-/tmp}/evil_regress_gs/link
+( cd ${TMPDIR:-/tmp}/evil_regress_gs; shopt -s globstar; echo **; echo **/; echo a/**/f*; echo a/** )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_gs
 
 echo "== nocaseglob =="
-mkdir -p /tmp/evil_regress_nc/Sub
-( shopt -s nocaseglob; echo /tmp/evil_regress_nc/su*; echo /TMP/evil_regress_nc/Sub; echo /tmp/evil_regress_nc/SU[B] )
-rm -rf /tmp/evil_regress_nc
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_nc/Sub
+( shopt -s nocaseglob; echo ${TMPDIR:-/tmp}/evil_regress_nc/su*; echo /TMP/evil_regress_nc/Sub; echo ${TMPDIR:-/tmp}/evil_regress_nc/SU[B] )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_nc
 
 echo "== shopt -o namespace =="
 ( shopt -o braceexpand | cat -A )
@@ -629,11 +642,11 @@ echo "== shopt -o namespace =="
 ( shopt -o pipefail; echo "st=$?" )
 
 echo "== file tests: nanosecond timestamps =="
-touch -d '2020-01-01 00:00:00.1' /tmp/evil_regress_na
-touch -d '2020-01-01 00:00:00.2' /tmp/evil_regress_nb
-( [[ /tmp/evil_regress_nb -nt /tmp/evil_regress_na ]] && echo y1 || echo n1; [[ /tmp/evil_regress_na -ot /tmp/evil_regress_nb ]] && echo y2 || echo n2 )
-( test /tmp/evil_regress_nb -nt /tmp/evil_regress_na && echo y3 || echo n3; test /tmp/evil_regress_na -ot /tmp/evil_regress_nb && echo y4 || echo n4 )
-rm -f /tmp/evil_regress_na /tmp/evil_regress_nb
+touch -d '2020-01-01 00:00:00.1' ${TMPDIR:-/tmp}/evil_regress_na
+touch -d '2020-01-01 00:00:00.2' ${TMPDIR:-/tmp}/evil_regress_nb
+( [[ ${TMPDIR:-/tmp}/evil_regress_nb -nt ${TMPDIR:-/tmp}/evil_regress_na ]] && echo y1 || echo n1; [[ ${TMPDIR:-/tmp}/evil_regress_na -ot ${TMPDIR:-/tmp}/evil_regress_nb ]] && echo y2 || echo n2 )
+( test ${TMPDIR:-/tmp}/evil_regress_nb -nt ${TMPDIR:-/tmp}/evil_regress_na && echo y3 || echo n3; test ${TMPDIR:-/tmp}/evil_regress_na -ot ${TMPDIR:-/tmp}/evil_regress_nb && echo y4 || echo n4 )
+rm -f ${TMPDIR:-/tmp}/evil_regress_na ${TMPDIR:-/tmp}/evil_regress_nb
 
 echo "== [[ ]] newline placement =="
 [[ -n x
@@ -732,11 +745,11 @@ echo "== unset: readonly specials =="
 for v in UID EUID PPID BASH_VERSINFO; do ( unset $v ); echo "$v st=$?"; done
 
 echo "== dirs/pushd/popd =="
-mkdir -p /tmp/evil_regress_d1 /tmp/evil_regress_d2
-( cd /tmp; pushd /tmp/evil_regress_d1; pushd /tmp/evil_regress_d2; dirs; dirs -v; dirs -p; echo "p1=$(dirs +1)"; echo "m1=$(dirs -1)"; popd; dirs; pushd; dirs; popd +1; dirs; pushd -n /tmp; dirs; echo "DS0=${DIRSTACK[0]}" )
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_d1 ${TMPDIR:-/tmp}/evil_regress_d2
+( cd /tmp; pushd ${TMPDIR:-/tmp}/evil_regress_d1; pushd ${TMPDIR:-/tmp}/evil_regress_d2; dirs; dirs -v; dirs -p; echo "p1=$(dirs +1)"; echo "m1=$(dirs -1)"; popd; dirs; pushd; dirs; popd +1; dirs; pushd -n /tmp; dirs; echo "DS0=${DIRSTACK[0]}" )
 ( cd /tmp; pushd "$HOME"; dirs )
 ( pushd /tmp; pushd /nonexistent-xyz; echo "st=$?"; dirs )
-rm -rf /tmp/evil_regress_d1 /tmp/evil_regress_d2
+rm -rf ${TMPDIR:-/tmp}/evil_regress_d1 ${TMPDIR:-/tmp}/evil_regress_d2
 
 echo "== signal tables =="
 trap -l
@@ -790,32 +803,32 @@ echo "== hash: table, -p, -t, -d, -l =="
 ( set +h; hash ls; echo "st=$?" )
 
 echo "== set -t and -v =="
-echo 'echo one' > /tmp/evil_regress_one.sh
-echo 'echo two' >> /tmp/evil_regress_one.sh
-"$BASH" -t /tmp/evil_regress_one.sh
+echo 'echo one' > ${TMPDIR:-/tmp}/evil_regress_one.sh
+echo 'echo two' >> ${TMPDIR:-/tmp}/evil_regress_one.sh
+"$BASH" -t ${TMPDIR:-/tmp}/evil_regress_one.sh
 "$BASH" -t -c 'echo one; echo two'
 "$BASH" -v -c 'echo hi' 2>&1
-rm -f /tmp/evil_regress_one.sh
+rm -f ${TMPDIR:-/tmp}/evil_regress_one.sh
 
 echo "== {fd}> redirects =="
-( f(){ echo hi; } {fd}> /tmp/evil_regress_fd; f; echo "fd=${fd:+set}" )
-( exec {fd}> /tmp/evil_regress_fd; echo "fd=${fd:+set}"; exec {fd}>&-; echo "after=${fd:+set}" )
-rm -f /tmp/evil_regress_fd
+( f(){ echo hi; } {fd}> ${TMPDIR:-/tmp}/evil_regress_fd; f; echo "fd=${fd:+set}" )
+( exec {fd}> ${TMPDIR:-/tmp}/evil_regress_fd; echo "fd=${fd:+set}"; exec {fd}>&-; echo "after=${fd:+set}" )
+rm -f ${TMPDIR:-/tmp}/evil_regress_fd
 
 echo "== |& order =="
-rm -f /tmp/evil_regress_pe
-ls /nonexistent-zz 2>/tmp/evil_regress_pe |& cat
-echo "file=[$(cat /tmp/evil_regress_pe)]"
+rm -f ${TMPDIR:-/tmp}/evil_regress_pe
+ls /nonexistent-zz 2>${TMPDIR:-/tmp}/evil_regress_pe |& cat
+echo "file=[$(cat ${TMPDIR:-/tmp}/evil_regress_pe)]"
 ls /nonexistent-qq |& cat
-rm -f /tmp/evil_regress_pe
+rm -f ${TMPDIR:-/tmp}/evil_regress_pe
 
 echo "== ENOEXEC fallback =="
-printf 'echo "script 0=$0 1=$1"\n[ -n "${x:-}" ] && echo x=$x\nexit 3\n' > /tmp/evil_regress_ns
-chmod +x /tmp/evil_regress_ns
-( /tmp/evil_regress_ns a b; echo "st=$?" )
-( x=1 export x; /tmp/evil_regress_ns a b; echo "st=$?" )
-( exec /tmp/evil_regress_ns aa bb ); echo "st=$?"
-rm -f /tmp/evil_regress_ns
+printf 'echo "script 0=$0 1=$1"\n[ -n "${x:-}" ] && echo x=$x\nexit 3\n' > ${TMPDIR:-/tmp}/evil_regress_ns
+chmod +x ${TMPDIR:-/tmp}/evil_regress_ns
+( ${TMPDIR:-/tmp}/evil_regress_ns a b; echo "st=$?" )
+( x=1 export x; ${TMPDIR:-/tmp}/evil_regress_ns a b; echo "st=$?" )
+( exec ${TMPDIR:-/tmp}/evil_regress_ns aa bb ); echo "st=$?"
+rm -f ${TMPDIR:-/tmp}/evil_regress_ns
 
 echo "== pipeline: fd aliasing =="
 ( exec 0<&-; echo x | cat ); echo "st=$?"
@@ -857,10 +870,10 @@ echo "== cd: arguments and CDPATH =="
 ( cd /tmp / ); echo "st=$?"
 ( cd "" ); echo "st=$?"
 ( cd /tmp; readonly PWD; cd /; echo "st=$?"; pwd )
-mkdir -p /tmp/evil_regress_cdp/sub /tmp/evil_regress_cdp2/sub
-( CDPATH=:/tmp/evil_regress_cdp; cd sub; pwd )
-( CDPATH="/tmp/evil_regress_cdp2"; cd sub; echo "st=$?"; pwd )
-rm -rf /tmp/evil_regress_cdp /tmp/evil_regress_cdp2
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_cdp/sub ${TMPDIR:-/tmp}/evil_regress_cdp2/sub
+( CDPATH=:${TMPDIR:-/tmp}/evil_regress_cdp; cd sub; pwd )
+( CDPATH="${TMPDIR:-/tmp}/evil_regress_cdp2"; cd sub; echo "st=$?"; pwd )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_cdp ${TMPDIR:-/tmp}/evil_regress_cdp2
 
 echo "== pwd -L uses the internal logical path =="
 ( cd /bin; PWD=/bin/. pwd )
@@ -1050,6 +1063,24 @@ umask a-w; umask
 umask g=u; umask
 umask 022
 
+echo "== umask: symbolic mode edge cases match bash =="
+for m in 'a-s' 'a+s' 'a=s' 'a-t' 'a+t' 'a=t' '=+=' '+=' '=+rwx+rx' 'a=,a=u' 'a=u' 'u=r,u=g' 'g=,u=g' 'u=,g=u' 'a+X' 'a-X' 'u+r+w+x' 'a+r+w+x,o-w' 'a+x+wr-r' 'u+rw' 'u+'; do
+        umask 0124
+        umask "$m"; st=$?; mask=$(umask)
+        printf '[%s] st=%s mask=%s\n' "$m" "$st" "$mask"
+done
+umask 0111
+( umask '' ); echo "empty st=$?"
+( umask ' ' ); echo "space st=$?"
+( umask u=, g+, o- ); echo "multi st=$?"
+( umask 1 2 ); echo "extra st=$?"
+( umask 07777 ); echo "big-octal st=$?"
+( umask -Sp ); echo "opts st=$?"
+( umask -pS 027 ); echo "set-opts st=$?"
+( umask 022; umask -p 027; echo "p-set st=$? mask=$(umask)" )
+umask
+umask 022
+
 echo "== kill: -l decoding =="
 kill -l 130; kill -l 0; kill -l TERM; kill -l 2 15
 kill -l 999; echo "st=$?"
@@ -1082,5 +1113,380 @@ test -o nosuchopt; echo "bad=$?"
 declare -n r=x; test -R r; echo "R-r=$?"; test -R x; echo "R-x=$?"
 unset -n r
 test -t abc; echo "t=$?"
+
+echo "== exec: ENOEXEC fallback keeps the path =="
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_en
+printf 'echo ran\n' > ${TMPDIR:-/tmp}/evil_regress_en/noshebang
+chmod +x ${TMPDIR:-/tmp}/evil_regress_en/noshebang
+( PATH=${TMPDIR:-/tmp}/evil_regress_en:$PATH; noshebang; echo "st=$?" )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_en
+
+echo "== parse: array subscript with blanks is one word =="
+a[5 + 1]=x
+echo "${a[6]-unset}"
+a[5 / 1]=y
+echo "${a[5]-unset}"
+
+echo "== glob: GLOBIGNORE =="
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_gi
+touch ${TMPDIR:-/tmp}/evil_regress_gi/{one.md,one.txt,two.txt,.env}
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE='*.txt'; echo *.* )
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE='*'; echo * )
+( cd ${TMPDIR:-/tmp}/evil_regress_gi; GLOBIGNORE=''; echo *.* | sort )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_gi
+
+echo "== glob: empty field with glob options =="
+( shopt -s globstar; x=; echo "[$x]" )
+( shopt -s nocaseglob; x=; echo "[$x]" )
+( shopt -s extglob; x=; echo "[$x]" )
+
+echo "== split: literal words are never split =="
+( IFS='.-'; printf '<%s>' /tmp/some.file-name; echo )
+( x=; IFS=' '; printf '<%s>' ${x:-a b}; echo )
+( x=; IFS=' '; printf '<%s>' "${x:-a b}"; echo )
+
+echo "== param: replacement backslashes =="
+x=abc
+echo "${x/b/\'}" "${x/b/\\}" "${x/b/\q}" "${x/b/&}" "${x/b/\&}"
+v='\e[1m'
+echo "${x/b/$v}"
+
+echo "== keywords in word positions =="
+( for if in a; do echo "name=$if"; done )
+( for i in if while until {; do echo "w=$i"; done )
+( case if in if) echo "subj=$?";; esac )
+( case x in if) echo pat;; (while) echo p2;; esac )
+( function f_kw { echo fn; }; f_kw )
+
+echo "== case: pattern list lexing =="
+( case b in a|b) echo hit;; esac )
+( case b in (a|b) echo hit;; esac )
+( case "a)b" in "a)b") echo hit;; esac )
+( case b in a | b ) echo hit;; esac )
+( shopt -s extglob; case ab in @(a|b)b) echo hit;; esac )
+
+echo "== nested constructs =="
+( case x in x) while false; do :; done; echo cw;; esac )
+( while true; do case a in a) echo wc; break;; esac; done )
+( case a in a) if true; then echo ci; fi;; esac )
+( case a in a) for i in 1 2; do echo "cf$i"; done;; esac )
+( for i in 1; do case $i in 1) echo fc;; esac; done )
+( case a in a) case b in b) echo cc;; esac;; esac )
+( case a in a) [[ a == a ]] && echo cond;; esac )
+( case a in a) f_n(){ echo fn; }; f_n;; esac )
+( case 1 in 1) while [[ -n x ]]; do echo l; break; done;; esac )
+( case a in a) while read l; do echo "r=$l"; done <<< "hi";; esac )
+( if true; then while false; do :; done; echo ifw; fi )
+( while true; do if true; then echo wif; break; fi; done )
+( case a in a) until true; do echo u; break; done;; esac )
+( case a in a) for i in 1; do while false; do :; done; echo fw; done;; esac )
+( { case a in a) echo g;; esac; } )
+( ( case a in a) echo ss;; esac ) )
+( true && case a in a) echo andcase;; esac || echo no )
+( false || while false; do :; done; echo orwhile )
+( case a in a) true | while read x; do echo "pw=$x"; done;; esac )
+( x=$(case a in a) echo cmdsub;; esac); echo "$x" )
+( f_n2(){ case a in a) echo fcase;; esac; }; while false; do :; done; f_n2 )
+( case a in a) (( 1 + 1 )) && echo arith;; esac )
+( while [[ -n x ]]; do case a in a) echo condcase; break;; esac; done )
+( case a in a) { while false; do :; done; echo brace; };; esac )
+( if case a in a) true;; esac; then echo ifcase; fi )
+( for i in 1; do if [ "$i" = 1 ]; then continue; fi; echo no; done; echo cont )
+( while true; do for i in 1 2; do [ $i = 2 ] && break 2; done; done; echo brk )
+( case a in a) cat <<EOF
+hd
+EOF
+;; esac )
+( case a in a) while false; do :; done > /dev/null; echo redir;; esac )
+
+echo "== nested word constructs =="
+( echo "$(echo "$(echo deep)")" )
+( y=inner; echo ${x:-$(echo "${y:-d}")} )
+( n=2; echo $(( (n+1) * (n-1) )) )
+( x=abc; case $x in a*) echo wc;; esac )
+( shopt -s extglob; case ab in @(a|$(echo b))) echo eg;; esac )
+( echo `echo \`echo bq\`` )
+( x=$(cat <<EOF
+heredoc
+EOF
+); echo "$x" )
+( cat <(echo <(echo inner)) )
+( echo "${x:-"$(echo q)"}" )
+
+echo "== heredoc: IR expansion details =="
+( cat <<EOF
+$'a' $"b"
+EOF
+)
+( cat <<'EOF'
+$x $(echo no)
+EOF
+)
+( cat <<EOF
+\$x \\ \` \q
+EOF
+)
+( cat <<EOF
+$(case a in a) echo c;; esac)
+EOF
+)
+( cat <<EOF
+$(
+EOF
+); echo "st=$?"
+
+echo "== param: empty pattern operand =="
+( x=abc; echo "[${x#}] [${x##}] [${x%}] [${x%%}] [${x//}]" )
+
+echo "== cond: backslash-newline =="
+( [[ -n x && \
+     -n y ]] && echo yes )
+( [[ a \
+     == a ]] && echo eq )
+
+echo "== LINENO in eval and traps =="
+( eval 'echo L=$LINENO' )
+( trap 'echo T=$LINENO' ERR; false )
+
+echo "== stdin script shares the stream =="
+"$BASH" <<'EOF'
+read x
+echo "read=$x"
+cat
+EOF
+"$BASH" <<'EOF'
+cat
+data
+EOF
+
+echo "== parse: unterminated words =="
+( eval 'echo `' ); echo "st=$?"
+( eval 'echo $(' ); echo "st=$?"
+( eval 'echo <(' ); echo "st=$?"
+( eval "echo '" ); echo "st=$?"
+( eval 'echo "' ); echo "st=$?"
+
+echo "== declare: readonly arrays keep their value =="
+( declare -a -r C=(x y z); declare -p C )
+( declare -A -g -r M=([k]=v); declare -p M )
+( readonly R=(1 2); declare -p R )
+( export -a E=(3 4); declare -p E )
+( f_ro() { local -r L=(x y); declare -p L; }; f_ro )
+( B=(1 2); readonly B; declare -r B=(3 4); echo "st=$? B=${B[*]}" )
+
+echo "== array assignment only where allowed =="
+( eval 'echo a=(1 2)'; echo "st=$?" )
+( a=(1 2); echo "${a[*]}" )
+( declare -a d=(1 2); echo "${d[*]}" )
+( declare -A m=([k]=v); echo "${m[k]}" )
+
+echo "== source frames in BASH_ARGC/BASH_ARGV =="
+printf 'echo "src: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"\n' > ${TMPDIR:-/tmp}/evil_regress_ac.sh
+( shopt -s extdebug; source ${TMPDIR:-/tmp}/evil_regress_ac.sh )
+( shopt -s extdebug; source ${TMPDIR:-/tmp}/evil_regress_ac.sh A B )
+( shopt -s extdebug; f_ac() { source ${TMPDIR:-/tmp}/evil_regress_ac.sh; }; f_ac )
+( shopt -s extdebug; f_ac2() { g_ac() { echo "g: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"; }; g_ac x y; }; f_ac2 p q )
+rm -f ${TMPDIR:-/tmp}/evil_regress_ac.sh
+
+echo "== redirect: failed list rolls back =="
+( : > ${TMPDIR:-/tmp}/evil_regress_ok; x=1 > ${TMPDIR:-/tmp}/evil_regress_ok 2> /nonexistent/x; echo "still-here st=$?"; echo "file=[$(cat ${TMPDIR:-/tmp}/evil_regress_ok)]" )
+rm -f ${TMPDIR:-/tmp}/evil_regress_ok
+
+echo "== arith: shifts, compound assignment, subscripts =="
+echo $((1<<64)) $((1<<-1)) $((8>>64)) $((8>>-1)) $((-8>>1))
+echo $((4<<=1)) $((7>>=1))
+( y=5; (( y[-1]=9 )); echo "st=$? y=$y" )
+( a=(1 2 3); (( a[-5]=9 )); echo "st=$? a=${a[*]}" )
+( a=(1 2 3); echo "read=$(( a[-5] ))" )
+( y=5; (( y[1]=9 )); declare -p y )
+( declare -A m; ((m=5)); declare -p m )
+( x=8; (( x/=0 )); echo "st=$?" )
+
+echo "== param: bad substitution and escape decoding =="
+( set -u; f_ns() { local x; echo "$x"; }; f_ns ); echo "st=$?"
+( a=(1 2); eval 'echo ${a[0]x}'; echo "st=$?" )
+( a=(1 2); eval 'echo ${a[0][1]}'; echo "st=$?" )
+( x=abc; eval 'echo ${x@Z}'; echo "st=$?" )
+( x=abc; echo "${x@Q} ${x@a}" )
+( x='a\u b'; echo "${x@E}" )
+( x='a\x b'; echo "${x@E}" )
+
+echo "== cond: pattern vs regex word scanning =="
+( [[ (1 == 1) ]] && echo group )
+( shopt -s extglob; [[ x == @(x) ]] && echo extglob )
+( [[ x =~ (x) ]] && echo regex-group )
+( [[ x =~ a|b ]] && echo regex-alt )
+( eval '[[ 1 == a(b) ]]'; echo "st=$?" )
+( eval '[[ 1 == 1) ]]'; echo "st=$?" )
+( eval '[[ x == a|b ]]'; echo "st=$?" )
+
+echo "== expansion errors discard the command =="
+( echo ${#x:-3}; echo same-line )
+echo next-line
+( f_be() { echo ${#x:-3}; echo in-f; }; f_be; echo same-line )
+( eval 'echo ${#x:-3}; echo in-eval' )
+( unset x; echo "[${x@Z}]" )
+( x=abc; echo "[${x@Z}]" )
+( x="a b"; echo ${!x}; echo same-line )
+
+echo "== assign: shared storage semantics =="
+( a=(1 2); declare "a+=x"; declare -p a )
+( declare -i b=(1); declare "b[0]+=3"; declare -p b )
+( y=5; printf -v "y[1]" v; declare -p y )
+( y=5; read "y[1]" <<< v; declare -p y )
+( declare -i z; read z <<< "3+4"; declare -p z )
+( e=(1); declare "e[-5]=v"; echo "st=$? e=${e[*]}" )
+
+echo "== shopt: -o printable output =="
+( shopt -p -o noglob; echo "st=$?" )
+( set -f; shopt -p -o noglob; set +f )
+( shopt -o noglob; echo "st=$?" )
+( shopt -p extglob; echo "st=$?" )
+( shopt_save=$(shopt -p -o noglob); set -f; ${shopt_save}; echo "restored st=$?" )
+
+echo "== glob: bracket expressions =="
+( d=$(mktemp -d); cd "$d" || exit; touch abc b 'a[1]'; echo [; echo [a; echo [ab; echo [ab]; echo [!b]; echo '[]a]'; echo '[[:digit:]]'; echo [[:digit:]]; rm -rf "$d" )
+
+echo "== cond: comments and regexp word rules =="
+( [[ -n $(echo hi # c
+) ]] && echo nested )
+( [[ "#" == "#" ]] && echo q )
+( [[ "a"#"b" == a#b ]] && echo mid )
+( [[ a =~ [()] ]]; echo "cls=$?" )
+( [[ "a b" =~ (a b) ]] && echo sp )
+( eval '[[ a =~ a) ]]'; echo "st=$?" )
+( eval '[[ a =~ [)] ]]'; echo "st=$?" )
+( eval '[[ a =~ (a)) ]]'; echo "st=$?" )
+( eval '[[ # == # ]]'; echo "st=$?" )
+( eval '[[ a == # ]]'; echo "st=$?" )
+
+echo "== extglob: parse-time shopt =="
+( eval 'echo @(a)'; echo "no-eg=$?" )
+( shopt -s extglob; eval 'echo @(a)'; echo "eg=$?" )
+( eval 'f_eg() { echo @(a); }; f_eg'; echo "fn-off=$?" )
+( shopt -s extglob; eval 'f_eg2() { echo @(a); }'; shopt -u extglob; f_eg2; echo "fn-on=$?" )
+( [[ a == @(a) ]] && echo pat )
+( eval '[[ -n @(a) ]]'; echo "arg-eg-off=$?" )
+( shopt -s extglob; eval '[[ -n @(a) ]]'; echo "arg-eg-on=$?" )
+
+echo "== alias: expansion positions =="
+(
+shopt -s expand_aliases
+alias al_='echo MARK'
+alias sp_='echo '
+alias mk_=MARK
+alias qw_=MARK
+A=1 al_
+x= al_
+3>/dev/null AS=2 al_
+AS=3 3>/dev/null al_
+echo 3>/dev/null al_
+: >/dev/null A=1 al_
+AS=4 3>/dev/null BS=5 al_
+sp_ 'q' mk_
+sp_ "q" mk_
+sp_ A=1 mk_
+A="1" al_
+A=1 "q" al_
+time -p al_
+time -- al_
+alias cs_=ZZZ
+case cs_ in cs_) echo CASE-SUBJ-RAW;; *) echo CASE-SUBJ-EXP;; esac
+alias ap_='*'
+case x in
+ap_) echo PAT-NL-EXPANDED;; *) echo PAT-NL-NO;; esac
+case x in y) :;; ap_) echo PAT-SEMI-EXPANDED;; *) echo PAT-SEMI-NO;; esac
+case x in (ap_) echo PAT-PAREN-EXPANDED;; *) echo PAT-PAREN-NO;; esac
+case x in y|ap_) echo PAT-PIPE-EXPANDED;; *) echo PAT-PIPE-NO;; esac
+3>/dev/null "printf" '%s\n' qw_ QWORD_REDIR
+unalias al_ sp_ mk_ qw_ cs_ ap_
+shopt -u expand_aliases
+)
+
+echo "== process substitution: reader sees EOF =="
+( seq 3 > >(tac); wait )
+( cat <(echo one) <(echo two) | sort )
+
+echo "== invocation: option parsing"
+( $BASH +c 'echo plus-c'; echo "st=$?" )
+( $BASH -c -z 'echo z'; echo "st=$?" )
+
+echo "== cd: logical path edge cases =="
+( cd /tmp; d=$(mktemp -d); cd "$d"; rmdir "$d"; pwd; echo "st=$?" )
+( d=$(mktemp -d); cd "$d"; rmdir "$d"; cd /tmp; echo "$(basename "$OLDPWD")"; echo "st=$?" )
+( cd nonexistent_ZZ/..; echo "st=$?" )
+
+echo "== test: one argument is a truth value"
+( [ = ]; echo "eq=$?" )
+( [ ! ]; echo "bang=$?" )
+( [ '(' ]; echo "paren=$?" )
+( [ ']' ]; echo "bracket=$?" )
+( [ "" ]; echo "empty=$?" )
+
+echo "== test: three arguments with -a/-o"
+( [ -z -a ] ]; echo "a=$?" )
+( [ -z -a -a ]; echo "b=$?" )
+( [ "" -a x ]; echo "c=$?" )
+( [ "" -o x ]; echo "d=$?" )
+( [ x -o "" ]; echo "e=$?" )
+
+echo "== arith: nounset reads unset variables as errors =="
+( set -o nounset; (( undef1++ )) ); echo "st=$?"
+( set -o nounset; x=$(( y + 5 )) ); echo "st=$?"
+( set -o nounset; echo $(( undef[0] )) ); echo "st=$?"
+( set -o nounset; (( x = 5 )); echo "x=$x" )
+( set -o nounset; (( x += 5 )) ); echo "st=$?"
+( set -o nounset; (( 0 ? undef : 5 )); echo ok )
+
+echo "== array assignment: invalid tokens do not hang =="
+( eval 'a=(1 &)'; echo "st=$?" )
+( eval "a=(
+1
+&
+'2 3'
+)"; echo "st=$?" )
+
+echo "== parse: truncated heredoc warns once =="
+hf=${TMPDIR:-/tmp}/evil_regress_hdw
+( eval 'cat <<EOF
+abc' ) 2> $hf
+echo "st=$?"
+sed -e 's/^[^:]*: //' -e 's/line [0-9][0-9]*/line L/g' $hf
+rm -f $hf
+
+echo "== heredoc: elif lookahead does not reparse the body =="
+( if false; then cat <<XEOF; elif
+echo OOPS
+XEOF
+false; then echo bad; else echo good; fi )
+
+echo "== parse: one line prefix per diagnostic =="
+ef=${TMPDIR:-/tmp}/evil_regress_pe
+( eval 'echo )' ) 2> $ef
+echo "double=$(grep -c 'line [0-9][0-9]*: line [0-9][0-9]*:' $ef)"
+rm -f $ef
+
+echo "== read: no read-ahead past the delimiter =="
+printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
+( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )
+( f=$(mktemp); printf 'no-newline' > "$f"; { read x; echo "x=$x st=$?"; read y; echo "y=$y st=$?"; } < "$f"; rm -f "$f" )
+
+echo "== alias: injected compound spans input lines =="
+shopt -s expand_aliases
+alias for_='for i in 1 2 3; do'
+alias done_=done
+for_
+echo "i=$i"
+done_
+echo "line=$LINENO"
+unalias for_ done_
+
+echo "== alias: word continues on the next line =="
+alias e_='echo '
+alias one='ONE '
+e_ one \
+  one
+unalias e_ one
+shopt -u expand_aliases
 
 echo done

@@ -4,23 +4,23 @@
 #include "exec.h"
 #include "shell.h"
 
-char* xstrdup(const char* s)
+char* nonnull xstrdup(const char* nonnull s)
 {
-        char* p = strdup(s);
+        char* nullable p = strdup(s);
         if (!p)
                 die("out of memory");
         return p;
 }
 
-char* xstrndup(const char* s, size_t n)
+char* nonnull xstrndup(const char* nonnull s, size_t n)
 {
-        char* p = strndup(s, n);
+        char* nullable p = strndup(s, n);
         if (!p)
                 die("out of memory");
         return p;
 }
 
-void die(const char* fmt, ...)
+void die(const char* nonnull fmt, ...)
 {
         va_list ap;
         fflush(stdout);
@@ -33,18 +33,18 @@ void die(const char* fmt, ...)
 }
 
 /* bash prefixes diagnostics with "file: line N: " */
-void sh_error_prefix(void)
+static void error_prefix(int line)
 {
-        shell* sh = sh_current();
-        const char* file = NULL;
+        shell* nullable sh = sh_current();
+        const char* nullable file = NULL;
         if (sh) {
                 file = var_get_str(sh->scope, "BASH_SOURCE");
                 if (!file || !*file)
-                        file = sh->argv0;
+                        file = sh->cf.argv0;
         }
         if (file && *file) {
-                if (sh->current_line > 0)
-                        fprintf(stderr, "%s: line %d: ", file, sh->current_line);
+                if (line > 0)
+                        fprintf(stderr, "%s: line %d: ", file, line);
                 else
                         fprintf(stderr, "%s: ", file); /* parse-time error */
         } else {
@@ -52,92 +52,129 @@ void sh_error_prefix(void)
         }
 }
 
-void warnx_(const char* fmt, ...)
+void sh_error_prefix(void)
+{
+        shell* nullable sh = sh_current();
+        error_prefix(sh ? sh->ps.current_line : 0);
+}
+
+static void warn_common(int line, const char* nonnull fmt, va_list ap)
+{
+        va_list ap2;
+        va_copy(ap2, ap);
+        int n = vsnprintf(NULL, 0, fmt, ap);
+        char* nullable buf = n >= 0 ? xmalloc((size_t)n + 1) : NULL;
+        if (buf)
+                vsnprintf(buf, (size_t)n + 1, fmt, ap2);
+        va_end(ap2);
+        if (line <= 0) {
+                shell* nullable sh = sh_current();
+                line = sh ? sh->ps.current_line : 0;
+        }
+        fflush(stdout);
+        error_prefix(line);
+        if (buf)
+                fputs(buf, stderr);
+        fputc('\n', stderr);
+        free(buf);
+}
+
+void warnx_(const char* nonnull fmt, ...)
 {
         va_list ap;
-        char buf[4096];
         va_start(ap, fmt);
-        vsnprintf(buf, sizeof(buf), fmt, ap);
+        warn_common(0, fmt, ap);
         va_end(ap);
-        fflush(stdout);
-        sh_error_prefix();
-        fputs(buf, stderr);
-        fputc('\n', stderr);
+}
+
+/* like warnx_ but with an explicit line instead of the current one */
+void warnx_at_(int line, const char* nonnull fmt, ...)
+{
+        va_list ap;
+        va_start(ap, fmt);
+        warn_common(line, fmt, ap);
+        va_end(ap);
 }
 
 /* ---- arena (memm-backed) ---- */
 
-void arena_init(arena* a)
+void arena_init(arena* nonnull a)
 {
         stinit(a);
 }
 
-void* arena_alloc(arena* a, size_t n)
+void* nonnull arena_alloc(arena* nonnull a, size_t n)
 {
         return stalignalloc(a, n, (uint8_t)_Alignof(max_align_t));
 }
 
-char* arena_strdup(arena* a, const char* s)
+char* nonnull arena_strdup(arena* nonnull a, const char* nonnull s)
 {
         return arena_strndup(a, s, strlen(s));
 }
 
-char* arena_strndup(arena* a, const char* s, size_t n)
+char* nonnull arena_strndup(arena* nonnull a, const char* nonnull s, size_t n)
 {
-        char* p = stalloc(a, n + 1);
+        char* nonnull p = stalloc(a, n + 1);
         memcpy(p, s, n);
         p[n] = '\0';
         return p;
 }
 
-void arena_reset(arena* a)
+void arena_reset(arena* nonnull a)
 {
         stflush(a);
 }
 
-void arena_destroy(arena* a)
+void arena_destroy(arena* nonnull a)
 {
         stclear(a);
 }
 
-arena_checkpoint arena_save(arena* a)
+arena_checkpoint arena_save(arena* nonnull a)
 {
         return stcheckpoint(a);
 }
 
-void arena_restore(arena* a, arena_checkpoint cp)
+void arena_restore(arena* nonnull a, arena_checkpoint cp)
 {
         strewind(a, cp);
 }
 
 /* ---- string buffer ---- */
 
-void sb_init(strbuf* b)
+void sb_init(strbuf* nonnull b)
 {
         b->s = NULL;
         b->len = 0;
         b->cap = 0;
 }
 
-static void sb_grow(strbuf* b, size_t extra)
+static void sb_grow(strbuf* nonnull b, size_t extra)
 {
-        if (b->len + extra + 1 <= b->cap)
+        if (extra > SIZE_MAX - b->len - 1)
+                die("string buffer size overflow");
+        size_t need = b->len + extra + 1;
+        if (need <= b->cap)
                 return;
         size_t nc = b->cap ? b->cap : 64;
-        while (nc < b->len + extra + 1)
+        while (nc < need) {
+                if (nc > SIZE_MAX / 2)
+                        die("string buffer size overflow");
                 nc *= 2;
+        }
         b->s = xrealloc(b->s, nc);
         b->cap = nc;
 }
 
-void sb_putc(strbuf* b, int c)
+void sb_putc(strbuf* nonnull b, int c)
 {
         sb_grow(b, 1);
         b->s[b->len++] = (char)c;
         b->s[b->len] = '\0';
 }
 
-void sb_putn(strbuf* b, const char* s, size_t n)
+void sb_putn(strbuf* nonnull b, const char* nonnull s, size_t n)
 {
         sb_grow(b, n);
         memcpy(b->s + b->len, s, n);
@@ -145,12 +182,12 @@ void sb_putn(strbuf* b, const char* s, size_t n)
         b->s[b->len] = '\0';
 }
 
-void sb_puts(strbuf* b, const char* s)
+void sb_puts(strbuf* nonnull b, const char* nonnull s)
 {
         sb_putn(b, s, strlen(s));
 }
 
-void sb_printf(strbuf* b, const char* fmt, ...)
+void sb_printf(strbuf* nonnull b, const char* nonnull fmt, ...)
 {
         va_list ap;
         va_start(ap, fmt);
@@ -168,17 +205,17 @@ void sb_printf(strbuf* b, const char* fmt, ...)
         b->len += (size_t)n;
 }
 
-char* sb_finish(strbuf* b)
+char* nonnull sb_finish(strbuf* nonnull b)
 {
         if (!b->s)
                 return xstrdup("");
-        char* s = b->s;
+        char* nonnull s = b->s;
         b->s = NULL;
         b->len = b->cap = 0;
         return s;
 }
 
-void sb_free(strbuf* b)
+void sb_free(strbuf* nonnull b)
 {
         free(b->s);
         sb_init(b);
@@ -186,229 +223,50 @@ void sb_free(strbuf* b)
 
 /* ---- string vector ---- */
 
-void sv_init(strvec* sv)
+void sv_init(strvec* nonnull sv)
 {
         sv->v = NULL;
         sv->len = 0;
         sv->cap = 0;
+        sv->a = NULL;
 }
 
-void sv_push(strvec* sv, char* s)
+void sv_push(strvec* nonnull sv, char* nonnull s)
 {
         /* keep one trailing NULL slot so the vector doubles as a C array */
         if (sv->len + 1 >= sv->cap) {
-                sv->cap = sv->cap ? sv->cap * 2 : 8;
-                sv->v = xrealloc(sv->v, sv->cap * sizeof(char*));
+                size_t nc = sv->cap ? sv->cap * 2 : 8;
+                if (sv->a) {
+                        char* nullable* nonnull nv = arena_alloc(sv->a, nc * sizeof(char*));
+                        if (sv->v && sv->len)
+                                memcpy(nv, sv->v, sv->len * sizeof(char*));
+                        sv->v = nv;
+                } else {
+                        sv->v = xrealloc(sv->v, nc * sizeof(char*));
+                }
+                sv->cap = nc;
         }
         sv->v[sv->len++] = s;
         sv->v[sv->len] = NULL;
 }
 
-void sv_push_owned(strvec* sv, char* s)
+void sv_push_owned(strvec* nonnull sv, char* nonnull s)
 {
         sv_push(sv, s);
 }
 
-void sv_free(strvec* sv)
+void sv_free(strvec* nonnull sv)
 {
         for (size_t i = 0; i < sv->len; i++)
                 free(sv->v[i]);
-        free(sv->v);
+        if (!sv->a)
+                free(sv->v);
         sv_init(sv);
-}
-
-/* ---- quote-aware scanning ---- */
-
-static const char* to_end(const char* p, const char* end)
-{
-        return end ? end : p + strlen(p);
-}
-
-const char* scan_skip_sq(const char* p, const char* end)
-{
-        end = to_end(p, end);
-        p++; /* opening ' */
-        while (p < end && *p != '\'')
-                p++;
-        return p < end ? p + 1 : end;
-}
-
-static const char* ansi_c_end(const char* p, const char* end)
-{
-        p++;
-        while (p < end) {
-                if (*p == '\\') {
-                        p += (p + 1 < end) ? 2 : 1;
-                        continue;
-                }
-                if (*p == '\'')
-                        return p + 1;
-                p++;
-        }
-        return end;
-}
-
-const char* scan_skip_bt(const char* p, const char* end)
-{
-        end = to_end(p, end);
-        p++;
-        while (p < end) {
-                if (*p == '\\')
-                        p += (p + 1 < end) ? 2 : 1;
-                else if (*p == '`')
-                        return p + 1;
-                else
-                        p++;
-        }
-        return end;
-}
-
-const char* scan_skip_group(const char* p, const char* end, int open, int close);
-
-const char* scan_skip_dq(const char* p, const char* end)
-{
-        end = to_end(p, end);
-        p++;
-        while (p < end) {
-                char c = *p;
-                if (c == '\\')
-                        p += (p + 1 < end) ? 2 : 1;
-                else if (c == '"')
-                        return p + 1;
-                else if (c == '`')
-                        p = scan_skip_bt(p, end);
-                else if (c == '$' && p + 1 < end && p[1] == '(')
-                        p = scan_skip_group(p + 2, end, '(', ')');
-                else if (c == '$' && p + 1 < end && p[1] == '{')
-                        p = scan_skip_group(p + 2, end, '{', '}');
-                else
-                        p++;
-        }
-        return end;
-}
-
-const char* scan_skip_dollar(const char* p, const char* end)
-{
-        if (p + 1 >= end)
-                return p + 1;
-        char n = p[1];
-        if (n == '(')
-                return scan_skip_group(p + 2, end, '(', ')');
-        if (n == '{')
-                return scan_skip_group(p + 2, end, '{', '}');
-        if (n == '\'')
-                return ansi_c_end(p + 1, end);
-        if (n == '"')
-                return scan_skip_dq(p + 1, end);
-        return p + 1;
-}
-
-const char* scan_skip_group(const char* p, const char* end, int open, int close)
-{
-        return scan_skip_group_ex(p, end, open, close, open == '(');
-}
-
-const char* scan_skip_group_ex(const char* p, const char* end, int open, int close,
-                               int comments)
-{
-        end = to_end(p, end);
-        const char* begin = p;
-        int depth = 1;
-        while (p < end) {
-                char c = *p;
-                if (c == '\\') {
-                        p += (p + 1 < end) ? 2 : 1;
-                        continue;
-                }
-                if (comments && c == '#' &&
-                    (p == begin || strchr(" \t\n;&|()", p[-1]))) {
-                        /* comment inside a command substitution / process substitution */
-                        while (p < end && *p != '\n')
-                                p++;
-                        continue;
-                }
-                if (c == '\'') {
-                        p = scan_skip_sq(p, end);
-                        continue;
-                }
-                if (c == '"') {
-                        p = scan_skip_dq(p, end);
-                        continue;
-                }
-                if (c == '`') {
-                        p = scan_skip_bt(p, end);
-                        continue;
-                }
-                if (c == '$' && p + 1 < end && (p[1] == '(' || p[1] == '{')) {
-                        p = scan_skip_dollar(p, end);
-                        continue;
-                }
-                if (c == open)
-                        depth++;
-                else if (c == close) {
-                        depth--;
-                        if (depth == 0)
-                                return p + 1;
-                }
-                p++;
-        }
-        return end;
-}
-
-const char* scan_dparen_end(const char* p, const char* end)
-{
-        int depth = 0;
-        while (p < end) {
-                char c = *p;
-                if (c == '\\' && p + 1 < end) {
-                        p += 2;
-                        continue;
-                }
-                if (c == '\'' || c == '"') {
-                        p = (c == '\'') ? scan_skip_sq(p, end) : scan_skip_dq(p, end);
-                        continue;
-                }
-                if (c == '[') {
-                        /* array subscript: brackets balanced */
-                        int bd = 0;
-                        while (p < end) {
-                                if (*p == '[')
-                                        bd++;
-                                else if (*p == ']') {
-                                        bd--;
-                                        if (bd == 0) {
-                                                p++;
-                                                break;
-                                        }
-                                }
-                                p++;
-                        }
-                        continue;
-                }
-                if (c == '(') {
-                        depth++;
-                        p++;
-                        continue;
-                }
-                if (c == ')') {
-                        if (depth == 0) {
-                                if (p + 1 < end && p[1] == ')')
-                                        return p;
-                                p++;
-                                continue;
-                        }
-                        depth--;
-                        p++;
-                        continue;
-                }
-                p++;
-        }
-        return NULL;
 }
 
 /* ---- multibyte ---- */
 
-size_t mb_char_bytes(const char* s)
+size_t mb_char_bytes(const char* nonnull s)
 {
         if (!*s || !MB_CUR_MAX)
                 return *s ? 1 : 0;
@@ -422,7 +280,7 @@ size_t mb_char_bytes(const char* s)
         return r;
 }
 
-size_t mb_str_len(const char* s)
+size_t mb_str_len(const char* nonnull s)
 {
         size_t n = 0;
         if (!s)
@@ -434,7 +292,7 @@ size_t mb_str_len(const char* s)
         return n;
 }
 
-size_t mb_byte_off(const char* s, size_t char_idx)
+size_t mb_byte_off(const char* nonnull s, size_t char_idx)
 {
         size_t off = 0;
         while (char_idx-- && s[off])
@@ -444,7 +302,7 @@ size_t mb_byte_off(const char* s, size_t char_idx)
 
 /* ---- escape decoding ---- */
 
-char* decode_escapes(const char* s)
+char* nonnull decode_escapes(const char* nonnull s)
 {
         strbuf b;
         sb_init(&b);
@@ -505,7 +363,13 @@ char* decode_escapes(const char* s)
                                 s++;
                                 k++;
                         }
-                        sb_putc(&b, v);
+                        if (k == 0) {
+                                /* no hex digits: the escape is literal (bash) */
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, 'x');
+                        } else {
+                                sb_putc(&b, v);
+                        }
                         break;
                 }
                 case 'u':
@@ -518,9 +382,21 @@ char* decode_escapes(const char* s)
                                 s++;
                                 k++;
                         }
-                        /* utf-8 encode */
+                        if (k == 0) {
+                                /* no hex digits: the escape is literal (bash) */
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, c);
+                                break;
+                        }
+                        /* utf-8 encode (single-byte locales keep \uXXXX) */
                         if (v < 0x80) {
                                 sb_putc(&b, (int)v);
+                        } else if (MB_CUR_MAX <= 1) {
+                                sb_putc(&b, '\\');
+                                sb_putc(&b, c);
+                                char hb[16];
+                                snprintf(hb, sizeof(hb), "%0*lX", max, (unsigned long)v);
+                                sb_puts(&b, hb);
                         } else if (v < 0x800) {
                                 sb_putc(&b, 0xC0 | (int)(v >> 6));
                                 sb_putc(&b, 0x80 | (int)(v & 0x3F));
@@ -555,7 +431,7 @@ char* decode_escapes(const char* s)
         return sb_finish(&b);
 }
 
-char* ansi_c_decode(const char* p, const char* end, const char** out_end)
+char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end, const char* nonnull* nonnull out_end)
 {
         strbuf b;
         sb_init(&b);
@@ -570,7 +446,7 @@ char* ansi_c_decode(const char* p, const char* end, const char** out_end)
                         }
                         if (p[1] == 'x' && p + 2 < end && p[2] == '{') {
                                 /* \x{HEX...}: any number of hex digits (bash) */
-                                const char* q = p + 3;
+                                const char* nonnull q = p + 3;
                                 unsigned long v = 0;
                                 int any = 0;
                                 while (q < end && isxdigit((unsigned char)*q)) {
@@ -590,7 +466,7 @@ char* ansi_c_decode(const char* p, const char* end, const char** out_end)
                         char tmp[16] = {'\\', p[1], 0, 0, 0, 0, 0, 0};
                         p += 2;
                         /* let decode_escapes handle it, including octal/x/u digits */
-                        const char* q = p;
+                        const char* nonnull q = p;
                         if (tmp[1] == 'x') {
                                 int k = 0;
                                 while (k < 2 && q < end && isxdigit((unsigned char)*q)) {
@@ -621,7 +497,7 @@ char* ansi_c_decode(const char* p, const char* end, const char** out_end)
                                 p = q;
                                 continue;
                         }
-                        char* dec = decode_escapes(tmp);
+                        char* nonnull dec = decode_escapes(tmp);
                         sb_puts(&b, dec);
                         free(dec);
                         p = q;
@@ -637,11 +513,11 @@ char* ansi_c_decode(const char* p, const char* end, const char** out_end)
         return sb_finish(&b);
 }
 
-char* str_tolower_dup(const char* s)
+char* nonnull str_tolower_dup(const char* nonnull s)
 {
         strbuf b;
         sb_init(&b);
-        const char* p = s;
+        const char* nonnull p = s;
         while (*p) {
                 mbstate_t st;
                 memset(&st, 0, sizeof(st));
@@ -663,5 +539,29 @@ char* str_tolower_dup(const char* s)
                         sb_putn(&b, tmp, w);
                 p += r;
         }
+        return sb_finish(&b);
+}
+
+int str_ptr_cmp(const void* nonnull a, const void* nonnull b)
+{
+        return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+char* nullable path_search_next(const char* nonnull path, const char* nullable* nonnull cursor, const char* nonnull name)
+{
+        const char* nullable p = *cursor;
+        if (!p)
+                return NULL;
+        const char* nullable end = strchr(p, ':');
+        size_t dlen = end ? (size_t)(end - p) : strlen(p);
+        *cursor = end ? end + 1 : NULL;
+        strbuf b;
+        sb_init(&b);
+        if (dlen == 0)
+                sb_putc(&b, '.');
+        else
+                sb_putn(&b, p, dlen);
+        sb_putc(&b, '/');
+        sb_puts(&b, name);
         return sb_finish(&b);
 }

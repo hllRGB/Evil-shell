@@ -4,19 +4,40 @@
 
 #include "shell.h"
 
-void shell_init(shell* nonnull sh, char** nullable envp);
+/* per-command scratch arena; NULL outside command execution */
+static inline arena* nullable sh_scratch_arena(shell* nonnull sh)
+{
+        return sh->ec.scratch_depth > 0 ? &sh->ec.scratch : NULL;
+}
+
+void shell_init(shell* nonnull sh, char* nullable* nonnull envp);
 int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);
-int sh_run_argv(shell* nonnull sh, int argc, char** nullable argv, int bypass_functions);
-int sh_run_builtin_argv(shell* nonnull sh, int argc, char** nullable argv);
-char* nonnull sh_cmd_substitute(shell* nonnull sh, const char* nonnull text);
-int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char** nullable argv);
+/* run the input stack until LIMIT is the top source (NULL = empty).
+ * Stops at `exit' and leaves the exception for the caller. */
+int sh_run_input(shell* nonnull sh, input_source* nullable limit);
+/* push TEXT as a STRING input source, run it, then pop back to LIMIT */
+int sh_run_string_input(shell* nonnull sh, const char* nonnull text);
+/* one text unit with a fresh exception frame (restores the outer frame) */
+int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level);
+int sh_run_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv,
+                int bypass_functions);
+int sh_run_builtin_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv);
+int sh_source(shell* nonnull sh, const char* nonnull path, int argc,
+              char* nullable* nullable argv);
 void sh_run_exit_trap(shell* nonnull sh);
+/* convert a value for storage in a variable (integer, case attrs) */
+char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* nonnull val,
+                               int* nonnull append);
+/* store a value in a variable, an array element or an assoc element */
+int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* nullable key,
+                   intmax_t idx, int append, const char* nonnull val);
 void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(shell* nonnull sh, int sig);
 int sh_trap_set_depth(shell* nonnull sh, int sig);
-int sh_is_special_builtin(const char* nonnull name);
+/* names a restricted shell refuses to assign or unset (bash) */
+int sh_restricted_name(shell* nonnull sh, const char* nonnull name);
 func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name);
 int sh_unset_function(shell* nonnull sh, const char* nonnull name);
 void sh_print_func_def(func_entry* nonnull f);
@@ -34,9 +55,7 @@ int sh_parse_and_exec(shell* nonnull sh, const char* nonnull text, int interacti
  * resume_top_level: continue at the next top-level command after an
  * arithmetic error (bash file/source semantics). */
 int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_top_level);
-/* eval entry: arithmetic errors abort the eval text but not the caller */
-int sh_exec_text_eval(shell* nonnull sh, const char* nonnull text);
-int sh_exec_replace(shell* nonnull sh, int argc, char** nullable argv,
+int sh_exec_replace(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                     int clear_env, const char* nullable exe);
 /* the shell instance owning this process (NULL before initialization) */
 shell* nullable sh_current(void);
@@ -46,11 +65,11 @@ void sh_args_init(shell* nonnull sh);
 void sh_coproc_reap(shell* nonnull sh, job* nonnull j);
 /* %N job lookup: N counts from the oldest job */
 job* nullable sh_job_by_number(shell* nonnull sh, int n);
+/* the %N of a job (0 when it is not in the table) */
+int sh_job_number(shell* nonnull sh, job* nonnull target);
 /* full job spec: %N, %+, %-, %%, %?str, %str */
 job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec);
 void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
-int sh_redirect_depth(void);
-void sh_unwind_redirects(int depth);
 int sh_job_bg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg(shell* nonnull sh, job* nonnull j);
 /* render a command AST back to text (used by declare -f and jobs) */

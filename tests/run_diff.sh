@@ -7,6 +7,15 @@
 
 evil=$1
 shift
+# cap the memory a runaway test may use (0 disables). ASan needs a huge
+# virtual address space, so there we use its RSS limit instead.
+mem_kb=${EVIL_MEM_LIMIT_KB:-2097152}
+asan=0
+if readelf -sW "$evil" 2>/dev/null | grep -q __asan_init; then
+	asan=1
+elif ldd "$evil" 2>/dev/null | grep -q libasan; then
+	asan=1
+fi
 fail=0
 for t in "$@"; do
 	name=$(basename "$t")
@@ -17,12 +26,26 @@ for t in "$@"; do
 	ee=$(mktemp)
 	TMPDIR=$tmp bash "$t" > "$bo" 2> "$be"
 	bs=$?
-	# the arena keeps memory on purpose (leaks are not test failures);
-	# keep the inherited core limit so ulimit -c matches bash
-	ASAN_OPTIONS=detect_leaks=0:disable_coredump=0 TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
-	es=$?
+	# default: no leak reports (the arena keeps memory on purpose) and the
+	# inherited core limit, so ulimit -c matches bash. The caller can
+	# override for a leak-checking run.
+	asan_opts=${EVIL_ASAN_OPTIONS:-detect_leaks=0:disable_coredump=0}
+	if [ "$asan" = 1 ]; then
+		ASAN_OPTIONS=$asan_opts:hard_rss_limit_mb=$((mem_kb / 1024)) \
+			TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
+		es=$?
+	elif [ "$mem_kb" -gt 0 ]; then
+		( ulimit -v "$mem_kb"; TMPDIR=$tmp exec "$evil" "$t" ) > "$eo" 2> "$ee"
+		es=$?
+	else
+		TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
+		es=$?
+	fi
 	if diff -q "$bo" "$eo" > /dev/null && [ "$bs" = "$es" ]; then
 		echo "PASS $name"
+		if grep -q 'Sanitizer' "$ee"; then
+			grep -E 'SUMMARY|runtime error' "$ee" | head -3
+		fi
 	else
 		echo "FAIL $name (status bash=$bs evil=$es)"
 		diff -u "$bo" "$eo" | head -20

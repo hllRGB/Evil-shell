@@ -9,60 +9,83 @@
 typedef STAREA_T arena;
 typedef STCHECKPOINT_T arena_checkpoint;
 
-void arena_init(arena* a);
-void* arena_alloc(arena* a, size_t n);
-char* arena_strdup(arena* a, const char* s);
-char* arena_strndup(arena* a, const char* s, size_t n);
-void arena_reset(arena* a);
-void arena_destroy(arena* a);
-arena_checkpoint arena_save(arena* a);
-void arena_restore(arena* a, arena_checkpoint cp);
+void arena_init(arena* nonnull a);
+void* nonnull arena_alloc(arena* nonnull a, size_t n);
+char* nonnull arena_strdup(arena* nonnull a, const char* nonnull s);
+char* nonnull arena_strndup(arena* nonnull a, const char* nonnull s, size_t n);
+void arena_reset(arena* nonnull a);
+void arena_destroy(arena* nonnull a);
+arena_checkpoint arena_save(arena* nonnull a);
+void arena_restore(arena* nonnull a, arena_checkpoint cp);
 
 /* ---- string buffer ---- */
 typedef struct strbuf {
-        char* s;
+        char* nullable s;
         size_t len;
         size_t cap;
 } strbuf;
 
-void sb_init(strbuf* b);
-void sb_putc(strbuf* b, int c);
-void sb_putn(strbuf* b, const char* s, size_t n);
-void sb_puts(strbuf* b, const char* s);
-void sb_printf(strbuf* b, const char* fmt, ...) PRINTF_FMT(2, 3);
-char* sb_finish(strbuf* b);
-void sb_free(strbuf* b);
+void sb_init(strbuf* nonnull b);
+void sb_putc(strbuf* nonnull b, int c);
+void sb_putn(strbuf* nonnull b, const char* nonnull s, size_t n);
+void sb_puts(strbuf* nonnull b, const char* nonnull s);
+void sb_printf(strbuf* nonnull b, const char* nonnull fmt, ...) PRINTF_FMT(2, 3);
+char* nonnull sb_finish(strbuf* nonnull b);
+void sb_free(strbuf* nonnull b);
 
 /* ---- string vector ---- */
 typedef struct strvec {
-        char** v;
+        char* nullable* nullable v;
         size_t len;
         size_t cap;
+        arena* nullable a; /* scratch arena: the v array is not freed */
 } strvec;
 
-void sv_init(strvec* sv);
-void sv_push(strvec* sv, char* s);
-void sv_push_owned(strvec* sv, char* s);
-void sv_free(strvec* sv);
+void sv_init(strvec* nonnull sv);
+void sv_push(strvec* nonnull sv, char* nonnull s);
+void sv_push_owned(strvec* nonnull sv, char* nonnull s);
+void sv_free(strvec* nonnull sv);
 
 /* ---- quote-aware scanning helpers ----
  * All take [p, end) and return a pointer into it. A NULL end means
  * "until NUL". */
-const char* scan_skip_sq(const char* p, const char* end);
-const char* scan_skip_dq(const char* p, const char* end);
-const char* scan_skip_bt(const char* p, const char* end);
-const char* scan_skip_dollar(const char* p, const char* end);
-const char* scan_skip_group(const char* p, const char* end, int open, int close);
+const char* nonnull scan_skip_sq(const char* nonnull p, const char* nullable end);
+const char* nonnull scan_skip_dq(const char* nonnull p, const char* nullable end);
+/* like scan_skip_dq, but *ERR is set when the closing quote is missing or
+ * a ${...} inside it is malformed */
+const char* nonnull scan_skip_dq_ex(const char* nonnull p, const char* nullable end,
+                                    int* nullable err);
+const char* nonnull scan_skip_bt(const char* nonnull p, const char* nullable end);
+const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end);
+const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end,
+                                    int open, int close);
 /* comments: '#' starts a comment inside ( ) groups (command substitutions) */
-const char* scan_skip_group_ex(const char* p, const char* end, int open, int close,
-                               int comments);
+const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end,
+                                       int open, int close, int comments);
+/* scan the body of ${...} (P is just past the '{') with bash's DOLBRACE
+ * state machine; returns the position after the matching '}' or END.
+ * *ERR (when given) is set for an unterminated quote or a missing '}'. */
+const char* nonnull scan_dolbrace(const char* nonnull p, const char* nullable end,
+                                  int* nullable err);
 /* find the closing `))` of an arithmetic context starting at p (after `((`) */
-const char* scan_dparen_end(const char* p, const char* end);
+const char* nullable scan_dparen_end(const char* nonnull p, const char* nonnull end);
+
+/* ---- search path ---- */
+
+/* the compiled-in default when $PATH is unset (bash's DEFAULT_PATH_VALUE) */
+#define SH_DEFAULT_PATH "/usr/local/sbin:/usr/local/bin:/usr/bin"
+
+/* Incremental split of a colon-separated search path: returns a malloc'ed
+ * "dir/name" for the next element (an empty element means "."), or NULL at
+ * the end. *cursor is caller-owned; start it at PATH. */
+char* nullable path_search_next(const char* nonnull path,
+                                const char* nullable* nonnull cursor,
+                                const char* nonnull name);
 
 /* ---- multibyte helpers (locale-aware, invalid bytes count as 1) ---- */
-size_t mb_char_bytes(const char* s);
-size_t mb_str_len(const char* s);
-size_t mb_byte_off(const char* s, size_t char_idx);
+size_t mb_char_bytes(const char* nonnull s);
+size_t mb_str_len(const char* nonnull s);
+size_t mb_byte_off(const char* nonnull s, size_t char_idx);
 
 /* first char after ${ that makes it a command substitution (bash) */
 static inline int funsub_char(int c)
@@ -71,11 +94,15 @@ static inline int funsub_char(int c)
 }
 
 /* ---- escape decoding ---- */
-char* decode_escapes(const char* s);
+char* nonnull decode_escapes(const char* nonnull s);
 /* decode a $'...' body; p points after the opening quote, out_end after close */
-char* ansi_c_decode(const char* p, const char* end, const char** out_end);
+char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end,
+                            const char* nonnull* nonnull out_end);
 
 /* heap copy converted to lowercase (byte-wise; non-ASCII bytes unchanged) */
 char* nonnull str_tolower_dup(const char* nonnull s);
+
+/* qsort comparator for arrays of char* */
+int str_ptr_cmp(const void* nonnull a, const void* nonnull b);
 
 #endif

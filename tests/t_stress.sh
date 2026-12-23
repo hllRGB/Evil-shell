@@ -3,9 +3,11 @@
 tmp=${TMPDIR:-/tmp}/evil_stress_$$
 mkdir -p "$tmp"
 
-# 1: long flat list (EVIL_STRESS_N raises this once the list AST is flat)
+# 1: long flat list and and-or chain
+# default 30000: bash itself segfaults past ~40000 on these chains.
+# EVIL_STRESS_N=100000 is for evil-only runs.
 cat > "$tmp/1.sh" <<'EOF'
-n=${EVIL_STRESS_N:-1000}
+n=${EVIL_STRESS_N:-30000}
 {
 	printf ':'
 	i=1
@@ -17,6 +19,17 @@ n=${EVIL_STRESS_N:-1000}
 } > "$TMPDIR/evil_stress_list.sh"
 "$BASH" "$TMPDIR/evil_stress_list.sh"
 echo "list-status=$?"
+{
+	printf 'true'
+	i=1
+	while [ $i -lt $n ]; do
+		printf ' && true'
+		i=$((i + 1))
+	done
+	printf '\n'
+} > "$TMPDIR/evil_stress_and.sh"
+"$BASH" "$TMPDIR/evil_stress_and.sh"
+echo "and-status=$?"
 EOF
 
 # 2: arithmetic overflow

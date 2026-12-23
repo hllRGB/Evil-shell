@@ -5,11 +5,11 @@
 #include "util.h"
 
 typedef struct word {
-        char* text;                  /* raw text, quotes preserved */
-        struct word* alt_next;       /* brace-expanded alternatives (parse time) */
-        struct word_part* parts;     /* compiled word IR */
-        struct word* assign_rhs;     /* compiled RHS for a prefix assignment */
-        unsigned explicit_empty : 1; /* "" / '' produced an empty field */
+        char* nonnull text;               /* raw text, quotes preserved */
+        struct word* nullable alt_next;   /* brace-expanded alternatives (parse time) */
+        struct word_part* nullable parts; /* compiled word IR */
+        struct word* nullable assign_rhs; /* compiled RHS for a prefix assignment */
+        unsigned explicit_empty : 1;      /* "" / '' produced an empty field */
 } word;
 
 /* ---- word IR (compiled at parse time) ---- */
@@ -23,59 +23,90 @@ typedef enum {
         WE_PROCSUB,  /* <(...) / >(...): child AST */
         WE_ANSI_C,   /* $'...': decoded text, always quoted */
         WE_TILDE,    /* ~ / ~user */
-        WE_RAW,      /* fallback: raw text expanded by the runtime scanner */
 } we_type;
 
 typedef struct word_part {
-        struct word_part* next;
+        struct word_part* nullable next;
         we_type type;
         unsigned quoted : 1; /* produced inside double quotes */
         unsigned nofork : 1; /* \${| cmd; }: run in the current shell */
         union {
                 struct {
-                        char* text;
+                        char* nonnull text;
                         size_t len;
                 } lit;
                 struct {
-                        char* text; /* ${...} inner text (or name for $x) */
+                        char* nonnull text; /* ${...} inner text (or name for $x) */
                         size_t len;
-                        char* name;      /* parsed variable name */
-                        char* sub;       /* raw subscript or NULL */
-                        size_t op_start; /* operator offset in text */
+                        char* nonnull name; /* parsed variable name */
+                        char* nullable sub; /* raw subscript or NULL */
+                        size_t op_start;    /* operator offset in text */
                         size_t arg_start;
-                        struct word* argword;  /* compiled operator argument */
-                        struct word* replword; /* compiled replacement (/ ops) */
-                        unsigned length : 1;   /* ${#...} */
-                        unsigned indirect : 1; /* ${!...} */
+                        struct word* nullable argword;  /* compiled operator argument */
+                        struct word* nullable replword; /* compiled replacement (/ ops) */
+                        unsigned length : 1;            /* ${#...} */
+                        unsigned indirect : 1;          /* ${!...} */
                 } param;
                 struct {
-                        char* text; /* $((...)) inner text */
+                        char* nonnull text; /* $((...)) inner text */
                         size_t len;
                 } arith;
                 struct {
-                        struct command* ast;
+                        struct command* nullable ast;
                 } cmdsub;
                 struct {
                         int direction; /* 0 = <  1 = > */
-                        struct command* ast;
+                        struct command* nullable ast;
                 } procsub;
                 struct {
-                        char* text; /* already decoded */
+                        char* nonnull text; /* already decoded */
                 } ansi_c;
                 struct {
-                        char* text; /* "~" or "~user" */
+                        char* nonnull text; /* "~" or "~user" */
                 } tilde;
-                struct {
-                        char* text;
-                        size_t len;
-                } raw;
         } u;
 } word_part;
 
 typedef struct word_list {
-        word* w;
-        struct word_list* next;
+        word* nonnull w;
+        struct word_list* nullable next;
 } word_list;
+
+/* ---- [[ ]] IR (parsed at parse time, evaluated at run time) ---- */
+
+typedef enum {
+        COND_AND,    /* chain of children, short-circuit */
+        COND_OR,     /* chain of children, short-circuit */
+        COND_NOT,    /* ! child */
+        COND_WORD,   /* plain operand: true when non-empty */
+        COND_UNARY,  /* -f arg, -z arg, ... */
+        COND_BINARY, /* lhs op rhs: string/pattern/regex/arith/file */
+} cond_type;
+
+typedef struct cond_node {
+        cond_type type;
+        union {
+                struct {
+                        struct cond_node * nonnull * nonnull v;
+                        size_t n;
+                } chain;
+                struct {
+                        struct cond_node* nonnull kid;
+                } not_;
+                struct {
+                        struct word* nonnull w; /* compiled operand */
+                } word;
+                struct {
+                        char* nonnull op;
+                        struct word* nonnull arg;
+                } unary;
+                struct {
+                        struct word* nonnull lhs;
+                        char* nonnull op;
+                        struct word* nonnull rhs;
+                } binary;
+        } u;
+} cond_node;
 
 typedef enum {
         REDIR_IN,         /* < */
@@ -93,30 +124,30 @@ typedef enum {
 
 typedef struct redirect {
         redir_type type;
-        int fd;          /* explicit fd or -1 */
-        char* fd_var;    /* {varname}> : allocate fd and assign it */
-        word* target;    /* file/dup/heredoc delimiter */
-        char* hdoc_body; /* raw heredoc body (parser fills) */
+        int fd;                   /* explicit fd or -1 */
+        char* nullable fd_var;    /* {varname}> : allocate fd and assign it */
+        word* nonnull target;     /* file/dup/heredoc delimiter */
+        char* nullable hdoc_body; /* raw heredoc body (parser fills) */
+        word* nullable hdoc_ir;   /* compiled body (unquoted delimiter), may be NULL */
+        char* nullable hdoc_err;  /* body could not be compiled: message */
         int hdoc_expand;
-        struct redirect* next;
+        struct redirect* nullable next;
 } redirect;
 
 typedef enum { ELEM_WORD,
-               ELEM_REDIR,
                ELEM_ARRAY } elem_type;
 
 typedef struct elem {
         elem_type type;
         union {
-                word* w;
-                redirect* r;
+                word* nonnull w;
                 struct {
-                        char* name;
+                        char* nonnull name;
                         int append;
-                        word_list* values;
+                        word_list* nullable values;
                 } arr;
         } u;
-        struct elem* next;
+        struct elem* nullable next;
 } elem;
 
 typedef enum {
@@ -147,10 +178,10 @@ typedef enum { ANDOR_AND,
                ANDOR_OR } andor_type;
 
 typedef struct case_clause {
-        word_list* patterns;
-        struct command* body;
+        word_list* nonnull patterns;
+        struct command* nullable body;
         int term; /* 0 ;;  1 ;&  2 ;;& */
-        struct case_clause* next;
+        struct case_clause* nullable next;
 } case_clause;
 
 typedef struct command command;
@@ -158,76 +189,79 @@ typedef struct command command;
 struct command {
         cmd_type type;
         int line;
-        unsigned top_list : 1; /* direct child of the script's top-level list */
-        redirect* redirs;      /* compound command redirections */
+        char* nullable src_text;   /* original text (async commands, for jobs) */
+        unsigned top_list : 1;     /* direct child of the script's top-level list */
+        unsigned assign_ok : 1;    /* literal command word is an assignment builtin */
+        redirect* nullable redirs; /* compound command redirections */
         union {
                 struct {
-                        elem* elems;
+                        elem* nullable elems;
                 } simple;
                 struct {
-                        command** cmds;
+                        command * nonnull * nonnull cmds;
                         int n;
-                        unsigned char* pipe_amp; /* n-1 flags */
+                        unsigned char* nonnull pipe_amp; /* n-1 flags */
                         int negate;
                 } pipeline;
                 struct {
-                        command* left;
-                        command* right;
-                        andor_type op;
+                        command * nonnull * nonnull cmds;
+                        andor_type* nonnull ops; /* n-1 operators */
+                        size_t n;
                 } andor;
                 struct {
-                        command* left;
-                        command* right;
-                        conn_type conn;
+                        command * nonnull * nonnull cmds;
+                        conn_type* nonnull conns; /* n connectors (the last may be &) */
+                        size_t n;
                 } list;
                 struct {
-                        command* sub;
+                        command* nullable sub;
                 } group;
                 struct {
-                        command* cond;
-                        command* then_part;
-                        command* else_part;
+                        command* nullable cond;
+                        command* nullable then_part;
+                        command* nullable else_part;
                 } if_cmd;
                 struct {
-                        command* cond;
-                        command* body;
+                        command* nonnull cond;
+                        command* nonnull body;
                 } loop;
                 struct {
-                        char* var;
-                        word_list* words;
+                        char* nonnull var;
+                        word_list* nullable words;
                         int has_in;
                         int arith;
-                        char* arith_init;
-                        char* arith_cond;
-                        char* arith_step;
-                        command* body;
+                        char* nullable arith_init;
+                        char* nullable arith_cond;
+                        char* nullable arith_step;
+                        command* nullable body;
                 } for_cmd;
                 struct {
-                        word* word;
-                        case_clause* clauses;
+                        word* nonnull word;
+                        case_clause* nullable clauses;
                 } case_cmd;
                 struct {
-                        char* name;
-                        command* body;
-                        char* src_text;  /* original definition text (arena) */
-                        char* body_text; /* original body text (arena) */
+                        char* nonnull name;
+                        command* nonnull body;
+                        char* nonnull src_text;  /* original definition text (arena) */
+                        char* nonnull body_text; /* original body text (arena) */
                 } func;
                 struct {
-                        char* text;
+                        char* nonnull text;
                 } arith;
                 struct {
-                        char* text;
+                        char* nonnull text;       /* raw text (fallback / display) */
+                        cond_node* nullable expr; /* parsed IR, NULL when malformed */
                 } cond;
                 struct {
-                        command* cmd;
+                        command* nullable cmd;
                 } negate;
                 struct {
-                        command* cmd;
+                        command* nullable cmd;
                         int posix;
                 } time_cmd;
                 struct {
-                        char* name;
-                        command* body;
+                        char* nonnull name;
+                        command* nonnull body;
                 } coproc;
         } u;
 };
