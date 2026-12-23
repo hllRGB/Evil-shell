@@ -337,14 +337,7 @@ static int lexer_fetch(lexer* nonnull lx)
         if (!pi->fetch(pi, pi->ctx) || pi->len == before)
                 return 0;
         lx->len = pi->len - lx->start;
-        /* cached sub-parse spans point into the old buffer: drop them */
-        parser* nullable p = lx->owner;
-        if (p && p->subs) {
-                free(p->subs->hash);
-                p->subs->hash = NULL;
-                p->subs->hcap = 0;
-                p->subs->n = 0;
-        }
+        /* cached sub-parse entries are offset-keyed, so growth is harmless */
         return 1;
 }
 
@@ -748,6 +741,9 @@ typedef token_mask stopset;
  * (name, case subject/pattern, heredoc-free redirect target, ...) */
 #define TOK_WORD_POS TOK_DEFAULT
 
+static int sub_off(const parser* nonnull p, const char* nonnull ptr, size_t* nonnull off);
+static void sub_cache_prune(sub_cache* nonnull sc, size_t off);
+
 static void next_token(parser* nonnull p)
 {
         if (p->have_peek) {
@@ -761,6 +757,13 @@ static void next_token(parser* nonnull p)
                 p->alias_next = 0;
                 p->alias_after_redir = 0;
                 p->alias_after_assign = 0;
+        }
+        /* parsing never goes back before the current token: entries that end
+         * earlier can never be looked up again */
+        if (p->subs) {
+                size_t t0;
+                if (sub_off(p, p_text(p) + p->tok.start, &t0))
+                        sub_cache_prune(p->subs, t0);
         }
 }
 
@@ -921,11 +924,14 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
          * it may itself be an alias (recursive expansion) */
         if (vlen)
                 p->alias_next = 1;
-        /* positions shifted: cached sub-AST keys are no longer valid */
+        /* positions shifted: cached sub-AST keys are no longer valid, but
+         * the root buffer they are relative to is still the same */
         if (p->subs) {
+                parse_input* nullable root = p->subs->root;
                 free(p->subs->v);
                 free(p->subs->hash);
                 memset(p->subs, 0, sizeof(*p->subs));
+                p->subs->root = root;
         }
 }
 
@@ -1966,6 +1972,7 @@ static command* nonnull parse_cond(parser* nonnull p)
         cond_node* nullable expr = NULL;
         for (;;) {
                 arena_checkpoint cp = arena_save(p->a);
+                size_t cache_n = sub_cache_mark(p);
                 p->err = (parse_error){0};
                 next = NULL;
                 err = NULL;
@@ -1993,6 +2000,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                         if (p->err.severity != PSEV_INCOMPLETE)
                                 longjmp(*p->jb_cur, 1);
                         arena_restore(p->a, cp); /* before the fetch */
+                        sub_cache_rewind(p, cache_n);
                         if (!lexer_fetch(&p->lx))
                                 longjmp(*p->jb_cur, 1);
                         continue;
@@ -2005,6 +2013,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                 if (at < p->lx.len)
                         cond_report(p, start, at);
                 arena_restore(p->a, cp); /* before the fetch */
+                sub_cache_rewind(p, cache_n);
                 if (!lexer_fetch(&p->lx))
                         cond_report(p, start, at);
         }
@@ -2664,6 +2673,26 @@ static word_part* nonnull cw_emit(cwctx* nonnull c, we_type t)
 
 /* ---- sub-parse cache (shared by nested parsers) ---- */
 
+/* EVIL_DEBUG_SUB: cache statistics at exit (diagnostics only) */
+static int sub_dbg = -1;
+static unsigned long sub_parse_n, sub_hit_n, sub_miss_n;
+
+static void sub_report(void)
+{
+        fprintf(stderr, "EVIL_DEBUG_SUB: parse=%lu hit=%lu miss=%lu\n", sub_parse_n, sub_hit_n,
+                sub_miss_n);
+}
+
+static int sub_debug(void)
+{
+        if (sub_dbg < 0) {
+                sub_dbg = getenv("EVIL_DEBUG_SUB") != NULL;
+                if (sub_dbg)
+                        atexit(sub_report);
+        }
+        return sub_dbg;
+}
+
 static size_t sub_cache_mark(parser* nonnull p)
 {
         return p->subs ? p->subs->n : 0;
@@ -2684,10 +2713,34 @@ static void sub_cache_rewind(parser* nonnull p, size_t n)
         p->subs->n = n;
 }
 
-/* slot of (AT, KIND): the existing entry or the first empty one */
-static size_t sub_hash_slot(const sub_cache* nonnull sc, const char* nonnull at, unsigned kind)
+/* map PTR to an offset in the cache's root buffer; 0 when it is not there
+ * (a copied word, a heredoc body, backtick text, ...) */
+static int sub_off(const parser* nonnull p, const char* nonnull ptr, size_t* nonnull off)
 {
-        uintptr_t h = (uintptr_t)at ^ ((uintptr_t)kind * 0x9e3779b97f4a7c15ull);
+        sub_cache* nullable sc = p->subs;
+        if (!sc || !sc->root || !sc->root->s)
+                return 0;
+        uintptr_t base = (uintptr_t)sc->root->s;
+        uintptr_t q = (uintptr_t)ptr;
+        if (q < base || q > base + sc->root->len)
+                return 0;
+        *off = (size_t)(q - base);
+        return 1;
+}
+
+/* drop entries that end at or before OFF: mark them dead in place so
+ * outstanding rewind marks keep their positional meaning */
+static void sub_cache_prune(sub_cache* nonnull sc, size_t off)
+{
+        for (size_t i = 0; i < sc->n; i++)
+                if (sc->v[i].at != SIZE_MAX && sc->v[i].end <= off)
+                        sc->v[i].at = SIZE_MAX;
+}
+
+/* slot of (AT, KIND): the existing entry or the first empty one */
+static size_t sub_hash_slot(const sub_cache* nonnull sc, size_t at, unsigned kind)
+{
+        uint64_t h = (uint64_t)at ^ ((uint64_t)kind * 0x9e3779b97f4a7c15ull);
         h ^= h >> 33;
         h *= 0xff51afd7ed558ccdull;
         h ^= h >> 33;
@@ -2710,13 +2763,14 @@ static void sub_hash_rebuild(sub_cache* nonnull sc)
         sc->hash = xcalloc(ncap, sizeof(*sc->hash));
         sc->hcap = ncap;
         for (size_t i = 0; i < sc->n; i++) {
+                if (sc->v[i].at == SIZE_MAX)
+                        continue; /* pruned */
                 size_t j = sub_hash_slot(sc, sc->v[i].at, sc->v[i].kind);
                 sc->hash[j] = i + 1;
         }
 }
 
-static void sub_cache_add(parser* nonnull p, const char* nonnull at, const char* nonnull end, command* nullable ast,
-                          unsigned kind)
+static void sub_cache_add(parser* nonnull p, size_t at, size_t end, command* nullable ast, unsigned kind)
 {
         sub_cache* nullable sc = p->subs;
         if (!sc)
@@ -2736,18 +2790,26 @@ static void sub_cache_add(parser* nonnull p, const char* nonnull at, const char*
 
 /* linear scan: fine for normal input. Deep nesting makes this O(n^2);
  * switch to a pointer hash if that ever shows up in profiles. */
-static int sub_cache_find(parser* nonnull p, const char* nonnull at, unsigned kind, command * nullable * nonnull ast,
-                          const char* nonnull* nonnull end)
+static int sub_cache_find(parser* nonnull p, size_t at, unsigned kind, command * nullable * nonnull ast,
+                          size_t* nonnull end)
 {
         sub_cache* nullable sc = p->subs;
-        if (!sc || !sc->hcap)
+        if (!sc || !sc->hcap) {
+                if (sub_debug())
+                        sub_miss_n++;
                 return 0;
+        }
         size_t i = sub_hash_slot(sc, at, kind);
-        if (!sc->hash[i])
+        if (!sc->hash[i]) {
+                if (sub_debug())
+                        sub_miss_n++;
                 return 0;
+        }
         size_t e = sc->hash[i] - 1;
         *ast = sc->v[e].ast;
         *end = sc->v[e].end;
+        if (sub_debug())
+                sub_hit_n++;
         return 1;
 }
 
@@ -2781,6 +2843,8 @@ static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
 static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                          size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out)
 {
+        if (sub_debug())
+                sub_parse_n++;
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser sp;
@@ -2832,6 +2896,8 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
 static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                                 size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        if (sub_debug())
+                sub_parse_n++;
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser sp;
@@ -2869,6 +2935,8 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
 static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
                               size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        if (sub_debug())
+                sub_parse_n++;
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser sp;
@@ -2926,7 +2994,10 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
                 return start + close + 1;
         }
         unsigned kind = p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2);
-        sub_cache_add(p, p_text(p) + start, p_text(p) + start + close + 1, ast, kind);
+        size_t at_off, end_off;
+        if (sub_off(p, p_text(p) + start, &at_off) &&
+            sub_off(p, p_text(p) + start + close + 1, &end_off))
+                sub_cache_add(p, at_off, end_off, ast, kind);
         return start + close + 1;
 }
 
@@ -2935,6 +3006,8 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
 static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
                                      size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        if (sub_debug())
+                sub_parse_n++;
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser sp;
@@ -2992,7 +3065,10 @@ static size_t parser_scan_funsub(void* nonnull owner, size_t start)
                 arena_restore(p->a, cp);
                 return start + close + 1;
         }
-        sub_cache_add(p, p_text(p) + start, p_text(p) + start + close + 1, ast, 3);
+        size_t at_off, end_off;
+        if (sub_off(p, p_text(p) + start, &at_off) &&
+            sub_off(p, p_text(p) + start + close + 1, &end_off))
+                sub_cache_add(p, at_off, end_off, ast, 3);
         return start + close + 1;
 }
 
@@ -3062,13 +3138,14 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 command* nullable ast = NULL;
                 /* reuse the AST from the boundary scan when possible */
                 const char* nullable at = sub_abs(c, s);
-                if (at) {
-                        const char* nullable cend = NULL;
-                        if (sub_cache_find(c->p, at, 0, &ast, &cend)) {
+                size_t at_off = 0;
+                if (at && sub_off(c->p, at, &at_off)) {
+                        size_t cend = 0;
+                        if (sub_cache_find(c->p, at_off, 0, &ast, &cend)) {
                                 word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                                 part->u.cmdsub.ast = ast;
                                 /* map back into this text (it can be a copy) */
-                                return s + (size_t)(cend - at);
+                                return s + (cend - at_off);
                         }
                 }
                 int ok = parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast);
@@ -3090,14 +3167,15 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 command* nullable ast = NULL;
                 /* reuse the AST from the boundary scan when possible */
                 const char* nullable at = sub_abs(c, s);
-                if (at) {
-                        const char* nullable cend = NULL;
-                        if (sub_cache_find(p, at, 3, &ast, &cend)) {
+                size_t at_off = 0;
+                if (at && sub_off(p, at, &at_off)) {
+                        size_t cend = 0;
+                        if (sub_cache_find(p, at_off, 3, &ast, &cend)) {
                                 word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                                 part->u.cmdsub.ast = ast;
                                 if (s[2] == '|')
                                         part->nofork = 1;
-                                return s + (size_t)(cend - at);
+                                return s + (cend - at_off);
                         }
                 }
                 if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast)) {
@@ -3267,13 +3345,14 @@ static const char* nonnull compile_procsub(cwctx* nonnull c, const char* nonnull
         command* nullable ast = NULL;
         /* reuse the AST from the boundary scan when possible */
         const char* nullable at = sub_abs(c, s);
-        if (at) {
-                const char* nullable cend = NULL;
-                if (sub_cache_find(c->p, at, dir ? 2 : 1, &ast, &cend)) {
+        size_t at_off = 0;
+        if (at && sub_off(c->p, at, &at_off)) {
+                size_t cend = 0;
+                if (sub_cache_find(c->p, at_off, dir ? 2 : 1, &ast, &cend)) {
                         word_part* nonnull part = cw_emit(c, WE_PROCSUB);
                         part->u.procsub.direction = dir;
                         part->u.procsub.ast = ast;
-                        return s + (size_t)(cend - at);
+                        return s + (cend - at_off);
                 }
         }
         int ok = parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast);
@@ -3490,6 +3569,8 @@ void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull inp
         parser_init_common(p, a, base_line, extglob, subs);
         p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a};
         p->lx.src = &p->local_src;
+        if (subs && !subs->root)
+                subs->root = p->lx.src;
         p->lx.start = 0;
         p->lx.len = len;
         next_token(p);
@@ -3500,6 +3581,8 @@ void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull sr
 {
         parser_init_common(p, a, base_line, extglob, subs);
         p->lx.src = src;
+        if (subs && !subs->root)
+                subs->root = p->lx.src;
         p->lx.start = start;
         p->lx.len = src->len - start;
         next_token(p);

@@ -153,10 +153,10 @@ typedef struct lexer {
  * compiled word reuses them instead of parsing the same text again.
  * Shared between nested parser instances. */
 typedef struct sub_parse {
-        const char* nonnull at;  /* absolute position of '$' or '<'/'>' */
-        const char* nonnull end; /* one past the closing ')' */
+        size_t at;  /* offset of '$' or '<'/'>' in sub_cache.root */
+        size_t end; /* one past the closing ')' */
         command* nullable ast;
-        unsigned kind; /* 0 cmdsub, 1 procsub in, 2 procsub out */
+        unsigned kind; /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
 } sub_parse;
 
 typedef struct sub_cache {
@@ -165,6 +165,7 @@ typedef struct sub_cache {
         size_t cap;
         size_t* nullable hash; /* index+1, open addressing */
         size_t hcap;
+        parse_input* nullable root; /* buffer the offsets refer to */
 } sub_cache;
 
 /* stable classification of a parse failure */
