@@ -50,6 +50,10 @@ void sv_free(strvec* nonnull sv);
  * "until NUL". */
 const char* nonnull scan_skip_sq(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_dq(const char* nonnull p, const char* nullable end);
+/* like scan_skip_dq, but *ERR is set when the closing quote is missing or
+ * a ${...} inside it is malformed */
+const char* nonnull scan_skip_dq_ex(const char* nonnull p, const char* nullable end,
+                                    int* nullable err);
 const char* nonnull scan_skip_bt(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end,
@@ -57,6 +61,11 @@ const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable 
 /* comments: '#' starts a comment inside ( ) groups (command substitutions) */
 const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end,
                                        int open, int close, int comments);
+/* scan the body of ${...} (P is just past the '{') with bash's DOLBRACE
+ * state machine; returns the position after the matching '}' or END.
+ * *ERR (when given) is set for an unterminated quote or a missing '}'. */
+const char* nonnull scan_dolbrace(const char* nonnull p, const char* nullable end,
+                                  int* nullable err);
 /* find the closing `))` of an arithmetic context starting at p (after `((`) */
 const char* nullable scan_dparen_end(const char* nonnull p, const char* nonnull end);
 

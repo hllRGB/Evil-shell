@@ -229,7 +229,8 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                 lx->error = 1;
                         p = q;
                 } else if (c == '"') {
-                        const char* nonnull q = scan_skip_dq(p, end);
+                        int derr = 0;
+                        const char* nonnull q = scan_skip_dq_ex(p, end, &derr);
                         /* register command substitutions inside the quotes:
                          * the dq scanner finds the end without the hook */
                         for (const char* nonnull t = p + 1; t + 1 < q;) {
@@ -254,7 +255,7 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                 }
                                 t++;
                         }
-                        if (!quote_ended(p, q, end, '"'))
+                        if (derr || !quote_ended(p, q, end, '"'))
                                 lx->error = 1;
                         p = q;
                 } else if (c == '`') {
@@ -284,6 +285,13 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                         p = lx_text(lx) + r;
                                         continue;
                                 }
+                        }
+                        if (p + 1 < end && p[1] == '{') {
+                                int derr = 0;
+                                p = scan_dolbrace(p + 2, end, &derr);
+                                if (derr)
+                                        lx->error = 1;
+                                continue;
                         }
                         const char* nonnull d = scan_skip_dollar(p, end);
                         if (d == end && p + 1 < end) {
@@ -3268,31 +3276,11 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 }
         }
         if (n == '{') {
-                const char* nonnull close = s + 2;
-                int depth = 0;
-                while (close < end) {
-                        if (*close == '\\' && close + 1 < end) {
-                                close += 2;
-                                continue;
-                        }
-                        if (*close == '\'' || *close == '"') {
-                                close = (*close == '\'') ? scan_skip_sq(close, end) : scan_skip_dq(close, end);
-                                continue;
-                        }
-                        if (*close == '$' && close + 1 < end && (close[1] == '{' || close[1] == '(')) {
-                                close = scan_skip_dollar(close, end);
-                                continue;
-                        }
-                        if (*close == '{') {
-                                depth++;
-                        } else if (*close == '}') {
-                                if (depth == 0)
-                                        break;
-                                depth--;
-                        }
-                        close++;
-                }
-                size_t inner_len = (size_t)(close - (s + 2));
+                int derr = 0;
+                const char* nonnull close = scan_dolbrace(s + 2, end, &derr);
+                if (derr)
+                        perror_tok(p, &p->tok, "bad substitution: no closing '}'");
+                size_t inner_len = (size_t)((close - 1) - (s + 2));
                 word_part* nonnull part = cw_emit(c, WE_PARAM);
                 part->u.param.text = arena_strndup(p->a, s + 2, inner_len);
                 part->u.param.len = inner_len;
@@ -3314,6 +3302,13 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                                 part->u.param.arg_start = ai;
                                 const char* nonnull arg = part->u.param.text + ai;
                                 size_t arglen = inner_len - ai;
+                                int wflags = WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG;
+                                /* inside double quotes single quotes stay literal
+                                 * in a ${...} word, but not in a pattern or the
+                                 * '?' error message (bash keeps them in - = +) */
+                                char which = (op[0] == ':' && op[1]) ? op[1] : op[0];
+                                if (c->in_dq && strchr("-=+", which))
+                                        wflags |= WCF_PARAM_DQWORD;
                                 if (op[0] == '/') {
                                         size_t split = SIZE_MAX;
                                         int depth2 = 0;
@@ -3340,15 +3335,14 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                                                     p, arg + split + 1, arglen - split - 1,
                                                     WCF_TILDE | WCF_PROCSUB | WCF_REPL);
                                 } else if (param_op_takes_word(op)) {
-                                        part->u.param.argword =
-                                            compile_word(p, arg, arglen, WCF_TILDE | WCF_PROCSUB | WCF_PARAM_ARG);
+                                        part->u.param.argword = compile_word(p, arg, arglen, wflags);
                                 }
                         }
                 }
-                return (close < end) ? close + 1 : close;
+                return close;
         }
 
-        if (n == '\'' && !c->in_dq) {
+        if (n == '\'' && (!c->in_dq || (c->flags & WCF_PARAM_DQWORD))) {
                 const char* nullable q = NULL;
                 char* nonnull dec = ansi_c_decode(s + 2, end, &q);
                 word_part* nonnull part = cw_emit(c, WE_ANSI_C);
@@ -3497,6 +3491,14 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
                                 c->tilde_next = 0;
                                 continue;
                         }
+                        if ((c->flags & WCF_PARAM_ARG) && n == '}') {
+                                /* a backslash escaping '}' inside ${...} is removed
+                                 * (bash Q_DOLBRACE), quoted or not */
+                                cw_lit(c, &n, 1, 1);
+                                s += 2;
+                                c->tilde_next = 0;
+                                continue;
+                        }
                         if (!c->in_dq && (c->flags & WCF_PARAM_ARG) && !strchr("$`\\}", n)) {
                                 /* inside ${...} a backslash is literal unless it
                                  * quotes one of $ ` \ } (to be consumed later,
@@ -3589,7 +3591,7 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
             .p = p,
             .w = w,
             .tail = &w->parts,
-            .in_dq = (flags & WCF_HEREDOC) ? 1 : 0,
+            .in_dq = (flags & (WCF_HEREDOC | WCF_PARAM_DQWORD)) ? 1 : 0,
             .flags = flags,
             .tilde_next = (flags & WCF_TILDE) ? 1 : 0,
             .wbase = text,
