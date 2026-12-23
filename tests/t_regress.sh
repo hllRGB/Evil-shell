@@ -1377,6 +1377,14 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== array assignment: invalid tokens do not hang =="
+( eval 'a=(1 &)'; echo "st=$?" )
+( eval "a=(
+1
+&
+'2 3'
+)"; echo "st=$?" )
+
 echo "== parse: truncated heredoc warns once =="
 hf=${TMPDIR:-/tmp}/evil_regress_hdw
 ( eval 'cat <<EOF

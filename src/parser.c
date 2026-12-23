@@ -2563,6 +2563,13 @@ static elem* nonnull parse_array_assign(parser* nonnull p)
                 }
                 if (p->tok.type != TOK_WORD)
                         perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
+                if (p->tok.start == p->tok.end) {
+                        /* empty WORD: the lexer stopped at a terminator it was
+                         * not asked to consume; advancing would not move */
+                        char term = p->tok.end < p->lx.len ? p_text(p)[p->tok.end] : '\0';
+                        perror_tok(p, &p->tok, "syntax error near unexpected token `%c'",
+                                   term ? term : ' ');
+                }
                 append_braced_words(p, &tail, p->tok.text, WCF_PROCSUB | WCF_TILDE);
                 advance(p);
         }
