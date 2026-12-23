@@ -4241,7 +4241,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 size_t pos = 0;
                 int line = line_base;
                 while (pos < len) {
-                        sub_cache subs = {0};
+                        sub_table subs = {0};
                         parser q;
                         /* parse-time extglob: a later shopt only affects
                          * input parsed afterwards (bash) */
@@ -4276,7 +4276,6 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                         break;
                         }
                         free(subs.v); /* only needed while parsing/compiling */
-                        free(subs.hash);
                         if (failed)
                                 break;
                         for (size_t k = pos; k < pos + used; k++)
@@ -4288,7 +4287,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 }
         } else {
                 parser p;
-                sub_cache subs = {0};
+                sub_table subs = {0};
                 parser_init_at(&p, a, text, strlen(text), line_base, sh->shopts.extglob, &subs);
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
@@ -4438,7 +4437,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
 {
         int st = 0;
         *ran = 0;
-        sub_cache subs = {0};
+        sub_table subs = {0};
         parser q;
 
         /* a command boundary: collect dead background children */
@@ -4539,7 +4538,6 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
         free(subs.v);
-        free(subs.hash);
         if (top) {
                 if (sh->ar.keep)
                         stinit(&sh->ar.main); /* function bodies live on */

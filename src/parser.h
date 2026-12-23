@@ -80,13 +80,24 @@ typedef uint64_t token_mask;
 /* default masks: keywords stay plain WORDs until a construct opts in */
 #define TOK_DEFAULT (TOK_ALL & ~TOK_KEYWORDS)
 
+/* a nested substitution parsed once during the boundary scan: the AST lives
+ * in the shared sub_table, the ref maps a span of the token text to it */
+typedef struct sub_ref {
+        size_t start;  /* offset in the token text */
+        size_t end;    /* one past the closing ')' or '}' */
+        size_t index;  /* entry in sub_table */
+        unsigned kind; /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
+} sub_ref;
+
 typedef struct token {
         token_type type;
         char* nullable text; /* WORD / IO_NUMBER raw text (arena) */
         size_t start;
         size_t end;
         int line;
-        int quoted; /* WORD contains quote or backslash */
+        int quoted;          /* WORD contains quote or backslash */
+        sub_ref* nullable subs; /* scanned substitutions inside text */
+        size_t nsubs;
 } token;
 
 typedef struct heredoc_spec {
@@ -154,24 +165,13 @@ typedef struct lexer {
 
 /* ================= parser ================= */
 
-/* results of parsing nested substitutions during boundary scans: the
- * compiled word reuses them instead of parsing the same text again.
- * Shared between nested parser instances. */
-typedef struct sub_parse {
-        size_t at;  /* offset of '$' or '<'/'>' in sub_cache.root */
-        size_t end; /* one past the closing ')' */
-        command* nullable ast;
-        unsigned kind; /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
-} sub_parse;
-
-typedef struct sub_cache {
-        sub_parse* nullable v;
-        size_t n;
-        size_t cap;
-        size_t* nullable hash; /* index+1, open addressing */
-        size_t hcap;
-        parse_input* nullable root; /* buffer the offsets refer to */
-} sub_cache;
+/* ASTs of nested substitutions parsed while scanning word boundaries.
+ * Owned by the outermost parse and shared with all nested parsers; the
+ * token refs index into it so each substitution is parsed exactly once. */
+typedef struct sub_table {
+        command* nullable* nullable v;
+        size_t n, cap;
+} sub_table;
 
 /* stable classification of a parse failure */
 typedef enum {
@@ -253,7 +253,9 @@ typedef struct parser {
         int nest_max;             /* EVIL_NEST_MAX, default 5000 */
         token_mask lexer_mask;    /* tokens the caller accepts */
         token_mask term_mask;     /* tokens that end the current construct */
-        sub_cache* nullable subs; /* shared, owned by the outermost parse */
+        sub_table* nullable subs; /* shared, owned by the outermost parse */
+        sub_ref* nullable sub_pending; /* refs collected for the current word */
+        size_t sub_npending, sub_pending_cap;
 
         /* alias expansion */
         alias_state al;
@@ -274,10 +276,10 @@ int parser_alias_pending(const parser* nonnull p);
 /* base_line: line number of the first input line (eval inherits the caller's);
  * extglob: shopt extglob state for word scanning */
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input,
-                    size_t len, int base_line, int extglob, sub_cache* nullable subs);
+                    size_t len, int base_line, int extglob, sub_table* nullable subs);
 /* init on a slice [START, src->len) of a shared, fetchable input */
 void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull src,
-                    size_t start, int base_line, int extglob, sub_cache* nullable subs);
+                    size_t start, int base_line, int extglob, sub_table* nullable subs);
 command* nullable parse_script(parser* nonnull p);
 /* parse one line's worth of commands (a compound may span lines) */
 command* nullable parse_one(parser* nonnull p);

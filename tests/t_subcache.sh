@@ -16,6 +16,10 @@ $(echo B)
 EOF
 echo `echo $(echo bt)`
 echo ${ echo fun; }
+echo ${ echo $(echo nested-fun); }
+echo '$(dead)' "$(echo dq)"
+echo $(echo $(echo $(echo deep)))
+cat <(echo $(echo proc-inner))
 cat <(echo proc
 proc2)
 [[ $(echo a) == a ]] && echo cond-ok
