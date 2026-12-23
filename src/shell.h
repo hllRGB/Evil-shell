@@ -166,6 +166,21 @@ typedef struct call_frame {
         int main_frames;       /* FUNCNAME 'main' frames currently pushed */
 } call_frame;
 
+/* shopt option state; builtins.c has the single name -> field table */
+typedef struct shopt_options {
+        int extglob, nullglob, failglob, dotglob;
+        int nocaseglob, globstar, lastpipe, globskipdots;
+        int expand_aliases, sourcepath, inherit_errexit;
+        int huponexit, nocasematch;
+        int extdebug;
+        int xpg_echo;
+        int execfail;
+        int shift_verbose;
+        int localvar_inherit;
+        int localvar_unset;
+        int cdable_vars;
+} shopt_options;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -199,10 +214,8 @@ typedef struct shell {
 
         /* process-substitution and other per-command resources */
         exec_ctx ec;
-        int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
-        int shopt_nocaseglob, shopt_globstar, shopt_lastpipe, shopt_globskipdots;
-        int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
-        int shopt_huponexit, shopt_nocasematch;
+        /* shopt option state */
+        shopt_options shopts;
 
         unsigned int rand_state;
         time_t start_time;
@@ -222,16 +235,9 @@ typedef struct shell {
         int optind_assigned;   /* OPTIND was assigned: getopts restarts */
         int expand_failed;     /* failglob: abandon the current command */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
-        int shopt_extdebug;
         int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
         int debug_case;  /* EVIL_DEBUG_CASE: trace case matching */
         int debug_ast;   /* EVIL_DUMP_AST: dump every parsed AST */
-        int shopt_xpg_echo;
-        int shopt_execfail;
-        int shopt_shift_verbose;
-        int shopt_localvar_inherit;
-        int shopt_localvar_unset;
-        int shopt_cdable_vars;
         int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
         job_state js;
         int resume_top;    /* resume after arithmetic errors at top-level commands */

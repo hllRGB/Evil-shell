@@ -343,10 +343,10 @@ static int echo_escapes(const char* nonnull s)
 
 int bi_echo(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        int newline = 1, escapes = sh->shopt_xpg_echo;
+        int newline = 1, escapes = sh->shopts.xpg_echo;
         int i = 1;
         /* in posix mode xpg_echo skips option processing (bash) */
-        while (!(sh->opts.posix && sh->shopt_xpg_echo) &&
+        while (!(sh->opts.posix && sh->shopts.xpg_echo) &&
                i < argc && argv[i][0] == '-' && argv[i][1]) {
                 int ok = 1;
                 for (char* nonnull q = argv[i] + 1; *q; q++)
@@ -550,7 +550,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 free(abs);
         }
         int crc = chdir(physical ? target : logical);
-        if (crc < 0 && sh->shopt_cdable_vars && !strchr(dir, '/')) {
+        if (crc < 0 && sh->shopts.cdable_vars && !strchr(dir, '/')) {
                 /* cdable_vars: the operand names a variable holding DIR */
                 const char* nullable dv = var_get_str(sh->scope, dir);
                 if (dv && *dv) {
@@ -820,7 +820,7 @@ int bi_shift(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 n = v;
         }
         if (n > sh->cf.argc) {
-                if (sh->shopt_shift_verbose)
+                if (sh->shopts.shift_verbose)
                         warnx_("shift: %d: shift count out of range", (int)n);
                 return 1;
         }
@@ -1118,55 +1118,43 @@ static int* nullable set_extra_opt_ptr(const char* nonnull name, int create)
         return extra_opt_ptr_kind(name, 1, create);
 }
 
-struct shopt_entry {
-        const char* nullable name;
-        int* nullable ptr;
-};
+/* the single shopt name table: options backed by shell.shopts, plus
+ * state-only extras kept in g_extra_opts */
+typedef struct shopt_def {
+        const char* nonnull name;
+        size_t offset;
+} shopt_def;
 
-static struct shopt_entry shopt_table(shell* nonnull sh, int idx)
-{
-        static struct shopt_entry tab[32];
-        static shell* nullable tab_sh;
-        if (tab_sh != sh) {
-                tab_sh = sh;
-                int k = 0;
-                tab[k++] = (struct shopt_entry){"extglob", &sh->shopt_extglob};
-                tab[k++] = (struct shopt_entry){"nullglob", &sh->shopt_nullglob};
-                tab[k++] = (struct shopt_entry){"failglob", &sh->shopt_failglob};
-                tab[k++] = (struct shopt_entry){"dotglob", &sh->shopt_dotglob};
-                tab[k++] = (struct shopt_entry){"nocaseglob", &sh->shopt_nocaseglob};
-                tab[k++] = (struct shopt_entry){"globstar", &sh->shopt_globstar};
-                tab[k++] = (struct shopt_entry){"lastpipe", &sh->shopt_lastpipe};
-                tab[k++] = (struct shopt_entry){"expand_aliases", &sh->shopt_expand_aliases};
-                tab[k++] = (struct shopt_entry){"sourcepath", &sh->shopt_sourcepath};
-                tab[k++] = (struct shopt_entry){"inherit_errexit", &sh->shopt_inherit_errexit};
-                tab[k++] = (struct shopt_entry){"huponexit", &sh->shopt_huponexit};
-                tab[k++] = (struct shopt_entry){"nocasematch", &sh->shopt_nocasematch};
-                tab[k++] = (struct shopt_entry){"globskipdots", &sh->shopt_globskipdots};
-                tab[k++] = (struct shopt_entry){"extdebug", &sh->shopt_extdebug};
-                tab[k++] = (struct shopt_entry){"xpg_echo", &sh->shopt_xpg_echo};
-                tab[k++] = (struct shopt_entry){"execfail", &sh->shopt_execfail};
-                tab[k++] = (struct shopt_entry){"shift_verbose", &sh->shopt_shift_verbose};
-                tab[k++] = (struct shopt_entry){"localvar_inherit", &sh->shopt_localvar_inherit};
-                tab[k++] = (struct shopt_entry){"localvar_unset", &sh->shopt_localvar_unset};
-                tab[k++] = (struct shopt_entry){"cdable_vars", &sh->shopt_cdable_vars};
-                tab[k] = (struct shopt_entry){NULL, NULL};
-        }
-        return tab[idx];
-}
+static const shopt_def shopt_defs[] = {
+    {"extglob", offsetof(shopt_options, extglob)},
+    {"nullglob", offsetof(shopt_options, nullglob)},
+    {"failglob", offsetof(shopt_options, failglob)},
+    {"dotglob", offsetof(shopt_options, dotglob)},
+    {"nocaseglob", offsetof(shopt_options, nocaseglob)},
+    {"globstar", offsetof(shopt_options, globstar)},
+    {"lastpipe", offsetof(shopt_options, lastpipe)},
+    {"expand_aliases", offsetof(shopt_options, expand_aliases)},
+    {"sourcepath", offsetof(shopt_options, sourcepath)},
+    {"inherit_errexit", offsetof(shopt_options, inherit_errexit)},
+    {"huponexit", offsetof(shopt_options, huponexit)},
+    {"nocasematch", offsetof(shopt_options, nocasematch)},
+    {"globskipdots", offsetof(shopt_options, globskipdots)},
+    {"extdebug", offsetof(shopt_options, extdebug)},
+    {"xpg_echo", offsetof(shopt_options, xpg_echo)},
+    {"execfail", offsetof(shopt_options, execfail)},
+    {"shift_verbose", offsetof(shopt_options, shift_verbose)},
+    {"localvar_inherit", offsetof(shopt_options, localvar_inherit)},
+    {"localvar_unset", offsetof(shopt_options, localvar_unset)},
+    {"cdable_vars", offsetof(shopt_options, cdable_vars)},
+};
 
 static int* nullable shopt_ptr(shell* nonnull sh, const char* nonnull name)
 {
-        for (int i = 0;; i++) {
-                struct shopt_entry e = shopt_table(sh, i);
-                if (!e.name)
-                        break;
-                if (!strcmp(e.name, name))
-                        return e.ptr;
-        }
+        for (size_t i = 0; i < sizeof(shopt_defs) / sizeof(shopt_defs[0]); i++)
+                if (!strcmp(shopt_defs[i].name, name))
+                        return (int*)((char*)&sh->shopts + shopt_defs[i].offset);
         return NULL;
 }
-
 
 int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
@@ -1219,12 +1207,8 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 /* merged listing of real and state-only options, sorted */
                 strvec names;
                 sv_init(&names);
-                for (int k = 0;; k++) {
-                        struct shopt_entry e = shopt_table(sh, k);
-                        if (!e.name)
-                                break;
-                        sv_push(&names, xstrdup(e.name));
-                }
+                for (size_t k = 0; k < sizeof(shopt_defs) / sizeof(shopt_defs[0]); k++)
+                        sv_push(&names, xstrdup(shopt_defs[k].name));
                 for (extra_opt* nullable e = g_extra_opts; e; e = e->next)
                         if (e->kind == 0)
                                 sv_push(&names, xstrdup(e->name));
@@ -1263,7 +1247,7 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (action == 1) {
                         *p = 1;
-                        if (p == &sh->shopt_extdebug && !sh->args_seeded)
+                        if (p == &sh->shopts.extdebug && !sh->args_seeded)
                                 sh_args_init(sh); /* bash seeds the main frame */
                 } else if (action == 2) {
                         *p = 0;
@@ -2042,7 +2026,7 @@ static const char* nullable command_desc(shell* nonnull sh, const char* nonnull 
         *path_out = NULL;
         if (sh_find_function(sh, name))
                 return "function";
-        if (sh->shopt_expand_aliases && alias_value(name))
+        if (sh->shopts.expand_aliases && alias_value(name))
                 return "alias";
         if (is_shell_keyword(name))
                 return "keyword";
@@ -2174,7 +2158,7 @@ int bi_builtin(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 static int type_print_all(shell* nonnull sh, const char* nonnull name, int t_mode)
 {
         int found = 0;
-        const char* nullable av = sh->shopt_expand_aliases ? alias_value(name) : NULL;
+        const char* nullable av = sh->shopts.expand_aliases ? alias_value(name) : NULL;
         if (av) {
                 if (t_mode)
                         printf("alias\n");
@@ -3169,7 +3153,7 @@ int bi_exec(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         free(exe);
         free(av);
         /* bash: execfail does not help inside a subshell */
-        if (!sh->interactive && (!sh->shopt_execfail || sh->in_subshell))
+        if (!sh->interactive && (!sh->shopts.execfail || sh->in_subshell))
                 sh_throw(sh, EXN_EXIT, st, 0);
         return st;
 }
@@ -3213,7 +3197,7 @@ int bi_source(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 if (searched)
                         path = searched;
-        } else if (!strchr(path, '/') && sh->shopt_sourcepath) {
+        } else if (!strchr(path, '/') && sh->shopts.sourcepath) {
                 /* source only needs the file to be readable */
                 searched = search_path_mode(sh, path, R_OK);
                 if (searched)
@@ -4249,13 +4233,9 @@ const builtin* nullable find_builtin(const char* nonnull name)
 
 void shopt_all(shell* nonnull sh, strvec* nonnull out)
 {
-        for (int k = 0;; k++) {
-                struct shopt_entry e = shopt_table(sh, k);
-                if (!e.name)
-                        break;
-                if (*e.ptr)
-                        sv_push(out, xstrdup(e.name));
-        }
+        for (size_t k = 0; k < sizeof(shopt_defs) / sizeof(shopt_defs[0]); k++)
+                if (*(int*)((char*)&sh->shopts + shopt_defs[k].offset))
+                        sv_push(out, xstrdup(shopt_defs[k].name));
         for (extra_opt* nullable e = g_extra_opts; e; e = e->next)
                 if (e->kind == 0 && e->on)
                         sv_push(out, xstrdup(e->name));

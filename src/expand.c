@@ -174,7 +174,7 @@ static char* nonnull join_vals_all(xfields* nonnull x)
 
 static int pattern_match(shell* nonnull sh, const char* nonnull pat, const unsigned char* nonnull q, const char* nonnull str)
 {
-        if (sh->shopt_extglob)
+        if (sh->shopts.extglob)
                 return sh_match_extglob(pat, q, str);
         return sh_match(pat, q, str);
 }
@@ -407,7 +407,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         /* bash initializes the BASH_ARGC/BASH_ARGV main frame lazily on the
          * first top-level read when extdebug is off */
         if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
-            !sh->shopt_extdebug && sh->cf.func_depth == 0 && !sh->args_seeded)
+            !sh->shopts.extdebug && sh->cf.func_depth == 0 && !sh->args_seeded)
                 sh_args_init(sh);
         if (sub) {
                 if (!strcmp(sub, "@"))
@@ -642,7 +642,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
 
 static int match_exact(shell* nonnull sh, const char* nonnull pat, const unsigned char* nonnull q, const char* nonnull s, size_t n)
 {
-        return sh->shopt_extglob ? sh_match_extglob_n(pat, q, s, n)
+        return sh->shopts.extglob ? sh_match_extglob_n(pat, q, s, n)
                                  : sh_match_n(pat, q, s, n);
 }
 
@@ -1948,7 +1948,7 @@ static int globignore_match(shell* nonnull sh, const char* nonnull name, const c
         flags |= FNM_EXTMATCH;
 #endif
 #ifdef FNM_CASEFOLD
-        if (sh->shopt_nocaseglob)
+        if (sh->shopts.nocaseglob)
                 flags |= FNM_CASEFOLD;
 #endif
         while (*gi) {
@@ -2021,7 +2021,7 @@ static int glob_dir_entry_ok(shell* nonnull sh, const char* nonnull nm)
 {
         if (!strcmp(nm, ".") || !strcmp(nm, ".."))
                 return 0;
-        if (nm[0] == '.' && !sh->shopt_dotglob && !globignore_set(sh))
+        if (nm[0] == '.' && !sh->shopts.dotglob && !globignore_set(sh))
                 return 0;
         return 1;
 }
@@ -2139,7 +2139,7 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
                         glob_walk(sh, slash + 1, q + 1, "/", out, depth + 1);
                 return;
         }
-        if (clen == 2 && sh->shopt_globstar && !strncmp(pat, "**", 2)) {
+        if (clen == 2 && sh->shopts.globstar && !strncmp(pat, "**", 2)) {
                 /* recursive ** component */
                 if (!slash) {
                         globstar_all(sh, dir, out, depth, 1);
@@ -2168,38 +2168,38 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
                 if (!strcmp(nm, ".") || !strcmp(nm, "..")) {
                         /* . and .. match only patterns that can begin with a
                          * literal dot, and never with globskipdots (bash) */
-                        int allow = !sh->shopt_globskipdots &&
+                        int allow = !sh->shopts.globskipdots &&
                                     (comp[0] == '.' ||
                                      (strchr("?*+@!", comp[0]) && strchr(comp, '.')));
                         if (!allow)
                                 continue;
-                } else if (nm[0] == '.' && comp[0] != '.' && !sh->shopt_dotglob &&
+                } else if (nm[0] == '.' && comp[0] != '.' && !sh->shopts.dotglob &&
                            !globignore_set(sh)) {
                         continue;
                 }
                 /* nocaseglob only affects components with pattern magic:
                  * literal components are used verbatim (bash/glibc) */
                 int magic = strpbrk(comp, "*?[") != NULL;
-                if (sh->shopt_extglob && !magic)
+                if (sh->shopts.extglob && !magic)
                         for (const char* nonnull mp = comp; *mp; mp++)
                                 if (strchr("@+!?", *mp) && mp[1] == '(') {
                                         magic = 1;
                                         break;
                                 }
                 int m;
-                if (sh->shopt_nocaseglob && magic) {
+                if (sh->shopts.nocaseglob && magic) {
                         char* nonnull lc = xstrdup(comp);
                         char* nonnull ln = xstrdup(nm);
                         for (char* nonnull z = lc; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
                         for (char* nonnull z = ln; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
-                        m = sh->shopt_extglob ? sh_match_extglob(lc, cq, ln)
+                        m = sh->shopts.extglob ? sh_match_extglob(lc, cq, ln)
                                               : sh_match(lc, cq, ln);
                         free(lc);
                         free(ln);
                 } else {
-                        m = sh->shopt_extglob ? sh_match_extglob(comp, cq, nm)
+                        m = sh->shopts.extglob ? sh_match_extglob(comp, cq, nm)
                                               : sh_match(comp, cq, nm);
                 }
                 if (!m)
@@ -2229,11 +2229,11 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
 
 static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonnull f, strvec* nonnull out)
 {
-        if (sh->shopt_failglob) {
+        if (sh->shopts.failglob) {
                 warnx_("no match: %s", pat);
                 sh->last_status = 1;
                 sh->expand_failed = 1;
-        } else if (sh->shopt_nullglob) {
+        } else if (sh->shopts.nullglob) {
                 /* nothing */
         } else {
                 sv_push_owned(out, field_literal(f));
@@ -2251,8 +2251,8 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
                 sv_push_owned(out, field_literal(f));
                 return;
         }
-        if ((sh->shopt_extglob && field_has_extglob(f)) || sh->shopt_nocaseglob ||
-            sh->shopt_globstar) {
+        if ((sh->shopts.extglob && field_has_extglob(f)) || sh->shopts.nocaseglob ||
+            sh->shopts.globstar) {
                 /* the walker only knows 0/1: literal source text is
                  * glob-active, i.e. unquoted */
                 for (size_t i = 0; i < f->len; i++)
@@ -2284,7 +2284,7 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
         glob_t g;
         memset(&g, 0, sizeof(g));
         int flags = 0;
-        if (sh->shopt_dotglob || globignore_set(sh))
+        if (sh->shopts.dotglob || globignore_set(sh))
                 flags |= GLOB_PERIOD;
         int r = glob(pat, flags, NULL, &g);
         strvec res;
@@ -2293,7 +2293,7 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
                 for (size_t i = 0; i < g.gl_pathc; i++) {
                         const char* nonnull p = g.gl_pathv[i];
                         size_t l = strlen(p);
-                        if (sh->shopt_globskipdots) {
+                        if (sh->shopts.globskipdots) {
                                 /* bash never matches . or .. then */
                                 if (!strcmp(p, ".") || !strcmp(p, ".."))
                                         continue;
@@ -2633,7 +2633,7 @@ static char* nonnull pattern_from_xfields(xfields* nonnull xf, unsigned char* no
 static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, const char* nonnull text, int flags,
                                            int* nonnull ok)
 {
-        return parser_compile_string_word(a, text, strlen(text), sh->shopt_extglob,
+        return parser_compile_string_word(a, text, strlen(text), sh->shopts.extglob,
                                           flags, ok);
 }
 

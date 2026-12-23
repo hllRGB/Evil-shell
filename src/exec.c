@@ -2050,7 +2050,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         char abuf[32];
         arr_save acsv = {0};
         arr_save avsv = {0};
-        if (sh->shopt_extdebug) {
+        if (sh->shopts.extdebug) {
                 snprintf(abuf, sizeof(abuf), "%d", argc > 0 ? argc - 1 : 0);
                 acsv = arr_push(sh, "BASH_ARGC", abuf);
                 avsv = args_push(sh, argc > 0 ? argc - 1 : 0,
@@ -2114,7 +2114,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
-             sh->opts.functrace || sh->shopt_extdebug)) {
+             sh->opts.functrace || sh->shopts.extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
                 sh->ts.in_trap = 0;
@@ -2365,7 +2365,7 @@ static void run_debug_trap(shell* nonnull sh, int line)
                 if (sh->ts.traps[i].sig == TRAP_DEBUG)
                         dbg_depth = sh->ts.traps[i].set_depth;
         if (sh->cf.func_depth != dbg_depth && !sh->opts.functrace &&
-            !sh->shopt_extdebug)
+            !sh->shopts.extdebug)
                 return;
         char* nullable* nullable save_argv = sh->cf.argv;
         int save_argc = sh->cf.argc;
@@ -2515,7 +2515,7 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                         free(pids);
                         return 1;
                 }
-                if (sh->shopt_lastpipe && !sh->opts.monitor && i == n - 1) {
+                if (sh->shopts.lastpipe && !sh->opts.monitor && i == n - 1) {
                         /* lastpipe: run the last element in the current shell */
                         redir_save sv = {0};
                         int saved = 0;
@@ -3010,13 +3010,13 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                                 char* nullable subj_l = NULL;
                                 const char* nonnull pat_use = pat;
                                 const char* nonnull subj_use = subject;
-                                if (sh->shopt_nocasematch) {
+                                if (sh->shopts.nocasematch) {
                                         pat_l = str_tolower_dup(pat);
                                         subj_l = str_tolower_dup(subject);
                                         pat_use = pat_l;
                                         subj_use = subj_l;
                                 }
-                                int m = sh->shopt_extglob ? sh_match_extglob(pat_use, q, subj_use)
+                                int m = sh->shopts.extglob ? sh_match_extglob(pat_use, q, subj_use)
                                                           : sh_match(pat_use, q, subj_use);
                                 if (sh->debug_case && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
@@ -3868,7 +3868,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 close(fds[0]);
                 dup2(fds[1], 1);
                 close(fds[1]);
-                if (!sh->shopt_inherit_errexit)
+                if (!sh->shopts.inherit_errexit)
                         sh->opts.errexit = 0;
                 sh->in_subshell++;
                 reset_subshell(sh);
@@ -4074,7 +4074,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                          * enabled later in the same input, and expansion
                          * still honors the runtime setting */
                         parser_init_at(&q, a, text + pos, len - pos, line, 1, &subs);
-                        parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
+                        parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
                         sh->ps.nest_max = q.nest_max;
                         q.braceexpand = sh->opts.braceexpand;
@@ -4120,7 +4120,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 parser p;
                 sub_cache subs = {0};
                 parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
-                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
+                parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
                 sh->ps.nest_max = p.nest_max;
                 p.braceexpand = sh->opts.braceexpand;
@@ -4289,7 +4289,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         volatile size_t used_last = 0;
         if (setjmp(f.jb) == 0) {
                 parser_init_pi(&q, a, pi, *pos, *line, 1, &subs);
-                parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
+                parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                 q.nest_max = nest_limit(sh);
                 sh->ps.nest_max = q.nest_max;
                 q.braceexpand = sh->opts.braceexpand;
@@ -4525,7 +4525,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
-             sh->opts.functrace || sh->shopt_extdebug)) {
+             sh->opts.functrace || sh->shopts.extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
                 sh->ts.in_trap = 0;
@@ -4555,7 +4555,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->spawn_ast = spawn_ast_subshell;
         sh->run_ast_capture = run_ast_capture;
         stinit(&sh->main_arena);
-        sh->shopt_globskipdots = 1; /* bash default */
+        sh->shopts.globskipdots = 1; /* bash default */
         sh->opts.braceexpand = 1;    /* bash default */
         sh->opts.hashall = 1;        /* bash default */
         shopt_init_defaults(sh);

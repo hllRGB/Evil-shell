@@ -56,7 +56,7 @@ static int repl(shell* nonnull sh)
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
                 p.no_error_output = 1; /* completeness probe */
-                parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
+                parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 int incomplete = p.lx.hd_incomplete ||
@@ -322,7 +322,7 @@ int main(int argc, char* nullable* nonnull argv)
                 sh.cf.argc = argc - i;
         }
 
-        if (sh.shopt_extdebug)
+        if (sh.shopts.extdebug)
                 sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
         if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
                 interactive = 1;

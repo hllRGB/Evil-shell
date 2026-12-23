@@ -331,7 +331,7 @@ static int regex_test(shell* nonnull sh, const char* nonnull subject, const char
 {
         char* nonnull re = regex_from_pattern(pat, q);
         regex_t rx;
-        int flags = REG_EXTENDED | (sh->shopt_nocasematch ? REG_ICASE : 0);
+        int flags = REG_EXTENDED | (sh->shopts.nocasematch ? REG_ICASE : 0);
         int r = regcomp(&rx, re, flags);
         if (r != 0) {
                 warnx_("[[: invalid regular expression `%s'", re);
@@ -627,7 +627,7 @@ static int cn_eval(cond_node* nonnull n, ectx* nonnull e)
                         char* nullable a_l = NULL;
                         const char* nonnull pu = pat;
                         const char* nonnull su = a;
-                        if (sh->shopt_nocasematch) {
+                        if (sh->shopts.nocasematch) {
                                 pat_l = str_tolower_dup(pat);
                                 a_l = str_tolower_dup(a);
                                 pu = pat_l;

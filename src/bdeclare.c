@@ -518,7 +518,7 @@ static int decl_parse_opts(shell* nonnull sh, int argc, char* nullable* nonnull 
         if (readonly_mode && !o->undo_ro)
                 o->set_mask |= V_READONLY;
 
-        if (local_mode && sh->shopt_localvar_inherit)
+        if (local_mode && sh->shopts.localvar_inherit)
                 o->inherit = 1;
 
         return 0;
@@ -573,7 +573,7 @@ static int decl_functions(shell* nonnull sh, int argc, char* nullable* nonnull a
                 if (o->func_name_only) {
                         if (o->print_mode)
                                 printf("declare -f %s\n", f->name);
-                        else if (sh->shopt_extdebug)
+                        else if (sh->shopts.extdebug)
                                 printf("%s %d %s\n", f->name, f->line, f->source);
                         else
                                 printf("%s\n", f->name);
@@ -963,7 +963,7 @@ static void unset_entry(shell* nonnull sh, const char* nonnull name, int mode_n)
                  * function's locals; for outer scopes it removes it unless
                  * localvar_unset is enabled */
                 if (s->parent && !mode_n &&
-                    (s == sh->function_scope || sh->shopt_localvar_unset)) {
+                    (s == sh->function_scope || sh->shopts.localvar_unset)) {
                         var_clear(vv);
                         vv->attrs = 0;
                 } else {
