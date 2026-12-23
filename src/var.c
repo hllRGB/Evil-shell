@@ -22,7 +22,7 @@ static var_sparse* nullable sparse_get(var* nonnull v, int create)
         return v->sparse;
 }
 
-static size_t sparse_slot(sparse_node* nullable* nonnull tab, size_t cap, intmax_t idx)
+static size_t sparse_slot(sparse_node * nullable * nonnull tab, size_t cap, intmax_t idx)
 {
         size_t i = (size_t)idx & (cap - 1);
         while (tab[i] && tab[i] != SP_TOMB) {
@@ -161,7 +161,7 @@ static sparse_node* nullable merge_sort_nodes(sparse_node* nullable head)
 {
         if (!head || !head->next)
                 return head;
-        sparse_node* nullable slow = head, * nullable fast = head->next;
+        sparse_node *nullable slow = head, *nullable fast = head->next;
         while (fast && fast->next) {
                 slow = slow->next;
                 fast = fast->next->next;
@@ -195,7 +195,7 @@ static void sparse_flush(var* nonnull v)
         sparse_node* nullable p = merge_sort_nodes(sp->pending_head);
         sp->pending_head = NULL;
         sparse_node* nullable m = sp->main_head;
-        sparse_node* nullable head = NULL, * nullable tail = NULL;
+        sparse_node *nullable head = NULL, *nullable tail = NULL;
         while (m || p) {
                 sparse_node* nullable nd;
                 if (p && (!m || p->idx < m->idx)) {
@@ -380,9 +380,9 @@ var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name)
  * A reference target that already has a subscript while the caller gave
  * one too is invalid: *CONFLICT is set and NULL returned. */
 static var* nullable nameref_walk(var_scope* nullable s, const char* nonnull name,
-                                 const char* nullable sub,
-                                 char* nullable* nullable sub_out,
-                                 char* nullable* nullable name_out, int* nullable conflict)
+                                  const char* nullable sub,
+                                  char* nullable* nullable sub_out,
+                                  char* nullable* nullable name_out, int* nullable conflict)
 {
         char* nonnull cur_name = xstrdup(name);
         char* nullable cur_sub = sub ? xstrdup(sub) : NULL;
@@ -639,10 +639,10 @@ void var_attr_letters(int attrs, char* nonnull buf, size_t n)
         size_t k = 0;
         if (n == 0)
                 return;
-#define ATTR_PUT(ch)                                                           \
-        do {                                                                   \
-                if (k + 1 < n)                                                 \
-                        buf[k++] = (ch);                                       \
+#define ATTR_PUT(ch)                     \
+        do {                             \
+                if (k + 1 < n)           \
+                        buf[k++] = (ch); \
         } while (0)
         if (attrs & V_ARRAY)
                 ATTR_PUT('a');

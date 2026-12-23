@@ -5,11 +5,11 @@
 #include "util.h"
 
 typedef struct word {
-        char* nonnull text;                  /* raw text, quotes preserved */
-        struct word* nullable alt_next;       /* brace-expanded alternatives (parse time) */
-        struct word_part* nullable parts;     /* compiled word IR */
-        struct word* nullable assign_rhs;     /* compiled RHS for a prefix assignment */
-        unsigned explicit_empty : 1; /* "" / '' produced an empty field */
+        char* nonnull text;               /* raw text, quotes preserved */
+        struct word* nullable alt_next;   /* brace-expanded alternatives (parse time) */
+        struct word_part* nullable parts; /* compiled word IR */
+        struct word* nullable assign_rhs; /* compiled RHS for a prefix assignment */
+        unsigned explicit_empty : 1;      /* "" / '' produced an empty field */
 } word;
 
 /* ---- word IR (compiled at parse time) ---- */
@@ -38,14 +38,14 @@ typedef struct word_part {
                 struct {
                         char* nonnull text; /* ${...} inner text (or name for $x) */
                         size_t len;
-                        char* nonnull name;      /* parsed variable name */
-                        char* nullable sub;       /* raw subscript or NULL */
-                        size_t op_start; /* operator offset in text */
+                        char* nonnull name; /* parsed variable name */
+                        char* nullable sub; /* raw subscript or NULL */
+                        size_t op_start;    /* operator offset in text */
                         size_t arg_start;
                         struct word* nullable argword;  /* compiled operator argument */
                         struct word* nullable replword; /* compiled replacement (/ ops) */
-                        unsigned length : 1;   /* ${#...} */
-                        unsigned indirect : 1; /* ${!...} */
+                        unsigned length : 1;            /* ${#...} */
+                        unsigned indirect : 1;          /* ${!...} */
                 } param;
                 struct {
                         char* nonnull text; /* $((...)) inner text */
@@ -87,7 +87,7 @@ typedef struct cond_node {
         cond_type type;
         union {
                 struct {
-                        struct cond_node* nonnull* nonnull v;
+                        struct cond_node * nonnull * nonnull v;
                         size_t n;
                 } chain;
                 struct {
@@ -124,7 +124,7 @@ typedef enum {
 
 typedef struct redirect {
         redir_type type;
-        int fd;                  /* explicit fd or -1 */
+        int fd;                   /* explicit fd or -1 */
         char* nullable fd_var;    /* {varname}> : allocate fd and assign it */
         word* nonnull target;     /* file/dup/heredoc delimiter */
         char* nullable hdoc_body; /* raw heredoc body (parser fills) */
@@ -189,26 +189,26 @@ typedef struct command command;
 struct command {
         cmd_type type;
         int line;
-        unsigned top_list : 1;  /* direct child of the script's top-level list */
-        unsigned assign_ok : 1; /* literal command word is an assignment builtin */
+        unsigned top_list : 1;     /* direct child of the script's top-level list */
+        unsigned assign_ok : 1;    /* literal command word is an assignment builtin */
         redirect* nullable redirs; /* compound command redirections */
         union {
                 struct {
                         elem* nullable elems;
                 } simple;
                 struct {
-                        command* nonnull* nonnull cmds;
+                        command * nonnull * nonnull cmds;
                         int n;
                         unsigned char* nonnull pipe_amp; /* n-1 flags */
                         int negate;
                 } pipeline;
                 struct {
-                        command* nonnull* nonnull cmds;
+                        command * nonnull * nonnull cmds;
                         andor_type* nonnull ops; /* n-1 operators */
                         size_t n;
                 } andor;
                 struct {
-                        command* nonnull* nonnull cmds;
+                        command * nonnull * nonnull cmds;
                         conn_type* nonnull conns; /* n connectors (the last may be &) */
                         size_t n;
                 } list;
@@ -248,8 +248,8 @@ struct command {
                         char* nonnull text;
                 } arith;
                 struct {
-                        char* nonnull text;           /* raw text (fallback / display) */
-                        cond_node* nullable expr;     /* parsed IR, NULL when malformed */
+                        char* nonnull text;       /* raw text (fallback / display) */
+                        cond_node* nullable expr; /* parsed IR, NULL when malformed */
                 } cond;
                 struct {
                         command* nullable cmd;

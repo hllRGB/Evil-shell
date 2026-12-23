@@ -91,8 +91,8 @@ typedef struct token {
 
 typedef struct heredoc_spec {
         char* nonnull delim; /* quote-removed delimiter (arena) */
-        int quoted;  /* delimiter was quoted -> no expansion */
-        int strip;   /* <<- */
+        int quoted;          /* delimiter was quoted -> no expansion */
+        int strip;           /* <<- */
         char* nullable body; /* raw body (arena), filled at newline */
 } heredoc_spec;
 
@@ -223,13 +223,13 @@ typedef struct parser {
         int no_error_output; /* speculative parse: record, do not print */
         int line;
         int braceexpand;
-        redirect* nullable* nullable hdq;
+        redirect * nullable * nullable hdq;
         size_t hdq_len;
         size_t hdq_cap;
-        int depth;             /* current compound nesting */
-        int nest_max;          /* EVIL_NEST_MAX, default 5000 */
-        token_mask lexer_mask; /* tokens the caller accepts */
-        token_mask term_mask;  /* tokens that end the current construct */
+        int depth;                /* current compound nesting */
+        int nest_max;             /* EVIL_NEST_MAX, default 5000 */
+        token_mask lexer_mask;    /* tokens the caller accepts */
+        token_mask term_mask;     /* tokens that end the current construct */
         sub_cache* nullable subs; /* shared, owned by the outermost parse */
 
         /* alias expansion */

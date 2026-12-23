@@ -179,13 +179,12 @@ static int pattern_match(shell* nonnull sh, const char* nonnull pat, const unsig
         return sh_match(pat, q, str);
 }
 
-
 /* ================= pval ================= */
 
 typedef struct pval {
         char* nonnull* nullable v;
         intmax_t* nullable idx; /* index of each element (arrays) */
-        int indexed;   /* idx carries array indices */
+        int indexed;            /* idx carries array indices */
         size_t n;
         size_t cap;
 } pval;
@@ -643,7 +642,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
 static int match_exact(shell* nonnull sh, const char* nonnull pat, const unsigned char* nonnull q, const char* nonnull s, size_t n)
 {
         return sh->shopts.extglob ? sh_match_extglob_n(pat, q, s, n)
-                                 : sh_match_n(pat, q, s, n);
+                                  : sh_match_n(pat, q, s, n);
 }
 
 /* index of OFF in the boundary table, SIZE_MAX if it is not a boundary */
@@ -1541,7 +1540,8 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 for (size_t k = 0; k < v->n; k++) {
                         char* nonnull s = v->v[k];
                         char* nullable ns = NULL;
-                        switch (op[1]) {                        case 'Q': {
+                        switch (op[1]) {
+                        case 'Q': {
                                 int ctrl = 0;
                                 for (const char* nonnull sp = s; *sp; sp++)
                                         if ((unsigned char)*sp < 0x20 || *sp == 0x7f) {
@@ -2195,12 +2195,12 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
                         for (char* nonnull z = ln; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
                         m = sh->shopts.extglob ? sh_match_extglob(lc, cq, ln)
-                                              : sh_match(lc, cq, ln);
+                                               : sh_match(lc, cq, ln);
                         free(lc);
                         free(ln);
                 } else {
                         m = sh->shopts.extglob ? sh_match_extglob(comp, cq, nm)
-                                              : sh_match(comp, cq, nm);
+                                               : sh_match(comp, cq, nm);
                 }
                 if (!m)
                         continue;
@@ -2410,7 +2410,7 @@ static void expand_tilde_part(expctx* nonnull e, const char* nonnull text)
 }
 
 /* $(<file): bash reads the file without running a subshell */
-static int ast_is_input_redirect(command* nullable ast, word* nonnull* nonnull target)
+static int ast_is_input_redirect(command* nullable ast, word * nonnull * nonnull target)
 {
         if (!ast || ast->type != CMD_SIMPLE)
                 return 0;
@@ -2501,7 +2501,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                 break;
                         }
                         char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
-                                                             : xstrdup("");
+                                                                    : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
                         if (e->sh->subst_status >= 0)
@@ -2514,7 +2514,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                 }
                 case WE_BACKTICK: {
                         char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
-                                                             : xstrdup("");
+                                                                    : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
                         if (e->sh->subst_status >= 0)
@@ -2532,7 +2532,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                 int child_out = parts->u.procsub.direction ? -1 : fds[1];
                                 if (e->sh->hooks.spawn_ast) {
                                         pid_t cpid = e->sh->hooks.spawn_ast(e->sh, parts->u.procsub.ast,
-                                                                      child_in, child_out);
+                                                                            child_in, child_out);
                                         if (cpid > 0)
                                                 e->sh->last_bg_pid = cpid; /* $! */
                                 }

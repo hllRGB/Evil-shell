@@ -278,7 +278,7 @@ static int apply_attrs(shell* nonnull sh, var* nonnull v, int set_mask, int clea
 }
 
 static var* nullable declare_target(shell* nonnull sh, const char* nonnull name,
-                                    var_scope* nullable* nonnull scope_out,
+                                    var_scope * nullable * nonnull scope_out,
                                     int global, int create, int raw, int create_global)
 {
         var_scope* nullable scope = NULL;
@@ -343,7 +343,7 @@ static int split_assign(const char* nonnull arg, char* nonnull* nonnull name_out
         while (isalnum((unsigned char)*s) || *s == '_')
                 s++;
         const char* nonnull name_end = s;
-        const char* nullable sub_s = NULL, * nullable sub_e = NULL;
+        const char *nullable sub_s = NULL, *nullable sub_e = NULL;
         if (*s == '[') {
                 int depth = 0;
                 sub_s = s + 1;
@@ -664,7 +664,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                         free(nm);
                         continue;
                 }
-                char* nullable name = NULL, * nullable sub = NULL;
+                char *nullable name = NULL, *nullable sub = NULL;
                 const char* nullable val = NULL;
                 int append = 0;
                 var_scope* nullable scope = NULL;
@@ -1021,10 +1021,7 @@ int bi_unset(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 1;
                         continue;
                 }
-                if (!mode_f && !sub && (!strcmp(name, "UID") || !strcmp(name, "EUID") ||
-                                        !strcmp(name, "PPID") || !strcmp(name, "BASH_VERSINFO") ||
-                                        !strcmp(name, "SHELLOPTS") || !strcmp(name, "BASHOPTS") ||
-                                        sh_restricted_name(sh, name))) {
+                if (!mode_f && !sub && (!strcmp(name, "UID") || !strcmp(name, "EUID") || !strcmp(name, "PPID") || !strcmp(name, "BASH_VERSINFO") || !strcmp(name, "SHELLOPTS") || !strcmp(name, "BASHOPTS") || sh_restricted_name(sh, name))) {
                         warnx_("%s: cannot unset: readonly variable", name);
                         status = 1;
                         continue;

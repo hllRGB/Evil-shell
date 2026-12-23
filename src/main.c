@@ -11,7 +11,6 @@
 #include <readline/readline.h>
 #endif
 
-
 static int repl(shell* nonnull sh)
 {
         strbuf pending;
@@ -22,7 +21,7 @@ static int repl(shell* nonnull sh)
 #endif
         for (;;) {
                 const char* nullable raw = pending.len ? var_get_str(sh->scope, "PS2")
-                                              : var_get_str(sh->scope, "PS1");
+                                                       : var_get_str(sh->scope, "PS1");
                 if (!raw)
                         raw = pending.len ? "> " : "$ ";
                 char* nonnull prompt = sh_prompt_expand(sh, raw);
@@ -279,7 +278,7 @@ int main(int argc, char* nullable* nonnull argv)
                                         sh_run_builtin_argv(&sh, 3, setargs);
                                 } else {
                                         char* nullable shargs[3] = {(char*)"shopt", (char*)(on ? "-s" : "-u"),
-                                                           optname};
+                                                                    optname};
                                         sh_run_builtin_argv(&sh, 3, shargs);
                                 }
                                 continue;

@@ -449,7 +449,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
         /* direction comes from from/to; magnitude from |step| */
         /* magnitude of step without overflowing on LLONG_MIN */
         unsigned long long umag = step < 0 ? (unsigned long long)(-(step + 1)) + 1
-                                          : (unsigned long long)step;
+                                           : (unsigned long long)step;
         if (umag == 0)
                 return NULL;
         int up = to >= from;

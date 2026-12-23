@@ -53,10 +53,10 @@ const char* nonnull scan_skip_dq(const char* nonnull p, const char* nullable end
 const char* nonnull scan_skip_bt(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end,
-                                   int open, int close);
+                                    int open, int close);
 /* comments: '#' starts a comment inside ( ) groups (command substitutions) */
 const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end,
-                                      int open, int close, int comments);
+                                       int open, int close, int comments);
 /* find the closing `))` of an arithmetic context starting at p (after `((`) */
 const char* nullable scan_dparen_end(const char* nonnull p, const char* nonnull end);
 

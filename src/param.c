@@ -46,7 +46,7 @@ void sh_param_parse(const char* nonnull s, size_t n, SH_PARAM_REF* nonnull r)
                         }
                         if (s[j] == '\'' || s[j] == '"') {
                                 const char* nonnull q = (s[j] == '\'') ? scan_skip_sq(s + j, s + n)
-                                                               : scan_skip_dq(s + j, s + n);
+                                                                       : scan_skip_dq(s + j, s + n);
                                 j = (size_t)(q - s);
                                 continue;
                         }

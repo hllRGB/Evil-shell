@@ -4,7 +4,7 @@
 #include <errno.h>
 #include <unistd.h>
 
-void input_push_string(input_source* nullable* nonnull stack, const char* nonnull text,
+void input_push_string(input_source * nullable * nonnull stack, const char* nonnull text,
                        size_t len)
 {
         input_source* nonnull s = xcalloc(1, sizeof(*s));
@@ -15,7 +15,7 @@ void input_push_string(input_source* nullable* nonnull stack, const char* nonnul
         *stack = s;
 }
 
-void input_push_fd(input_source* nullable* nonnull stack, int fd)
+void input_push_fd(input_source * nullable * nonnull stack, int fd)
 {
         input_source* nonnull s = xcalloc(1, sizeof(*s));
         s->kind = INPUT_FD;
@@ -35,7 +35,7 @@ void input_push_fd(input_source* nullable* nonnull stack, int fd)
         *stack = s;
 }
 
-void input_pop(input_source* nullable* nonnull stack)
+void input_pop(input_source * nullable * nonnull stack)
 {
         if (!*stack)
                 return;
@@ -46,7 +46,7 @@ void input_pop(input_source* nullable* nonnull stack)
         *stack = next;
 }
 
-void input_free(input_source* nullable* nonnull stack)
+void input_free(input_source * nullable * nonnull stack)
 {
         while (*stack)
                 input_pop(stack);
@@ -84,7 +84,7 @@ static ssize_t fd_getline(input_source* nonnull s, strbuf* nonnull out)
         return got ? (ssize_t)got : -1;
 }
 
-ssize_t input_getline_until(input_source* nullable* nonnull stack,
+ssize_t input_getline_until(input_source * nullable * nonnull stack,
                             input_source* nullable limit, strbuf* nonnull out)
 {
         for (;;) {

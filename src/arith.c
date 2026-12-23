@@ -381,7 +381,7 @@ static aval a_primary(ap* nonnull a)
                  * exists (bash) */
                 if (!has_sub && !strcmp(name, "LINENO")) {
                         r.val = a->sh->ps.trap_lineno > 0 ? a->sh->ps.trap_lineno
-                                                       : a->sh->ps.current_line;
+                                                          : a->sh->ps.current_line;
                         return r;
                 }
                 var* nullable v = var_find(a->sh->scope, name);

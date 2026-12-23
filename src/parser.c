@@ -1293,7 +1293,7 @@ static word* nullable new_word_braced(parser* nonnull p, const char* nonnull tex
                 return compile_word(p, text, tlen, wflags);
         size_t n = 0;
         char* nonnull* nonnull alts = brace_expand(p->a, text, tlen, &n);
-        word *nullable head = NULL, *nullable* nonnull tail = &head;
+        word *nullable head = NULL, *nullable *nonnull tail = &head;
         for (size_t i = 0; i < n; i++) {
                 word* nonnull w = compile_word(p, alts[i], strlen(alts[i]), wflags);
                 *tail = w;
@@ -1316,7 +1316,7 @@ static word_list* nonnull new_word_list(parser* nonnull p, word* nonnull w)
         return wl;
 }
 
-static command* nonnull new_pipeline(parser* nonnull p, command* nonnull* nonnull cmds, int n, unsigned char* nonnull amp, int negate)
+static command* nonnull new_pipeline(parser* nonnull p, command * nonnull * nonnull cmds, int n, unsigned char* nonnull amp, int negate)
 {
         command* nonnull c = new_cmd(p, CMD_PIPELINE);
         c->u.pipeline.cmds = cmds;
@@ -1326,7 +1326,7 @@ static command* nonnull new_pipeline(parser* nonnull p, command* nonnull* nonnul
         return c;
 }
 
-static command* nonnull new_andor(parser* nonnull p, command* nonnull* nonnull cmds, andor_type* nonnull ops, size_t n)
+static command* nonnull new_andor(parser* nonnull p, command * nonnull * nonnull cmds, andor_type* nonnull ops, size_t n)
 {
         command* nonnull c = new_cmd(p, CMD_ANDOR);
         c->u.andor.cmds = arena_alloc(p->a, n * sizeof(*cmds));
@@ -1337,7 +1337,7 @@ static command* nonnull new_andor(parser* nonnull p, command* nonnull* nonnull c
         return c;
 }
 
-static command* nonnull new_list(parser* nonnull p, command* nonnull* nonnull cmds, conn_type* nonnull conns, size_t n)
+static command* nonnull new_list(parser* nonnull p, command * nonnull * nonnull cmds, conn_type* nonnull conns, size_t n)
 {
         command* nonnull c = new_cmd(p, CMD_LIST);
         c->u.list.cmds = arena_alloc(p->a, n * sizeof(*cmds));
@@ -1365,7 +1365,7 @@ static command* nonnull parse_command(parser* nonnull p);
 static command* nonnull parse_command_impl(parser* nonnull p);
 static command* nonnull parse_simple_command(parser* nonnull p);
 static redirect* nonnull parse_redirect(parser* nonnull p);
-static void append_braced_words(parser* nonnull p, word_list* nullable* nonnull* nonnull tailp, const char* nonnull text, int wflags);
+static void append_braced_words(parser* nonnull p, word_list * nullable * nonnull * nonnull tailp, const char* nonnull text, int wflags);
 static void parse_trailing_redirects(parser* nonnull p, command* nonnull c);
 
 /* ---------- redirects ---------- */
@@ -1701,7 +1701,7 @@ static command* nonnull parse_loop(parser* nonnull p, int until)
 
 static word_list* nullable parse_word_items(parser* nonnull p)
 {
-        word_list *nullable head = NULL, *nullable* nonnull tail = &head;
+        word_list *nullable head = NULL, *nullable *nonnull tail = &head;
         while (p->tok.type == TOK_WORD) {
                 append_braced_words(p, &tail, p->tok.text, WCF_PROCSUB | WCF_TILDE);
                 advance(p);
@@ -1832,7 +1832,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
         }
         if (p->tok.type == TOK_LPAREN)
                 advance(p); /* optional leading ( */
-        word_list *nullable head = NULL, *nullable* nonnull tail = &head;
+        word_list *nullable head = NULL, *nullable *nonnull tail = &head;
         for (;;) {
                 if (p->tok.type != TOK_WORD)
                         perror_tok(p, &p->tok, "expected case pattern");
@@ -1878,7 +1878,7 @@ static command* nonnull parse_case(parser* nonnull p)
         p->lexer_mask = subj_lex;
         p->term_mask = subj_term;
 
-        case_clause *nullable head = NULL, *nullable* nonnull tail = &head;
+        case_clause *nullable head = NULL, *nullable *nonnull tail = &head;
         token_mask stopt = TOK_DSEMI | TOK_SEMI_AND | TOK_DSEMI_AND;
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
@@ -2419,7 +2419,7 @@ static const char* nullable word_assignment_eq(const char* nonnull s)
 }
 
 /* append each brace alternative as its own word_list node */
-static void append_braced_words(parser* nonnull p, word_list* nullable* nonnull* nonnull tailp, const char* nonnull text, int wflags)
+static void append_braced_words(parser* nonnull p, word_list * nullable * nonnull * nonnull tailp, const char* nonnull text, int wflags)
 {
         word* nullable chain = new_word_braced(p, text, wflags);
         while (chain) {
@@ -2447,7 +2447,7 @@ static elem* nonnull parse_array_assign(parser* nonnull p)
         }
         advance(p); /* word */
         advance(p); /* ( */
-        word_list *nullable vals = NULL, *nullable* nonnull tail = &vals;
+        word_list *nullable vals = NULL, *nullable *nonnull tail = &vals;
         while (p->tok.type != TOK_RPAREN) {
                 if (p->tok.type == TOK_EOF)
                         perror_tok(p, &p->tok, "unexpected end of file in array assignment");
@@ -2490,7 +2490,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                         TOK_DLESSDASH | TOK_TLESS | TOK_CLOBBER |
                         TOK_AMP_GREAT | TOK_AMP_DGREAT;
         p->term_mask = 0;
-        elem *nullable head = NULL, *nullable* nonnull tail = &head;
+        elem *nullable head = NULL, *nullable *nonnull tail = &head;
         int have_cmd = 0;
         const char* nullable cmdtext = NULL;
         command* nonnull c = new_cmd(p, CMD_SIMPLE);
@@ -2574,7 +2574,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
 typedef struct cwctx {
         parser* nonnull p;
         word* nonnull w;
-        word_part* nullable* nonnull tail;
+        word_part * nullable * nonnull tail;
         strbuf lit;
         int lit_quoted;
         int in_dq;
@@ -2701,7 +2701,7 @@ static void sub_cache_add(parser* nonnull p, const char* nonnull at, const char*
 
 /* linear scan: fine for normal input. Deep nesting makes this O(n^2);
  * switch to a pointer hash if that ever shows up in profiles. */
-static int sub_cache_find(parser* nonnull p, const char* nonnull at, unsigned kind, command* nullable* nonnull ast,
+static int sub_cache_find(parser* nonnull p, const char* nonnull at, unsigned kind, command * nullable * nonnull ast,
                           const char* nonnull* nonnull end)
 {
         sub_cache* nullable sc = p->subs;
@@ -2737,7 +2737,7 @@ static int sub_parse_result(const parser* nonnull sp)
  * parser. On failure the arena is rewound to the checkpoint, so the caller
  * can fall back to raw text. */
 static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
-                         size_t* nonnull close_out, int script_mode, command* nullable* nonnull ast_out)
+                         size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
@@ -2787,7 +2787,7 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
 
 /* parse a ${ command; } funsub body; stops at the closing } */
 static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
-                                size_t* nonnull close_out, command* nullable* nonnull ast_out)
+                                size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
@@ -2823,7 +2823,7 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
 /* live-input variant of parse_sub_ast for the boundary scan: the nested
  * parser shares P's buffer, so a refill inside it is visible to P too. */
 static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
-                              size_t* nonnull close_out, command* nullable* nonnull ast_out)
+                              size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
@@ -2889,7 +2889,7 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
 /* lexer hook: same for the ${ command; } form */
 /* live-input variant of parse_sub_ast_funsub for the boundary scan */
 static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
-                                    size_t* nonnull close_out, command* nullable* nonnull ast_out)
+                                     size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
@@ -3481,7 +3481,7 @@ void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*n
 }
 
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text, size_t len, int extglob,
-                                 int flags, int* nonnull ok)
+                                          int flags, int* nonnull ok)
 {
         arena_checkpoint cp = arena_save(a);
         sub_cache subs = {0};

@@ -17,9 +17,9 @@ typedef struct cctx {
         int nl; /* a newline was skipped before the current token */
         int regex_next;
         int pattern_next;
-        int extglob;          /* parse-time shopt extglob */
-        int cond_mode;        /* a bare ]] token ends the expression */
-        int hit_end;          /* the last CT_END came from physical EOF, not ]] */
+        int extglob;                  /* parse-time shopt extglob */
+        int cond_mode;                /* a bare ]] token ends the expression */
+        int hit_end;                  /* the last CT_END came from physical EOF, not ]] */
         cond_word_fn nonnull compile; /* raw operand -> word IR */
         void* nullable owner;
         int error;        /* regex error: [[ ]] returns 2 */
@@ -362,7 +362,7 @@ static int is_unary_op(const char* nonnull s, size_t n)
 static int is_binary_op(const char* nonnull s, size_t n)
 {
         static const char* nullable const ops[] = {"==", "=", "!=", "<", ">", "=~", "-eq", "-ne",
-                                          "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", NULL};
+                                                   "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", NULL};
         for (int i = 0; ops[i]; i++)
                 if (strlen(ops[i]) == n && !strncmp(ops[i], s, n))
                         return 1;
@@ -372,7 +372,7 @@ static int is_binary_op(const char* nonnull s, size_t n)
 /* ---------------- parse: text -> IR ---------------- */
 
 typedef struct nodevec {
-        cond_node* nonnull* nullable v;
+        cond_node * nonnull * nullable v;
         size_t n;
         size_t cap;
 } nodevec;
@@ -442,14 +442,14 @@ static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
         }
         if (c->type != CT_WORD)
                 return cp_error(c);
-        const char* nonnull a_s = c->ts, * nonnull a_e = c->te;
+        const char *nonnull a_s = c->ts, *nonnull a_e = c->te;
         c_next(c);
         /* bash checks a unary operator before treating the token as the
          * left side of a binary one: [[ -f == ]] is -f with argument == */
         if (is_unary_op(a_s, (size_t)(a_e - a_s))) {
                 if (c->type != CT_WORD)
                         return cp_error(c);
-                const char* nonnull g_s = c->ts, * nonnull g_e = c->te;
+                const char *nonnull g_s = c->ts, *nonnull g_e = c->te;
                 c_next(c);
                 cond_node* nonnull n = cn_new(a, COND_UNARY);
                 n->u.unary.op = span_dup(a, a_s, a_e);
@@ -459,7 +459,7 @@ static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
         if (c->type == CT_WORD && is_binary_op(c->ts, (size_t)(c->te - c->ts))) {
                 if (c->nl)
                         return cp_error(c);
-                const char* nonnull o_s = c->ts, * nonnull o_e = c->te;
+                const char *nonnull o_s = c->ts, *nonnull o_e = c->te;
                 size_t olen = (size_t)(o_e - o_s);
                 if (olen == 2 && !strncmp(o_s, "=~", 2))
                         c->regex_next = 1; /* regexp word rules for the rhs */
@@ -469,7 +469,7 @@ static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
                 c_next(c);
                 if (c->type != CT_WORD || c->nl)
                         return cp_error(c);
-                const char* nonnull b_s = c->ts, * nonnull b_e = c->te;
+                const char *nonnull b_s = c->ts, *nonnull b_e = c->te;
                 c_next(c);
                 cond_node* nonnull n = cn_new(a, COND_BINARY);
                 n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
@@ -482,7 +482,7 @@ static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
                 c_next(c);
                 if (c->type != CT_WORD)
                         return cp_error(c);
-                const char* nonnull b_s = c->ts, * nonnull b_e = c->te;
+                const char *nonnull b_s = c->ts, *nonnull b_e = c->te;
                 c_next(c);
                 cond_node* nonnull n = cn_new(a, COND_BINARY);
                 n->u.binary.lhs = c->compile(c->owner, a_s, (size_t)(a_e - a_s));
@@ -554,8 +554,8 @@ static cond_node* nullable cp_or(cctx* nonnull c, arena* nonnull a)
 }
 
 cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start, const char* nonnull end, int extglob,
-                      cond_word_fn nonnull compile, void* nullable owner, const char* nonnull* nonnull next,
-                      const char* nonnull* nonnull err)
+                               cond_word_fn nonnull compile, void* nullable owner, const char* nonnull* nonnull next,
+                               const char* nonnull* nonnull err)
 {
         cctx c;
         memset(&c, 0, sizeof(c));

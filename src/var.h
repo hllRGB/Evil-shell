@@ -34,7 +34,7 @@ typedef struct sparse_node {
 /* sparse tail of an indexed array: hash for access, sorted list for
  * iteration, pending list merged lazily */
 typedef struct var_sparse {
-        sparse_node* nullable* nullable hash; /* open addressing, tombstoned */
+        sparse_node * nullable * nullable hash; /* open addressing, tombstoned */
         size_t cap;
         size_t used;
         size_t count;
@@ -47,8 +47,8 @@ typedef struct var_sparse {
 
 typedef struct var {
         char* nonnull name;
-        char* nullable value;            /* scalar */
-        char* nullable* nullable array;  /* indexed array, dense prefix, NULL entries = unset */
+        char* nullable value;           /* scalar */
+        char* nullable* nullable array; /* indexed array, dense prefix, NULL entries = unset */
         size_t array_len;
         var_sparse* nullable sparse; /* indices >= V_DENSE_MAX */
         assoc_kv* nullable assoc;    /* associative array */
@@ -61,7 +61,7 @@ typedef struct var {
 } var;
 
 typedef struct var_scope {
-        var* nullable* nonnull buckets;
+        var * nullable * nonnull buckets;
         size_t nbuckets;
         size_t count;
         struct var_scope* nullable parent;

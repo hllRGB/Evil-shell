@@ -97,7 +97,7 @@ const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable 
 }
 
 const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end, int open, int close,
-                               int comments)
+                                       int comments)
 {
         end = to_end(p, end);
         const char* nonnull begin = p;
