@@ -8,6 +8,11 @@
 # local design notes
 /design/
 
+# generated benchmark inputs and results
+/bench/workloads/parse_noop.sh
+/bench/workloads/data.txt
+/bench/results/
+
 # object files
 *.o
 

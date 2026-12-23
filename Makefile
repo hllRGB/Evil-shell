@@ -2,7 +2,7 @@
 
 CLANG := $(shell command -v clang)
 
-.PHONY: dev release staticrelease san test test-san test-leak scan format clean oils
+.PHONY: dev release staticrelease san test test-san test-leak scan format clean oils pgo autofdo bench
 
 dev:
 	cmake --preset dev
@@ -58,6 +58,72 @@ oils:
 	cmake --preset release -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset release
 	cmake --build --preset release --target check-oils
+
+# profile-guided build: train on the test suites, then rebuild with the profile
+PGO_DIR := build/pgo
+PGO_PROF := $(PGO_DIR)/evil.profdata
+PGO_OPT := -O3 -flto=full -march=native -fno-omit-frame-pointer
+
+pgo:
+	rm -rf $(PGO_DIR)
+	mkdir -p $(PGO_DIR)/profraw $(PGO_DIR)/tmp
+	cmake -S . -B $(PGO_DIR)/gen -G Ninja -DCMAKE_C_COMPILER=$(CLANG) \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_C_FLAGS="-std=gnu23 $(PGO_OPT) -fprofile-instr-generate" \
+	  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full -fprofile-instr-generate"
+	cmake --build $(PGO_DIR)/gen
+	for t in tests/t_*.sh; do \
+	  TMPDIR=$(CURDIR)/$(PGO_DIR)/tmp \
+	  LLVM_PROFILE_FILE=$(CURDIR)/$(PGO_DIR)/profraw/$$(basename $$t).profraw \
+	    $(PGO_DIR)/gen/evil $$t >> $(PGO_DIR)/train.log 2>&1 || true; \
+	done
+	bench/gen.sh
+	for w in bench/workloads/*.sh; do \
+	  TMPDIR=$(CURDIR)/$(PGO_DIR)/tmp \
+	  LLVM_PROFILE_FILE=$(CURDIR)/$(PGO_DIR)/profraw/bench-$$(basename $$w).profraw \
+	    $(PGO_DIR)/gen/evil $$w >> $(PGO_DIR)/train.log 2>&1 || true; \
+	done
+	llvm-profdata merge -o $(PGO_PROF) $(PGO_DIR)/profraw/*.profraw
+	cmake -S . -B $(PGO_DIR)/use -G Ninja -DCMAKE_C_COMPILER=$(CLANG) \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_C_FLAGS="-std=gnu23 $(PGO_OPT) -fprofile-instr-use=$(CURDIR)/$(PGO_PROF)" \
+	  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full -fprofile-instr-use=$(CURDIR)/$(PGO_PROF)"
+	cmake --build $(PGO_DIR)/use
+	@echo "PGO binary: $(PGO_DIR)/use/evil"
+
+# AutoFDO: sample the training runs with perf, convert with llvm-profgen
+AUTOFDO_DIR := build/autofdo
+AUTOFDO_PROF := $(AUTOFDO_DIR)/evil.afdo
+
+autofdo:
+	rm -rf $(AUTOFDO_DIR)
+	mkdir -p $(AUTOFDO_DIR)/tmp
+	cmake -S . -B $(AUTOFDO_DIR)/gen -G Ninja -DCMAKE_C_COMPILER=$(CLANG) \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_C_FLAGS="-std=gnu23 $(PGO_OPT) -g" \
+	  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full"
+	cmake --build $(AUTOFDO_DIR)/gen
+	bench/gen.sh
+	perf record -q -o $(AUTOFDO_DIR)/perf.data -e cycles:u -b -- \
+	  bash -c 'for t in tests/t_*.sh; do \
+	    TMPDIR=$(CURDIR)/$(AUTOFDO_DIR)/tmp $(CURDIR)/$(AUTOFDO_DIR)/gen/evil $$t; \
+	  done; \
+	  for w in bench/workloads/*.sh; do \
+	    TMPDIR=$(CURDIR)/$(AUTOFDO_DIR)/tmp $(CURDIR)/$(AUTOFDO_DIR)/gen/evil $$w; \
+	  done' >> $(AUTOFDO_DIR)/train.log 2>&1
+	llvm-profgen --binary=$(CURDIR)/$(AUTOFDO_DIR)/gen/evil \
+	  --perfdata=$(CURDIR)/$(AUTOFDO_DIR)/perf.data \
+	  --output=$(CURDIR)/$(AUTOFDO_PROF)
+	cmake -S . -B $(AUTOFDO_DIR)/use -G Ninja -DCMAKE_C_COMPILER=$(CLANG) \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_C_FLAGS="-std=gnu23 $(PGO_OPT) -fauto-profile=$(CURDIR)/$(AUTOFDO_PROF)" \
+	  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full -fauto-profile=$(CURDIR)/$(AUTOFDO_PROF)"
+	cmake --build $(AUTOFDO_DIR)/use
+	@echo "AutoFDO binary: $(AUTOFDO_DIR)/use/evil"
+
+# benchmark the current release build against bash (see bench/bench.py)
+bench: release
+	@python3 bench/bench.py
 
 format:
 	cmake --preset dev
