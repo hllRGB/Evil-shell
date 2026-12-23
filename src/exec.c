@@ -2332,6 +2332,8 @@ void sh_run_pending_traps(shell* nonnull sh)
                 sh->ts.signal_pending[sig] = 0;
                 const char* nullable action = sh_get_trap(sh, sig);
                 if (!action || !*action || action[0] == '-') {
+                        if (sig == SIGCHLD)
+                                continue; /* drives reaping, never terminates */
                         if (sh->ts.exit_trap_armed && (!action || action[0] == '-')) {
                                 sh_run_exit_trap(sh);
                                 /* re-raise with the default action */

@@ -510,6 +510,9 @@ echo "== wait: repeated pid and -n ids =="
 ( (exit 3) & p=$!; wait $p; echo "1:$?"; wait $p; echo "2:$?"; (exit 4) & q=$!; wait $q; echo "3:$?"; wait $p; echo "4:$?" )
 ( sleep 0.05 & a=$!; sleep 0.01 & b=$!; wait -n $a; echo "n=$?"; wait $b; echo "b=$?"; wait $a; echo "a=$?" )
 
+echo "== EXIT trap does not fire from SIGCHLD =="
+( trap 'echo exit-trap' EXIT; /bin/true; echo "after=$?" )
+
 echo "== wait: invalid arguments =="
 ( wait bad; echo "st=$?" )
 ( wait 999999; echo "st=$?" )
