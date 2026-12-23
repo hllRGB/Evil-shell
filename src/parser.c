@@ -760,6 +760,7 @@ static void next_token(parser* nonnull p)
                 /* the flags only carry over to an immediately following word */
                 p->alias_next = 0;
                 p->alias_after_redir = 0;
+                p->alias_after_assign = 0;
         }
 }
 
@@ -800,12 +801,8 @@ static int alias_ok_after(token_type t)
         case TOK_UNTIL:
         case TOK_DO:
         case TOK_DONE:
-        case TOK_CASE:
         case TOK_ESAC:
         case TOK_FI:
-        case TOK_DSEMI:
-        case TOK_SEMI_AND:
-        case TOK_DSEMI_AND:
         case TOK_COND_END:
         case TOK_COPROC:
                 return 1;
@@ -932,6 +929,8 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         }
 }
 
+static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n);
+
 /* called by the lexer after it scans a word; 1 = input rewritten */
 static int alias_try(parser* nonnull p, size_t start, size_t end, int quoted)
 {
@@ -942,14 +941,22 @@ static int alias_try(parser* nonnull p, size_t start, size_t end, int quoted)
         }
         if (!p->expand_aliases || !p->alias_lookup)
                 return 0;
+        /* bash: command_token_position() && !PST_CASEPAT. A quoted word
+         * never runs alias_expand_token, so PST_ALEXPNEXT survives it. */
+        int cmdpos = !p->alias_casepat &&
+                     (p->alias_after_assign || p->alias_after_redir ||
+                      alias_ok_after(p->lx.last_tok));
+        int assign_pos =
+            start < end && cmdpos && word_assignment_eq_n(p_text(p) + start, end - start);
         if (quoted || start >= end) {
-                p->alias_next = 0;
+                p->alias_after_redir = 0;
+                p->alias_after_assign = assign_pos;
                 return 0;
         }
-        int eligible =
-            p->alias_next || p->alias_after_redir || alias_ok_after(p->lx.last_tok);
+        int eligible = p->alias_next || cmdpos;
         p->alias_next = 0;
         p->alias_after_redir = 0;
+        p->alias_after_assign = assign_pos;
         if (!eligible)
                 return 0;
         char* nonnull name = alias_name_dup(p, start, end);
@@ -1472,7 +1479,9 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
         }
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
-        p->alias_after_redir = 1; /* a command word may follow the redirection */
+        /* a command word may follow only while this is a leading redirect list */
+        p->alias_after_redir = p->alias_redir_list;
+        p->alias_after_assign = 0;
         advance(p);
         return r;
 }
@@ -1480,6 +1489,8 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
 static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 {
         redirect* nullable* nonnull tail = &c->redirs;
+        int save_redir_list = p->alias_redir_list;
+        p->alias_redir_list = 0; /* trailing redirects do not start a command */
         for (;;) {
                 if (p->tok.type == TOK_LEX_ERROR)
                         perror_tok(p, &p->tok, "syntax error near unexpected end of file");
@@ -1507,6 +1518,7 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
                         break;
                 }
         }
+        p->alias_redir_list = save_redir_list;
 }
 
 /* ---------- arithmetic / conditional raw scans ---------- */
@@ -1824,6 +1836,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
         token_mask save_term = p->term_mask;
         p->lexer_mask = TOK_WORD | TOK_LPAREN | TOK_PIPE | TOK_RPAREN | TOK_NEWLINE;
         p->term_mask = 0;
+        p->alias_casepat = 1; /* patterns never expand aliases (bash) */
         if (p->tok.type != TOK_WORD && p->tok.type != TOK_LPAREN) {
                 /* the pattern start was read under the caller's masks */
                 p->have_peek = 0;
@@ -1851,7 +1864,8 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
                 if (p->tok.type == TOK_RPAREN) {
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
-                        advance(p); /* closing ) */
+                        p->alias_casepat = 0; /* the clause body is normal code */
+                        advance(p);           /* closing ) */
                         break;
                 }
                 perror_tok(p, &p->tok, "expected `|' or `)' in case pattern");
@@ -1864,6 +1878,7 @@ static command* nonnull parse_case(parser* nonnull p)
         /* the subject is a pure word position */
         token_mask subj_lex = p->lexer_mask;
         token_mask subj_term = p->term_mask;
+        int save_casepat = p->alias_casepat;
         p->lexer_mask = TOK_WORD_POS;
         p->term_mask = TOK_EOF;
         advance(p); /* case */
@@ -1874,6 +1889,7 @@ static command* nonnull parse_case(parser* nonnull p)
         advance(p);
         skip_newlines(p);
         expect_word(p, "in");
+        p->alias_casepat = 1;
         skip_newlines(p);
         p->lexer_mask = subj_lex;
         p->term_mask = subj_term;
@@ -1895,12 +1911,15 @@ static command* nonnull parse_case(parser* nonnull p)
                 cl->body = parse_list(p, &ss);
                 if (p->tok.type == TOK_DSEMI) {
                         cl->term = 0;
+                        p->alias_casepat = 1; /* the next pattern is read now */
                         advance(p);
                 } else if (p->tok.type == TOK_SEMI_AND) {
                         cl->term = 1;
+                        p->alias_casepat = 1;
                         advance(p);
                 } else if (p->tok.type == TOK_DSEMI_AND) {
                         cl->term = 2;
+                        p->alias_casepat = 1;
                         advance(p);
                 } else {
                         cl->term = 0;
@@ -1914,6 +1933,7 @@ static command* nonnull parse_case(parser* nonnull p)
         term_consume(p); /* esac */
         c->u.case_cmd.clauses = head;
         parse_trailing_redirects(p, c);
+        p->alias_casepat = save_casepat;
         return c;
 }
 
@@ -2095,12 +2115,14 @@ static command* nonnull parse_time(parser* nonnull p)
                 if (is_word(&p->tok, "-p") && !time_opt) {
                         posix = 1;
                         time_opt = 1;
+                        p->alias_next = 1; /* the timed command word follows */
                         advance(p);
                         continue;
                 }
                 if (is_word(&p->tok, "--")) {
                         /* bash: -- also selects posix format */
                         posix = 1;
+                        p->alias_next = 1;
                         advance(p);
                         break;
                 }
@@ -2393,30 +2415,37 @@ static int is_array_assign_word(const char* nonnull text)
 }
 
 /* name=, name+=, name[sub]= ... (prefix assignment shape); returns the '=' */
-static const char* nullable word_assignment_eq(const char* nonnull s)
+/* length-bounded form: points at the '=' of NAME[+]= or returns NULL */
+static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n)
 {
-        if (!(isalpha((unsigned char)*s) || *s == '_'))
+        size_t i = 0;
+        if (i >= n || !(isalpha((unsigned char)s[i]) || s[i] == '_'))
                 return NULL;
-        while (isalnum((unsigned char)*s) || *s == '_')
-                s++;
-        if (*s == '[') {
+        while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '_'))
+                i++;
+        if (i < n && s[i] == '[') {
                 int depth = 0;
-                while (*s) {
-                        if (*s == '[') {
+                while (i < n) {
+                        if (s[i] == '[') {
                                 depth++;
-                        } else if (*s == ']') {
+                        } else if (s[i] == ']') {
                                 depth--;
                                 if (depth == 0) {
-                                        s++;
+                                        i++;
                                         break;
                                 }
                         }
-                        s++;
+                        i++;
                 }
         }
-        if (*s == '+')
-                s++;
-        return *s == '=' ? s : NULL;
+        if (i < n && s[i] == '+')
+                i++;
+        return i < n && s[i] == '=' ? s + i : NULL;
+}
+
+static const char* nullable word_assignment_eq(const char* nonnull s)
+{
+        return word_assignment_eq_n(s, strlen(s));
 }
 
 /* append each brace alternative as its own word_list node */
@@ -2496,6 +2525,8 @@ static command* nonnull parse_simple_command(parser* nonnull p)
         const char* nullable cmdtext = NULL;
         command* nonnull c = new_cmd(p, CMD_SIMPLE);
         redirect* nullable* nonnull rtail = &c->redirs;
+        int save_redir_list = p->alias_redir_list;
+        p->alias_redir_list = 1; /* leading redirects: a command word may follow */
         for (;;) {
                 if (p->tok.type == TOK_LEX_ERROR)
                         perror_tok(p, &p->tok, "syntax error near unexpected end of file");
@@ -2532,6 +2563,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                                 elem* nonnull e = parse_array_assign(p);
                                 *tail = e;
                                 tail = &e->next;
+                                p->alias_redir_list = 0; /* a word element was read */
                                 continue;
                         }
                         const char* nullable aeq = !have_cmd ? word_assignment_eq(cur.text) : NULL;
@@ -2549,6 +2581,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                                 have_cmd = 1;
                         }
                         advance(p);
+                        p->alias_redir_list = 0; /* a word element was read */
                         elem* nonnull e = arena_alloc(p->a, sizeof(*e));
                         memset(e, 0, sizeof(*e));
                         e->type = ELEM_WORD;
@@ -2561,6 +2594,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
         }
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
+        p->alias_redir_list = save_redir_list;
         if (p->tok.type == TOK_WORD && p->tok.start == p->tok.end)
                 next_token(p); /* re-read the terminator with the caller's masks */
         if (!head && !c->redirs)

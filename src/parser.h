@@ -234,8 +234,11 @@ typedef struct parser {
         /* alias expansion */
         int expand_aliases;
         const char* nullable (*nullable alias_lookup)(const char* nonnull name);
-        int alias_next;        /* next word is alias-eligible (trailing space) */
-        int alias_after_redir; /* a redirection just ended: a command word may follow */
+        int alias_next;         /* next word is alias-eligible (trailing space) */
+        int alias_after_redir;  /* a redirection just ended in a redirect list */
+        int alias_after_assign; /* last word was an assignment prefix */
+        int alias_redir_list;   /* a simple command may still start with a redirect */
+        int alias_casepat;      /* reading a case pattern: aliases are off */
         alias_exp* nullable alias_stack;
         size_t alias_n;
         size_t alias_cap;

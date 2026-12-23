@@ -1338,6 +1338,40 @@ echo "== extglob: parse-time shopt =="
 ( eval '[[ -n @(a) ]]'; echo "arg-eg-off=$?" )
 ( shopt -s extglob; eval '[[ -n @(a) ]]'; echo "arg-eg-on=$?" )
 
+echo "== alias: expansion positions =="
+(
+shopt -s expand_aliases
+alias al_='echo MARK'
+alias sp_='echo '
+alias mk_=MARK
+alias qw_=MARK
+A=1 al_
+x= al_
+3>/dev/null AS=2 al_
+AS=3 3>/dev/null al_
+echo 3>/dev/null al_
+: >/dev/null A=1 al_
+AS=4 3>/dev/null BS=5 al_
+sp_ 'q' mk_
+sp_ "q" mk_
+sp_ A=1 mk_
+A="1" al_
+A=1 "q" al_
+time -p al_
+time -- al_
+alias cs_=ZZZ
+case cs_ in cs_) echo CASE-SUBJ-RAW;; *) echo CASE-SUBJ-EXP;; esac
+alias ap_='*'
+case x in
+ap_) echo PAT-NL-EXPANDED;; *) echo PAT-NL-NO;; esac
+case x in y) :;; ap_) echo PAT-SEMI-EXPANDED;; *) echo PAT-SEMI-NO;; esac
+case x in (ap_) echo PAT-PAREN-EXPANDED;; *) echo PAT-PAREN-NO;; esac
+case x in y|ap_) echo PAT-PIPE-EXPANDED;; *) echo PAT-PIPE-NO;; esac
+3>/dev/null "printf" '%s\n' qw_ QWORD_REDIR
+unalias al_ sp_ mk_ qw_ cs_ ap_
+shopt -u expand_aliases
+)
+
 echo "== read: no read-ahead past the delimiter =="
 printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
 ( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )
