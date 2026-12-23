@@ -2571,69 +2571,113 @@ static void umask_print_symbolic(mode_t m)
         putchar('\n');
 }
 
-/* apply a chmod-style symbolic mode to the permission bits; -1 on error */
+/* copy one class of a mode across all classes (bash's copyuser & co) */
+static mode_t umask_copyuser(mode_t m)
+{
+        return ((m & 0400) ? 0444 : 0) | ((m & 0200) ? 0222 : 0) | ((m & 0100) ? 0111 : 0);
+}
+
+static mode_t umask_copygroup(mode_t m)
+{
+        return ((m & 0040) ? 0444 : 0) | ((m & 0020) ? 0222 : 0) | ((m & 0010) ? 0111 : 0);
+}
+
+static mode_t umask_copyother(mode_t m)
+{
+        return ((m & 0004) ? 0444 : 0) | ((m & 0002) ? 0222 : 0) | ((m & 0001) ? 0111 : 0);
+}
+
+/* apply a chmod-style symbolic mode to m; (mode_t)-1 on error.
+ * Structure follows bash's parse_symbolic_mode (builtins/umask.def): each
+ * action adjusts the allowed-permission bits, applied to the running mode,
+ * while u/g/o copies and X are resolved against the original mode. */
 static mode_t umask_symbolic(mode_t m, const char* nonnull s)
 {
-        mode_t perms = ~m & 0777;
-        while (*s) {
+        mode_t initial = ~m & 0777;
+        mode_t bits = initial;
+        for (;;) {
                 mode_t who = 0;
-                while (*s && strchr("ugoa", *s)) {
-                        if (*s == 'u' || *s == 'a')
+                while (*s == 'u' || *s == 'g' || *s == 'o' || *s == 'a') {
+                        switch (*s++) {
+                        case 'u':
                                 who |= 0700;
-                        if (*s == 'g' || *s == 'a')
+                                continue;
+                        case 'g':
                                 who |= 0070;
-                        if (*s == 'o' || *s == 'a')
+                                continue;
+                        case 'o':
                                 who |= 0007;
-                        s++;
+                                continue;
+                        default: /* a */
+                                who |= 0777;
+                                continue;
+                        }
                 }
                 if (!who)
                         who = 0777;
+        start_op:
+                mode_t perm = 0;
                 char op = *s++;
                 if (op != '+' && op != '-' && op != '=')
                         return (mode_t)-1;
-                mode_t bits = 0;
-                while (*s && *s != ',') {
+                for (;; s++) {
                         switch (*s) {
-                        case 'r':
-                                bits |= 4;
-                                break;
-                        case 'w':
-                                bits |= 2;
-                                break;
-                        case 'x':
-                        case 'X':
-                                bits |= 1;
-                                break;
                         case 'u':
-                                bits |= (perms >> 6) & 7;
+                                perm = umask_copyuser(initial);
                                 break;
                         case 'g':
-                                bits |= (perms >> 3) & 7;
+                                perm = umask_copygroup(initial);
                                 break;
                         case 'o':
-                                bits |= perms & 7;
+                                perm = umask_copyother(initial);
+                                break;
+                        case 'r':
+                                perm |= 0444;
+                                break;
+                        case 'w':
+                                perm |= 0222;
+                                break;
+                        case 'X':
+                                /* no-op unless the original mode has x */
+                                if (!(initial & 0111))
+                                        break;
+                                /* fallthrough */
+                        case 'x':
+                                perm |= 0111;
+                                break;
+                        case 's':
+                                perm |= 06000;
+                                break;
+                        case 't':
+                                perm |= 01000;
                                 break;
                         default:
-                                return (mode_t)-1;
+                                goto perms_done;
                         }
-                        s++;
                 }
-                for (int c = 0; c < 3; c++) {
-                        int shift = 3 * (2 - c);
-                        if (!(who & ((mode_t)0700 >> (3 * c))))
-                                continue;
-                        mode_t field = bits << shift;
-                        if (op == '=')
-                                perms = (perms & ~((mode_t)7 << shift)) | field;
-                        else if (op == '+')
-                                perms |= field;
-                        else
-                                perms &= ~field;
+        perms_done:
+                perm &= who;
+                switch (op) {
+                case '+':
+                        bits |= perm;
+                        break;
+                case '-':
+                        bits &= ~perm;
+                        break;
+                default: /* = */
+                        bits = (bits & ~who) | perm;
+                        break;
                 }
+                if (!*s)
+                        break;
                 if (*s == ',')
                         s++;
+                else if (*s == '+' || *s == '-' || *s == '=')
+                        goto start_op;
+                else
+                        return (mode_t)-1;
         }
-        return ~perms & 0777;
+        return ~bits & 0777;
 }
 
 int bi_umask(shell* nonnull sh, int argc, char* nullable* nonnull argv)
@@ -2642,18 +2686,22 @@ int bi_umask(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int symbolic = 0, printp = 0;
         int i = 1;
         for (; i < argc; i++) {
-                if (!strcmp(argv[i], "-S"))
-                        symbolic = 1;
-                else if (!strcmp(argv[i], "-p"))
-                        printp = 1;
-                else if (!strcmp(argv[i], "--")) {
+                const char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1])
+                        break; /* "-" is an operand */
+                if (!strcmp(a, "--")) {
                         i++;
                         break;
-                } else if (argv[i][0] == '-' && argv[i][1]) {
-                        warnx_("umask: %s: invalid option", argv[i]);
-                        return 2;
-                } else {
-                        break;
+                }
+                for (const char* nonnull p = a + 1; *p; p++) {
+                        if (*p == 'S')
+                                symbolic = 1;
+                        else if (*p == 'p')
+                                printp = 1;
+                        else {
+                                warnx_("umask: -%c: invalid option", *p);
+                                return 2;
+                        }
                 }
         }
         mode_t cur = umask(0);
@@ -2675,7 +2723,7 @@ int bi_umask(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (isdigit((unsigned char)m[0])) {
                 char* nullable end = NULL;
                 unsigned long v = strtoul(m, &end, 8);
-                if (!*m || (end && *end) || v > 0777) {
+                if (!*m || (end && *end) || v > 07777) {
                         warnx_("umask: %s: octal number out of range", m);
                         return 1;
                 }
@@ -2688,13 +2736,8 @@ int bi_umask(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
         }
         umask(nm);
-        if (symbolic) {
-                if (printp)
-                        fputs("umask -S ", stdout);
+        if (symbolic)
                 umask_print_symbolic(nm);
-        } else if (printp) {
-                printf("umask %04o\n", (unsigned)nm);
-        }
         return 0;
 }
 

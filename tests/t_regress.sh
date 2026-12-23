@@ -1063,6 +1063,24 @@ umask a-w; umask
 umask g=u; umask
 umask 022
 
+echo "== umask: symbolic mode edge cases match bash =="
+for m in 'a-s' 'a+s' 'a=s' 'a-t' 'a+t' 'a=t' '=+=' '+=' '=+rwx+rx' 'a=,a=u' 'a=u' 'u=r,u=g' 'g=,u=g' 'u=,g=u' 'a+X' 'a-X' 'u+r+w+x' 'a+r+w+x,o-w' 'a+x+wr-r' 'u+rw' 'u+'; do
+        umask 0124
+        umask "$m"; st=$?; mask=$(umask)
+        printf '[%s] st=%s mask=%s\n' "$m" "$st" "$mask"
+done
+umask 0111
+( umask '' ); echo "empty st=$?"
+( umask ' ' ); echo "space st=$?"
+( umask u=, g+, o- ); echo "multi st=$?"
+( umask 1 2 ); echo "extra st=$?"
+( umask 07777 ); echo "big-octal st=$?"
+( umask -Sp ); echo "opts st=$?"
+( umask -pS 027 ); echo "set-opts st=$?"
+( umask 022; umask -p 027; echo "p-set st=$? mask=$(umask)" )
+umask
+umask 022
+
 echo "== kill: -l decoding =="
 kill -l 130; kill -l 0; kill -l TERM; kill -l 2 15
 kill -l 999; echo "st=$?"
