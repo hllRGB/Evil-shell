@@ -880,7 +880,7 @@ static const char* nullable const option_names[] = {
     "verbose", "vi", "xtrace", NULL};
 
 /* state of a set -o option; a few are always on (we don't model them) */
-static int* nullable set_extra_opt_ptr(const char* nonnull name, int create);
+static int* nullable set_extra_opt_ptr(shell* nonnull sh, const char* nonnull name, int create);
 static int setopt_on(shell* nonnull sh, const char* nonnull name)
 {
         if (!strcmp(name, "interactive-comments"))
@@ -888,7 +888,7 @@ static int setopt_on(shell* nonnull sh, const char* nonnull name)
         int* nullable p = set_option_ptr(sh, name);
         if (p)
                 return *p;
-        p = set_extra_opt_ptr(name, 0);
+        p = set_extra_opt_ptr(sh, name, 0);
         return p ? *p : 0;
 }
 
@@ -991,7 +991,7 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 i++;
                                 int* nullable p = set_option_ptr(sh, argv[i]);
                                 if (!p)
-                                        p = set_extra_opt_ptr(argv[i], 1);
+                                        p = set_extra_opt_ptr(sh, argv[i], 1);
                                 if (!p) {
                                         warnx_("set: %s: invalid option name", argv[i]);
                                         return 2;
@@ -1078,21 +1078,12 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         return 0;
 }
 
-/* generic options not backed by a shell field */
-typedef struct extra_opt {
-        char* nonnull name;
-        int on;
-        int kind; /* 0 = shopt namespace, 1 = set -o namespace */
-        struct extra_opt* nullable next;
-} extra_opt;
-
-static extra_opt* nullable g_extra_opts;
-
 /* state-only options live in one list but two namespaces: `set -o history'
  * and `shopt history' must not see each other's entries */
-static int* nullable extra_opt_ptr_kind(const char* nonnull name, int kind, int create)
+static int* nullable extra_opt_ptr_kind(shell* nonnull sh, const char* nonnull name, int kind,
+                                       int create)
 {
-        for (extra_opt* nullable e = g_extra_opts; e; e = e->next)
+        for (extra_opt* nullable e = sh->extra_opts; e; e = e->next)
                 if (e->kind == kind && !strcmp(e->name, name))
                         return &e->on;
         if (!create)
@@ -1100,25 +1091,25 @@ static int* nullable extra_opt_ptr_kind(const char* nonnull name, int kind, int 
         extra_opt* nonnull e = xcalloc(1, sizeof(*e));
         e->name = xstrdup(name);
         e->kind = kind;
-        e->next = g_extra_opts;
-        g_extra_opts = e;
+        e->next = sh->extra_opts;
+        sh->extra_opts = e;
         return &e->on;
 }
 
 /* shopt namespace */
-static int* nullable extra_opt_ptr(const char* nonnull name, int create)
+static int* nullable extra_opt_ptr(shell* nonnull sh, const char* nonnull name, int create)
 {
-        return extra_opt_ptr_kind(name, 0, create);
+        return extra_opt_ptr_kind(sh, name, 0, create);
 }
 
 /* set -o namespace */
-static int* nullable set_extra_opt_ptr(const char* nonnull name, int create)
+static int* nullable set_extra_opt_ptr(shell* nonnull sh, const char* nonnull name, int create)
 {
-        return extra_opt_ptr_kind(name, 1, create);
+        return extra_opt_ptr_kind(sh, name, 1, create);
 }
 
 /* the single shopt name table: options backed by shell.shopts, plus
- * state-only extras kept in g_extra_opts */
+ * state-only extras kept in sh->extra_opts */
 typedef struct shopt_def {
         const char* nonnull name;
         size_t offset;
@@ -1208,14 +1199,14 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 sv_init(&names);
                 for (size_t k = 0; k < sizeof(shopt_defs) / sizeof(shopt_defs[0]); k++)
                         sv_push(&names, xstrdup(shopt_defs[k].name));
-                for (extra_opt* nullable e = g_extra_opts; e; e = e->next)
+                for (extra_opt* nullable e = sh->extra_opts; e; e = e->next)
                         if (e->kind == 0)
                                 sv_push(&names, xstrdup(e->name));
                 qsort(names.v, names.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < names.len; k++) {
                         int* nullable p = shopt_ptr(sh, names.v[k]);
                         if (!p)
-                                p = extra_opt_ptr(names.v[k], 0);
+                                p = extra_opt_ptr(sh, names.v[k], 0);
                         if (!p)
                                 continue;
                         if (action == 1 && !*p)
@@ -1236,7 +1227,7 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         for (; i < argc; i++) {
                 int* nullable p = set_o_mode ? set_option_ptr(sh, argv[i]) : shopt_ptr(sh, argv[i]);
                 if (!p && !set_o_mode)
-                        p = extra_opt_ptr(argv[i], 0); /* never invent options */
+                        p = extra_opt_ptr(sh, argv[i], 0); /* never invent options */
                 if (!p) {
                         warnx_("shopt: %s: invalid %soption name", argv[i],
                                set_o_mode ? "" : "shell ");
@@ -4257,7 +4248,7 @@ void shopt_all(shell* nonnull sh, strvec* nonnull out)
         for (size_t k = 0; k < sizeof(shopt_defs) / sizeof(shopt_defs[0]); k++)
                 if (*(int*)((char*)&sh->shopts + shopt_defs[k].offset))
                         sv_push(out, xstrdup(shopt_defs[k].name));
-        for (extra_opt* nullable e = g_extra_opts; e; e = e->next)
+        for (extra_opt* nullable e = sh->extra_opts; e; e = e->next)
                 if (e->kind == 0 && e->on)
                         sv_push(out, xstrdup(e->name));
         /* $BASHOPTS is sorted (bash) */
@@ -4279,7 +4270,7 @@ void shopt_init_defaults(shell* nonnull sh)
                  * the state-only extras; don't create a duplicate */
                 int* nullable p = shopt_ptr(sh, defaults[i]);
                 if (!p)
-                        p = extra_opt_ptr(defaults[i], 1);
+                        p = extra_opt_ptr(sh, defaults[i], 1);
                 *p = 1;
         }
         /* bash's remaining options: tracked so listings match, even when
@@ -4295,14 +4286,14 @@ void shopt_init_defaults(shell* nonnull sh)
             "varredir_close", NULL};
         for (int i = 0; state_only[i]; i++)
                 if (!shopt_ptr(sh, state_only[i]))
-                        (void)extra_opt_ptr(state_only[i], 1);
+                        (void)extra_opt_ptr(sh, state_only[i], 1);
 }
 
 void shopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on)
 {
         int* nullable p = shopt_ptr(sh, name);
         if (!p)
-                p = extra_opt_ptr(name, 1);
+                p = extra_opt_ptr(sh, name, 1);
         if (p)
                 *p = on;
 }
@@ -4311,7 +4302,7 @@ void setopt_set_by_name(shell* nonnull sh, const char* nonnull name, int on)
 {
         int* nullable p = set_option_ptr(sh, name);
         if (!p)
-                p = set_extra_opt_ptr(name, 1);
+                p = set_extra_opt_ptr(sh, name, 1);
         if (p)
                 *p = on;
 }

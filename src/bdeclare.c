@@ -1036,7 +1036,7 @@ int bi_unset(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 var* nullable raw = var_find_raw(sh->scope, name);
                 if (!mode_f && !mode_n && raw && (raw->attrs & V_NAMEREF)) {
                         char* nullable rsub = NULL;
-                        var* nullable tv = var_resolve(sh->scope, name, sub, &rsub);
+                        var* nullable tv = var_resolve(sh->scope, name, sub, &rsub, NULL);
                         if (tv && (tv->attrs & V_READONLY)) {
                                 warnx_("%s: cannot unset: readonly variable", name);
                                 status = 1;

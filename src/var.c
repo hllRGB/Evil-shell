@@ -475,8 +475,6 @@ var* nullable var_find(var_scope* nullable s, const char* nonnull name)
         return var_deref(s, var_find_raw(s, name));
 }
 
-static int g_ref_conflict;
-
 /* the final target of a nameref chain, formatted as written (name[sub]) */
 char* nonnull var_nameref_target(var_scope* nonnull s, const char* nonnull name)
 {
@@ -495,15 +493,12 @@ char* nonnull var_nameref_target(var_scope* nonnull s, const char* nonnull name)
         return n ? n : xstrdup("");
 }
 
-int var_nameref_conflict(void)
-{
-        return g_ref_conflict;
-}
-
 var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
-                          const char* nullable sub, char* nullable* nullable sub_out)
+                          const char* nullable sub, char* nullable* nullable sub_out,
+                          int* nullable conflict)
 {
-        g_ref_conflict = 0;
+        if (conflict)
+                *conflict = 0;
         /* common case: no nameref -> no allocation */
         var* nullable fv = var_find_raw(s, name);
         if (!fv || !(fv->attrs & V_NAMEREF) || !fv->value) {
@@ -511,7 +506,7 @@ var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
                         *sub_out = sub ? xstrdup(sub) : NULL;
                 return fv;
         }
-        return nameref_walk(s, name, sub, sub_out, NULL, &g_ref_conflict);
+        return nameref_walk(s, name, sub, sub_out, NULL, conflict);
 }
 
 var* nullable var_find_local(var_scope* nullable s, const char* nonnull name)

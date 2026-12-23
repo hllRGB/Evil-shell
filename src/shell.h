@@ -171,6 +171,14 @@ typedef struct call_frame {
         int args_seeded;       /* BASH_ARGC/BASH_ARGV main frame exists */
 } call_frame;
 
+/* state-only option not backed by a dedicated field */
+typedef struct extra_opt {
+        char* nonnull name;
+        int on;
+        int kind; /* 0 = shopt namespace, 1 = set -o namespace */
+        struct extra_opt* nullable next;
+} extra_opt;
+
 /* shopt option state; builtins.c has the single name -> field table */
 typedef struct shopt_options {
         int extglob, nullglob, failglob, dotglob;
@@ -292,6 +300,7 @@ typedef struct shell {
         exec_ctx ec;
         /* shopt option state */
         shopt_options shopts;
+        extra_opt* nullable extra_opts; /* state-only options of both namespaces */
 
         unsigned int rand_state;
         time_t start_time;

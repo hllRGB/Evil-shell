@@ -1656,10 +1656,11 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         const char* nullable eff_sub = ai->sub;
         var* nullable v = NULL;
         int via_ref = 0;
+        int ref_conflict = 0;
         var* nullable raw = var_find_raw(sh->scope, ai->name);
         if (raw && (raw->attrs & V_NAMEREF)) {
                 via_ref = 1;
-                v = var_resolve(sh->scope, ai->name, ai->sub, &rsub);
+                v = var_resolve(sh->scope, ai->name, ai->sub, &rsub, &ref_conflict);
                 if (rsub)
                         eff_sub = rsub;
         } else {
@@ -1677,7 +1678,7 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         }
         if (via_ref) {
                 if (!v) {
-                        if (var_nameref_conflict())
+                        if (ref_conflict)
                                 sh_error(sh, 1, "%s: not a valid identifier", ai->name);
                         v = var_set(sh->scope, ai->name);
                 }

@@ -566,7 +566,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         }
 
         char* nullable rsub = NULL;
-        var* nullable v = var_resolve(sh->scope, name, sub, &rsub);
+        var* nullable v = var_resolve(sh->scope, name, sub, &rsub, NULL);
         if (!v || (v->attrs & V_NAMEREF)) {
                 free(rsub);
                 return r;
@@ -2693,10 +2693,11 @@ void assign_name_value(shell* nonnull sh, const char* nonnull nref, const char* 
                 }
         }
         char* nullable rsub = NULL;
-        var* nullable v = var_resolve(sh->scope, name, sub, &rsub);
+        int ref_conflict = 0;
+        var* nullable v = var_resolve(sh->scope, name, sub, &rsub, &ref_conflict);
         const char* nullable eff = rsub ? rsub : sub;
         if (!v) {
-                if (var_nameref_conflict())
+                if (ref_conflict)
                         sh_error(sh, 1, "%s: not a valid identifier", name);
                 v = var_set(sh->scope, name);
         }

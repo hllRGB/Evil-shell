@@ -78,12 +78,11 @@ var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name); /* 
 var* nullable var_find_local(var_scope* nullable s, const char* nonnull name);
 var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name);
 /* resolve name[sub] through namerefs; *sub_out receives the effective
- * subscript (malloc'ed) or NULL */
+ * subscript (malloc'ed) or NULL; *conflict is set when the target already
+ * had a subscript while the caller supplied one too (invalid reference) */
 var* nullable var_resolve(var_scope* nullable s, const char* nonnull name,
-                          const char* nullable sub, char* nullable* nullable sub_out);
-/* set when the last var_resolve hit a nameref whose target already had a
- * subscript while the caller supplied one too (invalid reference) */
-int var_nameref_conflict(void);
+                          const char* nullable sub, char* nullable* nullable sub_out,
+                          int* nullable conflict);
 /* the final target of a nameref chain, formatted as written (name[sub]) */
 char* nonnull var_nameref_target(var_scope* nonnull s, const char* nonnull name);
 var* nonnull var_create(var_scope* nonnull s, const char* nonnull name);
