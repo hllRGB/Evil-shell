@@ -4119,7 +4119,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                         used = len - pos;
                                 if (!c) {
                                         if (q.err.msg[0]) {
-                                                warnx_("%s", parser_error(&q));
+                                                warnx_at_(q.err.line, "%s", parser_error(&q));
                                                 st = 2;
                                         }
                                         failed = 1;
@@ -4164,7 +4164,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         c->top_list = 1;
                 if (!c) {
                         if (p.err.msg[0]) {
-                                warnx_("%s", parser_error(&p));
+                                warnx_at_(p.err.line, "%s", parser_error(&p));
                                 st = 2;
                         }
                 } else if (sh->opts.onecmd && sh->ps.script_mode) {
@@ -4336,7 +4336,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         used_last = used;
                         if (!c) {
                                 if (q.err.msg[0]) {
-                                        warnx_("%s", parser_error(&q));
+                                        warnx_at_(q.err.line, "%s", parser_error(&q));
                                         st = 2;
                                         *ran = 1;
                                         *end = 1;

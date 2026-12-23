@@ -1372,6 +1372,20 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== parse: truncated heredoc warns once =="
+hf=${TMPDIR:-/tmp}/evil_regress_hdw
+( eval 'cat <<EOF
+abc' ) 2> $hf
+echo "st=$?"
+sed -e 's/^[^:]*: //' -e 's/line [0-9][0-9]*/line L/g' $hf
+rm -f $hf
+
+echo "== parse: one line prefix per diagnostic =="
+ef=${TMPDIR:-/tmp}/evil_regress_pe
+( eval 'echo )' ) 2> $ef
+echo "double=$(grep -c 'line [0-9][0-9]*: line [0-9][0-9]*:' $ef)"
+rm -f $ef
+
 echo "== read: no read-ahead past the delimiter =="
 printf 'a\nb\n' | { read x; echo "x=$x"; cat; }
 ( f=$(mktemp); printf 'a\nb\n' > "$f"; { read x; echo "x=$x"; cat; } < "$f"; rm -f "$f" )

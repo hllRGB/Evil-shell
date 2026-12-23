@@ -472,8 +472,22 @@ static void read_heredocs(lexer* nonnull lx)
                         if (!has_nl)
                                 break;
                 }
-                if (!found)
+                if (!found) {
                         incomplete = 1;
+                        /* bash warns but keeps the partial body. Count the
+                         * EOF line locally: update_line() would rewind here */
+                        parser* nullable p = lx->owner;
+                        if (p && !p->no_error_output) {
+                                int eof_line = lx->line;
+                                for (size_t i = lx->line_pos; i < lx->pos; i++)
+                                        if (lx_text(lx)[i] == '\n')
+                                                eof_line++;
+                                warnx_at_(eof_line,
+                                          "warning: here-document at line %d delimited by "
+                                          "end-of-file (wanted `%s')",
+                                          sp->line, sp->delim);
+                        }
+                }
                 char* nonnull body = arena_strdup(lx->a, b.s ? b.s : "");
                 sb_free(&b);
                 hd_body_push(lx, body);
@@ -684,6 +698,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                             .delim = quote_remove(lx->a, tok.text),
                             .quoted = tok.quoted,
                             .strip = lx->expect_hd_strip,
+                            .line = tok.line,
                             .body = NULL,
                         };
                         hd_push(lx, sp);
@@ -1190,7 +1205,7 @@ static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t, const
                         ls--;
                 e->column = (int)(t->start - ls) + 1;
         }
-        snprintf(e->msg, sizeof(e->msg), "line %d: %s", t->line, buf);
+        snprintf(e->msg, sizeof(e->msg), "%s", buf);
         /* show the preceding, current and following line, with a caret
          * under the error position (compiler style) */
         if (!p->no_error_output && p->lx.src->s && p->lx.len) {

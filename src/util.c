@@ -33,7 +33,7 @@ void die(const char* nonnull fmt, ...)
 }
 
 /* bash prefixes diagnostics with "file: line N: " */
-void sh_error_prefix(void)
+static void error_prefix(int line)
 {
         shell* nullable sh = sh_current();
         const char* nullable file = NULL;
@@ -43,8 +43,8 @@ void sh_error_prefix(void)
                         file = sh->cf.argv0;
         }
         if (file && *file) {
-                if (sh->ps.current_line > 0)
-                        fprintf(stderr, "%s: line %d: ", file, sh->ps.current_line);
+                if (line > 0)
+                        fprintf(stderr, "%s: line %d: ", file, line);
                 else
                         fprintf(stderr, "%s: ", file); /* parse-time error */
         } else {
@@ -52,24 +52,48 @@ void sh_error_prefix(void)
         }
 }
 
-void warnx_(const char* nonnull fmt, ...)
+void sh_error_prefix(void)
 {
-        va_list ap;
-        va_start(ap, fmt);
+        shell* nullable sh = sh_current();
+        error_prefix(sh ? sh->ps.current_line : 0);
+}
+
+static void warn_common(int line, const char* nonnull fmt, va_list ap)
+{
         va_list ap2;
         va_copy(ap2, ap);
         int n = vsnprintf(NULL, 0, fmt, ap);
-        va_end(ap);
         char* nullable buf = n >= 0 ? xmalloc((size_t)n + 1) : NULL;
         if (buf)
                 vsnprintf(buf, (size_t)n + 1, fmt, ap2);
         va_end(ap2);
+        if (line <= 0) {
+                shell* nullable sh = sh_current();
+                line = sh ? sh->ps.current_line : 0;
+        }
         fflush(stdout);
-        sh_error_prefix();
+        error_prefix(line);
         if (buf)
                 fputs(buf, stderr);
         fputc('\n', stderr);
         free(buf);
+}
+
+void warnx_(const char* nonnull fmt, ...)
+{
+        va_list ap;
+        va_start(ap, fmt);
+        warn_common(0, fmt, ap);
+        va_end(ap);
+}
+
+/* like warnx_ but with an explicit line instead of the current one */
+void warnx_at_(int line, const char* nonnull fmt, ...)
+{
+        va_list ap;
+        va_start(ap, fmt);
+        warn_common(line, fmt, ap);
+        va_end(ap);
 }
 
 /* ---- arena (memm-backed) ---- */

@@ -93,6 +93,7 @@ typedef struct heredoc_spec {
         char* nonnull delim; /* quote-removed delimiter (arena) */
         int quoted;          /* delimiter was quoted -> no expansion */
         int strip;           /* <<- */
+        int line;            /* line of the delimiter word (EOF warning) */
         char* nullable body; /* raw body (arena), filled at newline */
 } heredoc_spec;
 
