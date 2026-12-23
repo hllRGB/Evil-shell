@@ -64,15 +64,24 @@ static inline bool is_digit(int c)
         return c >= '0' && c <= '9';
 }
 
-/* unsigned decimal -> buf (returns length) */
+/* unsigned decimal -> buf (returns length).
+ * Two digits per division: one wide divide per two output digits. */
 static inline size_t utoa(unsigned long long v, char* nonnull buf)
 {
         char tmp[24];
         size_t n = 0;
-        do {
+        while (v >= 100) {
+                unsigned d = (unsigned)(v % 100);
+                v /= 100;
+                tmp[n++] = (char)('0' + (int)(d % 10));
+                tmp[n++] = (char)('0' + (int)(d / 10));
+        }
+        if (v >= 10) {
                 tmp[n++] = (char)('0' + (int)(v % 10));
-                v /= 10;
-        } while (v);
+                tmp[n++] = (char)('0' + (int)(v / 10));
+        } else {
+                tmp[n++] = (char)('0' + (int)v);
+        }
         for (size_t i = 0; i < n; i++)
                 buf[i] = tmp[n - 1 - i];
         return n;
@@ -306,12 +315,35 @@ static void* nonnull br_alloc(BRACE_CTX_T* nonnull a, size_t size)
         return stalignalloc(a->ast, size, BR_ALIGN);
 }
 
+/* header + piece vector in one arena block: one allocation, one locality */
 static BRACE_RES_T* nonnull br_res_new(BRACE_CTX_T* nonnull a, size_t npieces)
 {
-        BRACE_RES_T* nonnull r = br_alloc(a, sizeof(BRACE_RES_T));
+        size_t n = npieces ? npieces : 1;
+        BRACE_RES_T* nonnull r = br_alloc(a, sizeof(BRACE_RES_T) + n * sizeof(BRACE_PIECE_T));
         r->n = npieces;
-        /* always allocate: v stays non-null even for an empty result */
-        r->v = br_alloc(a, (npieces ? npieces : 1) * sizeof(BRACE_PIECE_T));
+        r->v = (BRACE_PIECE_T*)(void*)(r + 1);
+        return r;
+}
+
+/* Chunked text sink: generated strings are carved out of large arena
+ * chunks instead of one tiny allocation each. */
+#define BR_TEXT_CHUNK (64 * 1024)
+
+typedef struct br_sink {
+        char* nullable cur;
+        size_t left;
+} BR_SINK_T;
+
+static char* nonnull br_sink_take(BRACE_CTX_T* nonnull a, BR_SINK_T* nonnull k, size_t n)
+{
+        if (n > k->left) {
+                size_t chunk = n > BR_TEXT_CHUNK ? n : BR_TEXT_CHUNK;
+                k->cur = br_alloc(a, chunk);
+                k->left = chunk;
+        }
+        char* nonnull r = k->cur;
+        k->cur += n;
+        k->left -= n;
         return r;
 }
 
@@ -358,8 +390,18 @@ static bool term_is_numeric(const char* nonnull s, size_t n)
         return true;
 }
 
-/* `{a..z..step}`. NULL = invalid sequence (treated literally upstream). */
-static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n)
+/* parsed `a..b[..step]` body, ready to materialize */
+typedef struct seqspec {
+        int numeric;
+        long long from;
+        unsigned long long delta; /* signed step as unsigned, for the walk */
+        unsigned long long ucnt;
+        size_t width; /* zero-padded minimum width (numeric) */
+} SEQSPEC_T;
+
+/* parse the amble of a sequence group. false = not a sequence. */
+static bool seq_parse(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n,
+                      SEQSPEC_T* nonnull sp)
 {
         size_t dpos[2];
         int nd = 0;
@@ -372,9 +414,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
                 }
         }
         if (nd == 0)
-                return NULL;
-
-        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
+                return false;
 
         const char* nonnull f = s;
         size_t flen = dpos[0];
@@ -389,31 +429,31 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
         }
 
         if (flen == 0 || tlen == 0)
-                return NULL;
+                return false;
 
         bool numeric = term_is_numeric(f, flen);
         if (numeric) {
                 if (!term_is_numeric(t, tlen))
-                        return NULL;
+                        return false;
         } else {
                 /* char sequence: single alphabetic chars, not numeric endpoints */
                 if (term_is_numeric(t, tlen) || flen != 1 || tlen != 1 ||
                     !isalpha((unsigned char)*f) || !isalpha((unsigned char)*t))
-                        return NULL;
+                        return false;
         }
 
         long long step = 1;
         if (nd == 2) {
                 char buf[32];
                 if (slen == 0 || slen >= sizeof(buf))
-                        return NULL;
+                        return false;
                 memcpy(buf, st, slen);
                 buf[slen] = '\0';
                 char* nullable step_end = NULL;
                 errno = 0;
                 step = strtoll(buf, &step_end, 10);
                 if (errno || !step_end || *step_end != '\0')
-                        return NULL; /* trailing garbage: not a sequence */
+                        return false; /* trailing garbage: not a sequence */
                 if (step == 0)
                         step = 1;
         }
@@ -432,7 +472,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
         char abuf[32], bbuf[32];
         if (numeric) {
                 if (flen >= sizeof(abuf) || tlen >= sizeof(bbuf))
-                        return NULL;
+                        return false;
                 memcpy(abuf, f, flen);
                 abuf[flen] = '\0';
                 memcpy(bbuf, t, tlen);
@@ -441,7 +481,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
                 from = strtoll(abuf, NULL, 10);
                 to = strtoll(bbuf, NULL, 10);
                 if (errno)
-                        return NULL; /* overflow: bash leaves it literal */
+                        return false; /* overflow: bash leaves it literal */
         } else {
                 from = (long long)(unsigned char)*f;
                 to = (long long)(unsigned char)*t;
@@ -451,60 +491,108 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
         unsigned long long umag = step < 0 ? (unsigned long long)(-(step + 1)) + 1
                                            : (unsigned long long)step;
         if (umag == 0)
-                return NULL;
+                return false;
         int up = to >= from;
         unsigned long long diff = up ? (unsigned long long)to - (unsigned long long)from
                                      : (unsigned long long)from - (unsigned long long)to;
         unsigned long long ucnt = diff / umag + 1;
         if (ucnt > (unsigned long long)LLONG_MAX)
-                return NULL;
+                return false;
         if ((size_t)ucnt > SIZE_MAX / sizeof(BRACE_RES_T)) {
                 a->overflow = 1;
-                return NULL;
+                return false;
         }
+        sp->numeric = numeric;
+        sp->from = from;
+        sp->delta = up ? umag : (0 - umag);
+        sp->ucnt = ucnt;
+        sp->width = width;
+        return true;
+}
 
-        out->v = br_alloc(a, (size_t)ucnt * sizeof(BRACE_RES_T));
-        out->n = (size_t)ucnt;
+/* one term value -> NUL-terminated text in buf; returns length */
+static inline size_t seq_format(const SEQSPEC_T* nonnull sp, long long v, char* nonnull buf)
+{
+        if (!sp->numeric) {
+                buf[0] = (char)v;
+                buf[1] = '\0';
+                return 1;
+        }
+        char digits[24];
+        unsigned long long mag = v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
+        size_t dl = utoa(mag, digits);
+        size_t sign = v < 0 ? 1 : 0;
+        size_t need = dl + sign;
+        size_t tl = need < sp->width ? sp->width : need;
+        size_t pos = 0;
+        if (sign)
+                buf[pos++] = '-';
+        while (pos < tl - dl)
+                buf[pos++] = '0';
+        memcpy(buf + pos, digits, dl);
+        pos += dl;
+        buf[pos] = '\0';
+        return pos;
+}
+
+/* `{a..z..step}`. NULL = invalid sequence (treated literally upstream). */
+static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n)
+{
+        SEQSPEC_T sp;
+        if (!seq_parse(a, s, n, &sp))
+                return NULL;
+
+        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
+        out->v = br_alloc(a, (size_t)sp.ucnt * sizeof(BRACE_RES_T));
+        out->n = (size_t)sp.ucnt;
+        /* piece vector in one block; generated text from a chunked sink */
+        BRACE_PIECE_T* nonnull pieces = br_alloc(a, (size_t)sp.ucnt * sizeof(BRACE_PIECE_T));
+        BR_SINK_T sink = {.cur = NULL, .left = 0};
         /* walk the values incrementally: from + k*step can overflow even
          * when every value itself is in range */
-        unsigned long long delta = up ? umag : (0 - umag);
-        long long v = from;
+        long long v = sp.from;
         for (size_t k = 0; k < out->n; k++) {
+                char tmp[24];
+                size_t len = seq_format(&sp, v, tmp);
+                /* generated text lives in the arena, not in the input */
+                char* nonnull d = br_sink_take(a, &sink, len + 1);
+                memcpy(d, tmp, len + 1);
                 BRACE_RES_T* nonnull r = &out->v[k];
-                r->v = br_alloc(a, sizeof(BRACE_PIECE_T));
+                BRACE_PIECE_T* nonnull pc = &pieces[k];
+                r->v = pc;
                 r->n = 1;
-                if (numeric) {
-                        /* generated text lives in the arena, not in the input */
-                        char digits[24];
-                        unsigned long long mag =
-                            v < 0 ? (unsigned long long)(-(v + 1)) + 1 : (unsigned long long)v;
-                        size_t dl = utoa(mag, digits);
-                        size_t sign = v < 0 ? 1 : 0;
-                        size_t need = dl + sign;
-                        size_t tl = need < width ? width : need;
-                        char* nonnull d = br_alloc(a, tl + 1);
-                        size_t pos = 0;
-                        if (sign)
-                                d[pos++] = '-';
-                        while (pos < tl - dl)
-                                d[pos++] = '0';
-                        memcpy(d + pos, digits, dl);
-                        pos += dl;
-                        d[pos] = '\0';
-                        r->v[0].p = d;
-                        r->v[0].len = pos;
-                } else {
-                        char* nonnull d = br_alloc(a, 2);
-                        d[0] = (char)v;
-                        d[1] = '\0';
-                        r->v[0].p = d;
-                        r->v[0].len = 1;
-                }
-                r->v[0].has_nested = 0;
-                r->v[0].nul = 1;
+                pc->p = d;
+                pc->len = len;
+                pc->has_nested = 0;
+                pc->nul = 1;
                 if (k + 1 < out->n)
-                        v = (long long)((unsigned long long)v + delta);
+                        v = (long long)((unsigned long long)v + sp.delta);
         }
+        return out;
+}
+
+/* pure sequence at top level: fill the final string array directly, no
+ * res/piece intermediate. NULL when the body is not a sequence. */
+static char* nonnull* nullable seq_direct(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n,
+                                         size_t* nonnull n_out)
+{
+        SEQSPEC_T sp;
+        if (!seq_parse(a, s, n, &sp))
+                return NULL;
+        size_t count = (size_t)sp.ucnt;
+        char* nonnull* nonnull out = br_alloc(a, count * sizeof(char*));
+        BR_SINK_T sink = {.cur = NULL, .left = 0};
+        long long v = sp.from;
+        for (size_t k = 0; k < count; k++) {
+                char tmp[24];
+                size_t len = seq_format(&sp, v, tmp);
+                char* nonnull d = br_sink_take(a, &sink, len + 1);
+                memcpy(d, tmp, len + 1);
+                out[k] = d;
+                if (k + 1 < count)
+                        v = (long long)((unsigned long long)v + sp.delta);
+        }
+        *n_out = count;
         return out;
 }
 
@@ -669,6 +757,7 @@ static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonn
         }
 
         BRACE_LIST_T* nullable mid;
+        bool mid_nonempty = false; /* every candidate from mid has text */
         if (bt == BT_SEQ && !amble_has_comma(s + astart, aend - astart)) {
                 mid = seq_mid ? seq_mid : expand_seqterm(a, s + astart, aend - astart);
                 if (mid == NULL) {
@@ -678,6 +767,7 @@ static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonn
                         out->v[0] = *br_res_text(a, s, n);
                         return out;
                 }
+                mid_nonempty = true; /* sequence terms are never empty */
         } else {
                 mid = expand_amble(a, s + astart, aend - astart);
                 if (mid == NULL)
@@ -701,42 +791,57 @@ static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonn
                 post->v[0] = *br_res_text(a, s + postb, 0);
         }
 
-        /* pre x mid, then x post */
-        if (mid->n && pre->n > SIZE_MAX / mid->n) {
-                a->overflow = 1;
-                return NULL;
-        }
-        size_t total = pre->n * mid->n;
-        BRACE_LIST_T* nonnull pm = br_alloc(a, sizeof(BRACE_LIST_T));
-        pm->v = br_alloc(a, (total ? total : 1) * sizeof(BRACE_RES_T));
-        pm->n = 0;
-        for (size_t i = 0; i < pre->n; i++) {
-                BRACE_LIST_T one = {&pre->v[i], 1};
-                for (size_t j = 0; j < mid->n; j++) {
-                        BRACE_LIST_T t2 = {&mid->v[j], 1};
-                        BRACE_LIST_T o2 = {pm->v, pm->n};
-                        br_concat_into(a, &o2, &one, &t2);
-                        pm->n = o2.n;
+        /* pre x mid, then x post. An empty side is the identity here, so
+         * reuse the other list instead of copying every candidate. */
+        BRACE_LIST_T* nonnull pm;
+        if (pre->n == 1 && br_res_is_empty(&pre->v[0])) {
+                pm = mid;
+        } else {
+                if (mid->n && pre->n > SIZE_MAX / mid->n) {
+                        a->overflow = 1;
+                        return NULL;
                 }
+                size_t total = pre->n * mid->n;
+                pm = br_alloc(a, sizeof(BRACE_LIST_T));
+                pm->v = br_alloc(a, (total ? total : 1) * sizeof(BRACE_RES_T));
+                pm->n = 0;
+                for (size_t i = 0; i < pre->n; i++) {
+                        BRACE_LIST_T one = {&pre->v[i], 1};
+                        for (size_t j = 0; j < mid->n; j++) {
+                                BRACE_LIST_T t2 = {&mid->v[j], 1};
+                                BRACE_LIST_T o2 = {pm->v, pm->n};
+                                br_concat_into(a, &o2, &one, &t2);
+                                pm->n = o2.n;
+                        }
+                }
+                mid_nonempty = false; /* unknown without inspecting */
         }
 
-        if (post->n && pm->n > SIZE_MAX / post->n) {
-                a->overflow = 1;
-                return NULL;
-        }
-        size_t total2 = pm->n * post->n;
-        BRACE_LIST_T* nonnull out = br_alloc(a, sizeof(BRACE_LIST_T));
-        out->v = br_alloc(a, (total2 ? total2 : 1) * sizeof(BRACE_RES_T));
-        out->n = 0;
-        for (size_t i = 0; i < pm->n; i++) {
-                BRACE_LIST_T one = {&pm->v[i], 1};
-                BRACE_LIST_T o2 = {out->v, out->n};
-                br_concat_into(a, &o2, &one, post);
-                out->n = o2.n;
+        BRACE_LIST_T* nonnull out;
+        bool out_nonempty = false;
+        if (post->n == 1 && br_res_is_empty(&post->v[0])) {
+                out = pm;
+                out_nonempty = mid_nonempty;
+        } else {
+                if (post->n && pm->n > SIZE_MAX / post->n) {
+                        a->overflow = 1;
+                        return NULL;
+                }
+                size_t total2 = pm->n * post->n;
+                out = br_alloc(a, sizeof(BRACE_LIST_T));
+                out->v = br_alloc(a, (total2 ? total2 : 1) * sizeof(BRACE_RES_T));
+                out->n = 0;
+                for (size_t i = 0; i < pm->n; i++) {
+                        BRACE_LIST_T one = {&pm->v[i], 1};
+                        BRACE_LIST_T o2 = {out->v, out->n};
+                        br_concat_into(a, &o2, &one, post);
+                        out->n = o2.n;
+                }
         }
         /* prune only at top level: recursive empty candidates still take
-         * part in the cartesian product */
-        if (top)
+         * part in the cartesian product. Every sequence term is non-empty,
+         * so a pure sequence list needs no pruning. */
+        if (top && !out_nonempty)
                 drop_empty_results(a, out);
         return out;
 }
@@ -756,6 +861,25 @@ char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, 
                 return out;
         }
 
+        /* Fast path: the whole text is one `{a..b[..step]}` group. This
+         * mirrors what br_expand decides for it: the leading `{` is a real
+         * group start (not the whitespace-ignored case), its `}` closes at
+         * the end of the text, the amble is clean, comma-free and a valid
+         * sequence. The result is the bare sequence list (no prefix or
+         * suffix), so it can be written straight into the output array. */
+        if (len >= 3 && text[0] == '{' && !brace_blank((unsigned char)text[1]) && text[1] != '}') {
+                GOB_T g;
+                gob_init(&g, text, len, 1);
+                int bt = 0;
+                int c = gobbler(&g, '}', &bt);
+                if (c == '}' && g.i == len - 1 && bt == BT_SEQ &&
+                    amble_is_clean(text + 1, len - 2) && !amble_has_comma(text + 1, len - 2)) {
+                        char* nonnull* nullable direct = seq_direct(&ctx, text + 1, len - 2, n_out);
+                        if (direct)
+                                return direct;
+                }
+        }
+
         BRACE_LIST_T* nullable r = br_expand(&ctx, text, len, 1);
         if (!r || ctx.overflow) {
                 char* nonnull* nonnull out = br_alloc(&ctx, sizeof(char*));
@@ -765,6 +889,7 @@ char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, 
         }
 
         char* nonnull* nonnull out = br_alloc(&ctx, (r->n ? r->n : 1) * sizeof(char*));
+        BR_SINK_T sink = {.cur = NULL, .left = 0};
         for (size_t i = 0; i < r->n; i++) {
                 if (r->v[i].n == 1 && r->v[i].v[0].nul) {
                         /* already a NUL-terminated arena string: reuse it */
@@ -774,7 +899,7 @@ char* nonnull* nonnull brace_expand(arena* nonnull a, const char* nonnull text, 
                 size_t total = 0;
                 for (size_t k = 0; k < r->v[i].n; k++)
                         total += r->v[i].v[k].len;
-                char* nonnull buf = br_alloc(&ctx, total + 1);
+                char* nonnull buf = br_sink_take(&ctx, &sink, total + 1);
                 size_t off = 0;
                 for (size_t k = 0; k < r->v[i].n; k++) {
                         memcpy(buf + off, r->v[i].v[k].p, r->v[i].v[k].len);
