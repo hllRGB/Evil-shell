@@ -189,6 +189,7 @@ typedef struct command command;
 struct command {
         cmd_type type;
         int line;
+        char* nullable src_text;   /* original text (async commands, for jobs) */
         unsigned top_list : 1;     /* direct child of the script's top-level list */
         unsigned assign_ok : 1;    /* literal command word is an assignment builtin */
         redirect* nullable redirs; /* compound command redirections */

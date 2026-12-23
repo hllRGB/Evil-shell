@@ -2401,6 +2401,7 @@ static command* nullable parse_list_ex(parser* nonnull p, const stopset* nullabl
         conn_type* nullable conns = NULL;
         size_t n = 0, cap = 0;
         for (;;) {
+                size_t cmd_start = p->tok.start;
                 command* nonnull c = parse_and_or(p);
                 if (n == cap) {
                         cap = cap ? cap * 2 : 8;
@@ -2414,6 +2415,8 @@ static command* nullable parse_list_ex(parser* nonnull p, const stopset* nullabl
                         advance(p);
                 } else if (p->tok.type == TOK_AMP) {
                         conn = CONN_AMP;
+                        /* jobs show the command as written */
+                        c->src_text = capture_span(p, cmd_start, p->tok.start);
                         advance(p);
                 } else if (p->tok.type == TOK_NEWLINE) {
                         conn = CONN_NEWLINE;

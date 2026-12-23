@@ -237,6 +237,13 @@ static void render_redirect(strbuf* nonnull b, redirect* nonnull r)
 }
 
 /* render a command back to (approximate) text for job listings */
+/* separate two rendered pieces: no space at the start of a line */
+static void cmd_sep(strbuf* nonnull b)
+{
+        if (b->len && b->s[b->len - 1] != '\n' && b->s[b->len - 1] != ' ')
+                sb_putc(b, ' ');
+}
+
 static void cmd_render(strbuf* nonnull b, command* nullable c)
 {
         if (!c)
@@ -244,16 +251,14 @@ static void cmd_render(strbuf* nonnull b, command* nullable c)
         switch (c->type) {
         case CMD_SIMPLE:
                 for (elem* nullable e = c->u.simple.elems; e; e = e->next) {
-                        if (b->len)
-                                sb_putc(b, ' ');
+                        cmd_sep(b);
                         if (e->type == ELEM_WORD)
                                 sb_puts(b, e->u.w->text);
                         else
                                 sb_printf(b, "%s=(...)", e->u.arr.name);
                 }
                 for (redirect* nullable r = c->redirs; r; r = r->next) {
-                        if (b->len)
-                                sb_putc(b, ' ');
+                        cmd_sep(b);
                         render_redirect(b, r);
                 }
                 break;
@@ -418,7 +423,10 @@ static void add_job(shell* nonnull sh, pid_t pid, command* nullable c)
         j->pgid = getpgid(pid);
         if (j->pgid < 0)
                 j->pgid = pid;
-        j->cmd = c ? command_to_text(c) : xstrdup("");
+        /* prefer the source text captured at parse time */
+        j->cmd = !c ? xstrdup("")
+                 : c->src_text ? xstrdup(c->src_text)
+                                : command_to_text(c);
         j->next = sh->js.jobs;
         sh->js.jobs = j;
 }

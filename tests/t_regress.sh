@@ -503,6 +503,7 @@ echo "== disown =="
 
 echo "== jobs =="
 ( sleep 0.2 & jobs | grep -c '^\[1\]+  Running'; jobs -l | grep -cE '^\[1\]\+ +[0-9]+ Running'; jobs -p | grep -cE '^[0-9]+$'; wait )
+( sleep 0.2 & jobs | sed 's/sleep 0.2/sleep CMD/'; wait )
 ( sleep 0.2 & sleep 0.2 & jobs | sed 's/sleep.*//' ; wait )
 
 echo "== wait: repeated pid and -n ids =="
