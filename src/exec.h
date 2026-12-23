@@ -36,7 +36,6 @@ void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(shell* nonnull sh, int sig);
 int sh_trap_set_depth(shell* nonnull sh, int sig);
-int sh_is_special_builtin(const char* nonnull name);
 /* names a restricted shell refuses to assign or unset (bash) */
 int sh_restricted_name(shell* nonnull sh, const char* nonnull name);
 func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name);

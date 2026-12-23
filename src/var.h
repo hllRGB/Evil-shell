@@ -9,7 +9,6 @@
 #define V_INTEGER 0x0004
 #define V_ARRAY 0x0008
 #define V_ASSOC 0x0010
-#define V_LOCAL 0x0020
 #define V_NAMEREF 0x0040
 #define V_UPPER 0x0080
 #define V_LOWER 0x0100

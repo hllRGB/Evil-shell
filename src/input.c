@@ -46,12 +46,6 @@ void input_pop(input_source * nullable * nonnull stack)
         *stack = next;
 }
 
-void input_free(input_source * nullable * nonnull stack)
-{
-        while (*stack)
-                input_pop(stack);
-}
-
 static int fd_fill(input_source* nonnull s)
 {
         size_t want = s->u.fd.seekable ? sizeof(s->u.fd.buf) : 1;

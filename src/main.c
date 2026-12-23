@@ -351,7 +351,6 @@ int main(int argc, char* nullable* nonnull argv)
                         input_pop(&sh.ps.input);
         } else if (!force_stdin && i < argc) {
                 sh.ps.script_mode = 1;
-                sh.ps.script_path = argv[i];
                 char* nullable script_file = find_script_path(argv[i]);
                 if (!script_file) {
                         warnx_("%s: No such file or directory", argv[i]);

@@ -813,7 +813,6 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
         sh->cf.argc = ac - 1;
         sh->sess.interactive = 0;
         sh->ps.script_mode = 1;
-        sh->ps.script_path = path;
         int st = sh_exec_text(sh, text);
         free(text);
         _exit(st & 0xff);

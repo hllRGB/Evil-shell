@@ -42,7 +42,6 @@
 #include <wchar.h>
 #include <wctype.h>
 
-#define UNUSED __attribute__((unused))
 #define NORETURN __attribute__((noreturn))
 #define PRINTF_FMT(a, b) __attribute__((format(printf, a, b)))
 #define LIKELY(x) __builtin_expect(!!(x), 1)

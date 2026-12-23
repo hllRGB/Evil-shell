@@ -131,7 +131,6 @@ typedef struct parser_state {
         int mode_c;                   /* -c: command string */
         int mode_s;                   /* -s / stdin input */
         int script_mode;              /* running a script file (not -c/stdin) */
-        const char* nullable script_path;
         int current_line;  /* line of the command being executed */
         int last_cmd_line; /* line of the last command that ran */
         int trap_lineno;   /* $LINENO inside a trap: the triggering line */
