@@ -112,6 +112,18 @@ typedef struct parse_input {
         void* nullable ctx;
 } parse_input;
 
+/* heredoc collection state: pending delimiters and the bodies read for them */
+typedef struct heredoc_state {
+        heredoc_spec* nullable specs;
+        size_t n, cap;
+        char* nonnull* nullable bodies;
+        size_t bn, bcap;
+        size_t taken;    /* bodies handed to the parser */
+        int expect;      /* the next word is a heredoc delimiter */
+        int strip;       /* <<- */
+        int incomplete;  /* a body hit end of input: more may come */
+} heredoc_state;
+
 typedef struct lexer {
         arena* nonnull a;
         parse_input* nonnull src; /* shared input buffer */
@@ -121,17 +133,8 @@ typedef struct lexer {
         int line;
         size_t line_pos;
 
-        heredoc_spec* nullable hd;
-        size_t hd_len;
-        size_t hd_cap;
-        char* nonnull* nullable hd_bodies;
-        size_t hd_bodies_len;
-        size_t hd_bodies_cap;
-        size_t hd_bodies_taken;
+        heredoc_state hd;    /* pending delimiters and gathered bodies */
 
-        int expect_hd;
-        int expect_hd_strip;
-        int hd_incomplete;   /* a heredoc body hit end of input: more may come */
         int funsub_mode;     /* inside \${ command; }: leading '}' is its own word */
         int no_comment;      /* inside [[ ]]: '#' is an ordinary word char */
         int extglob;         /* shopt extglob: ?( *( +( @( !( are word parts */
@@ -213,6 +216,24 @@ typedef struct alias_edit {
         size_t orig_start, orig_end;
 } alias_edit;
 
+/* alias expansion state: the table view, the position gate and the stack of
+ * inserted texts with their flat -> original offset map */
+typedef struct alias_state {
+        int enabled;
+        const char* nullable (*nullable lookup)(const char* nonnull name);
+        int next;         /* next word is alias-eligible (trailing space) */
+        int after_redir;  /* a redirection just ended in a redirect list */
+        int after_assign; /* last word was an assignment prefix */
+        int redir_list;   /* a simple command may still start with a redirect */
+        int casepat;      /* reading a case pattern: aliases are off */
+        alias_exp* nullable stack;
+        size_t n;
+        size_t cap;
+        alias_edit* nullable edits;
+        size_t edit_n;
+        size_t edit_cap;
+} alias_state;
+
 typedef struct parser {
         arena* nonnull a;
         parse_input local_src; /* borrowed view used by parser_init_at */
@@ -235,19 +256,7 @@ typedef struct parser {
         sub_cache* nullable subs; /* shared, owned by the outermost parse */
 
         /* alias expansion */
-        int expand_aliases;
-        const char* nullable (*nullable alias_lookup)(const char* nonnull name);
-        int alias_next;         /* next word is alias-eligible (trailing space) */
-        int alias_after_redir;  /* a redirection just ended in a redirect list */
-        int alias_after_assign; /* last word was an assignment prefix */
-        int alias_redir_list;   /* a simple command may still start with a redirect */
-        int alias_casepat;      /* reading a case pattern: aliases are off */
-        alias_exp* nullable alias_stack;
-        size_t alias_n;
-        size_t alias_cap;
-        alias_edit* nullable alias_edits;
-        size_t alias_edit_n;
-        size_t alias_edit_cap;
+        alias_state al;
         size_t consumed;   /* original bytes consumed by the last parse_one */
         size_t read_ahead; /* bytes the lexer read past the current token (heredoc bodies) */
 } parser;

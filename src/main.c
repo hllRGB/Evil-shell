@@ -58,7 +58,7 @@ static int repl(shell* nonnull sh)
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
-                int incomplete = p.lx.hd_incomplete ||
+                int incomplete = p.lx.hd.incomplete ||
                                  (!c && p.err.severity == PSEV_INCOMPLETE);
                 arena_destroy(&a);
                 if (incomplete)

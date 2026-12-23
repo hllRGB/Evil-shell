@@ -386,29 +386,29 @@ static void update_line(lexer* nonnull lx, size_t tok_start)
 
 static void hd_push(lexer* nonnull lx, heredoc_spec spec)
 {
-        if (lx->hd_len == lx->hd_cap) {
-                size_t nc = lx->hd_cap ? lx->hd_cap * 2 : 4;
+        if (lx->hd.n == lx->hd.cap) {
+                size_t nc = lx->hd.cap ? lx->hd.cap * 2 : 4;
                 /* arena: the queue dies with the parse, no explicit free */
                 heredoc_spec* nonnull nv = arena_alloc(lx->a, nc * sizeof(*nv));
-                if (lx->hd_len)
-                        memcpy(nv, lx->hd, lx->hd_len * sizeof(*nv));
-                lx->hd = nv;
-                lx->hd_cap = nc;
+                if (lx->hd.n)
+                        memcpy(nv, lx->hd.specs, lx->hd.n * sizeof(*nv));
+                lx->hd.specs = nv;
+                lx->hd.cap = nc;
         }
-        lx->hd[lx->hd_len++] = spec;
+        lx->hd.specs[lx->hd.n++] = spec;
 }
 
 static void hd_body_push(lexer* nonnull lx, char* nonnull body)
 {
-        if (lx->hd_bodies_len == lx->hd_bodies_cap) {
-                size_t nc = lx->hd_bodies_cap ? lx->hd_bodies_cap * 2 : 4;
+        if (lx->hd.bn == lx->hd.bcap) {
+                size_t nc = lx->hd.bcap ? lx->hd.bcap * 2 : 4;
                 char* nonnull* nonnull nv = arena_alloc(lx->a, nc * sizeof(*nv));
-                if (lx->hd_bodies_len)
-                        memcpy(nv, lx->hd_bodies, lx->hd_bodies_len * sizeof(*nv));
-                lx->hd_bodies = nv;
-                lx->hd_bodies_cap = nc;
+                if (lx->hd.bn)
+                        memcpy(nv, lx->hd.bodies, lx->hd.bn * sizeof(*nv));
+                lx->hd.bodies = nv;
+                lx->hd.bcap = nc;
         }
-        lx->hd_bodies[lx->hd_bodies_len++] = body;
+        lx->hd.bodies[lx->hd.bn++] = body;
 }
 
 static char* nonnull quote_remove(arena* nonnull a, const char* nonnull raw)
@@ -448,8 +448,8 @@ static char* nonnull quote_remove(arena* nonnull a, const char* nonnull raw)
 static void read_heredocs(lexer* nonnull lx)
 {
         int incomplete = 0;
-        while (lx->hd_len > 0) {
-                heredoc_spec* nonnull sp = &lx->hd[0];
+        while (lx->hd.n > 0) {
+                heredoc_spec* nonnull sp = &lx->hd.specs[0];
                 strbuf b;
                 sb_init(&b);
                 size_t dlen = strlen(sp->delim);
@@ -512,20 +512,20 @@ static void read_heredocs(lexer* nonnull lx)
                 char* nonnull body = arena_strdup(lx->a, b.s ? b.s : "");
                 sb_free(&b);
                 hd_body_push(lx, body);
-                memmove(lx->hd, lx->hd + 1, (lx->hd_len - 1) * sizeof(*lx->hd));
-                lx->hd_len--;
+                memmove(lx->hd.specs, lx->hd.specs + 1, (lx->hd.n - 1) * sizeof(*lx->hd.specs));
+                lx->hd.n--;
         }
         /* sticky for this parser: a later read with an empty queue must not
          * clear it (the completeness check looks after the whole parse) */
         if (incomplete)
-                lx->hd_incomplete = 1;
+                lx->hd.incomplete = 1;
 }
 
 static char* nullable lexer_pop_heredoc(lexer* nonnull lx)
 {
-        if (lx->hd_bodies_taken >= lx->hd_bodies_len)
+        if (lx->hd.taken >= lx->hd.bn)
                 return NULL;
-        return lx->hd_bodies[lx->hd_bodies_taken++];
+        return lx->hd.bodies[lx->hd.taken++];
 }
 
 static token make_token(lexer* nonnull lx, token_type t, size_t start, size_t end)
@@ -573,7 +573,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 if (lx->pos >= lx->len) {
                         if (lexer_fetch(lx))
                                 continue;
-                        if (lx->hd_len)
+                        if (lx->hd.n)
                                 read_heredocs(lx);
                         return make_token(lx, TOK_EOF, lx->pos, lx->pos);
                 }
@@ -594,7 +594,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
 
                 if (c == '\n') {
                         lx->pos++;
-                        if (lx->hd_len)
+                        if (lx->hd.n)
                                 read_heredocs(lx);
                         return make_token(lx, TOK_NEWLINE, start, lx->pos);
                 }
@@ -680,8 +680,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                                 return make_token(lx, TOK_EOF, start, start);
                         lx->pos += oplen;
                         if (tt == TOK_DLESS || tt == TOK_DLESSDASH) {
-                                lx->expect_hd = 1;
-                                lx->expect_hd_strip = (tt == TOK_DLESSDASH);
+                                lx->hd.expect = 1;
+                                lx->hd.strip = (tt == TOK_DLESSDASH);
                         }
                         return make_token(lx, tt, start, lx->pos);
                 }
@@ -725,17 +725,17 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         }
                 }
                 lx->pos = start + wlen;
-                if (lx->expect_hd) {
+                if (lx->hd.expect) {
                         heredoc_spec sp = {
                             .delim = quote_remove(lx->a, tok.text),
                             .quoted = tok.quoted,
-                            .strip = lx->expect_hd_strip,
+                            .strip = lx->hd.strip,
                             .line = tok.line,
                             .body = NULL,
                         };
                         hd_push(lx, sp);
-                        lx->expect_hd = 0;
-                        lx->expect_hd_strip = 0;
+                        lx->hd.expect = 0;
+                        lx->hd.strip = 0;
                         return tok; /* a heredoc delimiter is never a keyword */
                 }
                 if (lx->alias_check &&
@@ -801,9 +801,9 @@ static void next_token(parser* nonnull p)
         }
         if (!(p->tok.type == TOK_WORD || (p->tok.type & TOK_KEYWORDS))) {
                 /* the flags only carry over to an immediately following word */
-                p->alias_next = 0;
-                p->alias_after_redir = 0;
-                p->alias_after_assign = 0;
+                p->al.next = 0;
+                p->al.after_redir = 0;
+                p->al.after_assign = 0;
         }
         /* parsing never goes back before the current token: entries that end
          * earlier can never be looked up again */
@@ -886,31 +886,31 @@ static char* nonnull alias_name_dup(parser* nonnull p, size_t s, size_t e)
 
 static int alias_active(parser* nonnull p, const char* nonnull name)
 {
-        for (size_t i = 0; i < p->alias_n; i++)
-                if (!strcmp(p->alias_stack[i].name, name))
+        for (size_t i = 0; i < p->al.n; i++)
+                if (!strcmp(p->al.stack[i].name, name))
                         return 1;
         return 0;
 }
 
 static void alias_push(parser* nonnull p, char* nonnull name, size_t end, int expand_next)
 {
-        if (p->alias_n == p->alias_cap) {
-                size_t nc = p->alias_cap ? p->alias_cap * 2 : 8;
+        if (p->al.n == p->al.cap) {
+                size_t nc = p->al.cap ? p->al.cap * 2 : 8;
                 alias_exp* nonnull nv = arena_alloc(p->a, nc * sizeof(*nv));
-                if (p->alias_n)
-                        memcpy(nv, p->alias_stack, p->alias_n * sizeof(*nv));
-                p->alias_stack = nv;
-                p->alias_cap = nc;
+                if (p->al.n)
+                        memcpy(nv, p->al.stack, p->al.n * sizeof(*nv));
+                p->al.stack = nv;
+                p->al.cap = nc;
         }
-        p->alias_stack[p->alias_n++] = (alias_exp){name, end, expand_next};
+        p->al.stack[p->al.n++] = (alias_exp){name, end, expand_next};
 }
 
 /* map an offset in the spliced buffer back to the caller's input */
 static size_t alias_original_offset(parser* nonnull p, size_t flat)
 {
         ptrdiff_t delta = 0;
-        for (size_t i = 0; i < p->alias_edit_n; i++) {
-                alias_edit* nonnull ed = &p->alias_edits[i];
+        for (size_t i = 0; i < p->al.edit_n; i++) {
+                alias_edit* nonnull ed = &p->al.edits[i];
                 if (flat <= ed->flat_start)
                         break; /* at the start: the span is not entered yet */
                 if (flat < ed->flat_end)
@@ -923,8 +923,8 @@ static size_t alias_original_offset(parser* nonnull p, size_t flat)
 
 static void alias_edit_note(parser* nonnull p, size_t start, size_t end, size_t vlen)
 {
-        for (size_t i = 0; i < p->alias_edit_n; i++) {
-                alias_edit* nonnull ed = &p->alias_edits[i];
+        for (size_t i = 0; i < p->al.edit_n; i++) {
+                alias_edit* nonnull ed = &p->al.edits[i];
                 if (start >= ed->flat_start && start < ed->flat_end) {
                         /* nested expansion stays part of the outer span */
                         ed->flat_end = (size_t)((ptrdiff_t)ed->flat_end +
@@ -934,15 +934,15 @@ static void alias_edit_note(parser* nonnull p, size_t start, size_t end, size_t 
         }
         size_t os = alias_original_offset(p, start);
         size_t oe = alias_original_offset(p, end);
-        if (p->alias_edit_n == p->alias_edit_cap) {
-                size_t nc = p->alias_edit_cap ? p->alias_edit_cap * 2 : 8;
+        if (p->al.edit_n == p->al.edit_cap) {
+                size_t nc = p->al.edit_cap ? p->al.edit_cap * 2 : 8;
                 alias_edit* nonnull nv = arena_alloc(p->a, nc * sizeof(*nv));
-                if (p->alias_edit_n)
-                        memcpy(nv, p->alias_edits, p->alias_edit_n * sizeof(*nv));
-                p->alias_edits = nv;
-                p->alias_edit_cap = nc;
+                if (p->al.edit_n)
+                        memcpy(nv, p->al.edits, p->al.edit_n * sizeof(*nv));
+                p->al.edits = nv;
+                p->al.edit_cap = nc;
         }
-        p->alias_edits[p->alias_edit_n++] = (alias_edit){start, start + vlen, os, oe};
+        p->al.edits[p->al.edit_n++] = (alias_edit){start, start + vlen, os, oe};
 }
 
 static void alias_splice(parser* nonnull p, size_t start, size_t end, const char* nonnull val,
@@ -969,16 +969,16 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->lx.len = nlen;
         p->lx.pos = start;
         p->lx.line_pos = start;
-        for (size_t i = 0; i < p->alias_n; i++)
-                if (p->alias_stack[i].end >= start)
-                        p->alias_stack[i].end += delta;
+        for (size_t i = 0; i < p->al.n; i++)
+                if (p->al.stack[i].end >= start)
+                        p->al.stack[i].end += delta;
         int expand_next =
             vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t');
         alias_push(p, arena_strdup(p->a, name), start + vlen, expand_next);
         /* the first word of the replacement inherits the alias position, so
          * it may itself be an alias (recursive expansion) */
         if (vlen)
-                p->alias_next = 1;
+                p->al.next = 1;
         /* positions shifted: cached sub-AST keys are no longer valid, but
          * the root buffer they are relative to is still the same */
         if (p->subs) {
@@ -995,35 +995,35 @@ static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n
 /* called by the lexer after it scans a word; 1 = input rewritten */
 static int alias_try(parser* nonnull p, size_t start, size_t end, int quoted)
 {
-        while (p->alias_n && p->alias_stack[p->alias_n - 1].end <= start) {
-                alias_exp* nonnull ae = &p->alias_stack[--p->alias_n];
+        while (p->al.n && p->al.stack[p->al.n - 1].end <= start) {
+                alias_exp* nonnull ae = &p->al.stack[--p->al.n];
                 if (ae->expand_next)
-                        p->alias_next = 1;
+                        p->al.next = 1;
         }
-        if (!p->expand_aliases || !p->alias_lookup)
+        if (!p->al.enabled || !p->al.lookup)
                 return 0;
         /* bash: command_token_position() && !PST_CASEPAT. A quoted word
          * never runs alias_expand_token, so PST_ALEXPNEXT survives it. */
-        int cmdpos = !p->alias_casepat &&
-                     (p->alias_after_assign || p->alias_after_redir ||
+        int cmdpos = !p->al.casepat &&
+                     (p->al.after_assign || p->al.after_redir ||
                       alias_ok_after(p->lx.last_tok));
         int assign_pos =
             start < end && cmdpos && word_assignment_eq_n(p_text(p) + start, end - start);
         if (quoted || start >= end) {
-                p->alias_after_redir = 0;
-                p->alias_after_assign = assign_pos;
+                p->al.after_redir = 0;
+                p->al.after_assign = assign_pos;
                 return 0;
         }
-        int eligible = p->alias_next || cmdpos;
-        p->alias_next = 0;
-        p->alias_after_redir = 0;
-        p->alias_after_assign = assign_pos;
+        int eligible = p->al.next || cmdpos;
+        p->al.next = 0;
+        p->al.after_redir = 0;
+        p->al.after_assign = assign_pos;
         if (!eligible)
                 return 0;
         char* nonnull name = alias_name_dup(p, start, end);
         int expanded = 0;
         if (!alias_active(p, name)) {
-                const char* nullable val = p->alias_lookup(name);
+                const char* nullable val = p->al.lookup(name);
                 if (val) {
                         alias_splice(p, start, end, val, strlen(val), name);
                         expanded = 1;
@@ -1072,8 +1072,8 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         hp.lx.len = blen;
         hp.braceexpand = 0;
         /* aliases inside $( ) in the body expand with the caller's state */
-        hp.expand_aliases = p->expand_aliases;
-        hp.alias_lookup = p->alias_lookup;
+        hp.al.enabled = p->al.enabled;
+        hp.al.lookup = p->al.lookup;
         hp.lx.alias_check = p->lx.alias_check;
         hp.no_error_output = 1; /* errors surface through *errmsg */
         hp.tok = (token){.type = TOK_WORD,
@@ -1553,8 +1553,8 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
         /* a command word may follow only while this is a leading redirect list */
-        p->alias_after_redir = p->alias_redir_list;
-        p->alias_after_assign = 0;
+        p->al.after_redir = p->al.redir_list;
+        p->al.after_assign = 0;
         advance(p);
         return r;
 }
@@ -1562,8 +1562,8 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
 static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 {
         redirect* nullable* nonnull tail = &c->redirs;
-        int save_redir_list = p->alias_redir_list;
-        p->alias_redir_list = 0; /* trailing redirects do not start a command */
+        int save_redir_list = p->al.redir_list;
+        p->al.redir_list = 0; /* trailing redirects do not start a command */
         for (;;) {
                 if (p->tok.type == TOK_LEX_ERROR)
                         perror_tok(p, &p->tok, "syntax error near unexpected end of file");
@@ -1591,7 +1591,7 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
                         break;
                 }
         }
-        p->alias_redir_list = save_redir_list;
+        p->al.redir_list = save_redir_list;
 }
 
 /* ---------- arithmetic / conditional raw scans ---------- */
@@ -1702,7 +1702,7 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
                  * parent's masks: re-read it with `then' as a terminator */
                 p->have_peek = 0;
                 if (p->tok.type == TOK_NEWLINE &&
-                    p->lx.hd_bodies_taken < p->lx.hd_bodies_len) {
+                    p->lx.hd.taken < p->lx.hd.bn) {
                         /* the lookahead already gathered heredoc bodies past
                          * this newline: rewinding would reparse them as code */
                         resolve_heredocs(p);
@@ -1916,7 +1916,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
         token_mask save_term = p->term_mask;
         p->lexer_mask = TOK_WORD | TOK_LPAREN | TOK_PIPE | TOK_RPAREN | TOK_NEWLINE;
         p->term_mask = 0;
-        p->alias_casepat = 1; /* patterns never expand aliases (bash) */
+        p->al.casepat = 1; /* patterns never expand aliases (bash) */
         if (p->tok.type != TOK_WORD && p->tok.type != TOK_LPAREN) {
                 /* the pattern start was read under the caller's masks */
                 parser_relex(p);
@@ -1942,7 +1942,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
                 if (p->tok.type == TOK_RPAREN) {
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
-                        p->alias_casepat = 0; /* the clause body is normal code */
+                        p->al.casepat = 0; /* the clause body is normal code */
                         advance(p);           /* closing ) */
                         break;
                 }
@@ -1956,7 +1956,7 @@ static command* nonnull parse_case(parser* nonnull p)
         /* the subject is a pure word position */
         token_mask subj_lex = p->lexer_mask;
         token_mask subj_term = p->term_mask;
-        int save_casepat = p->alias_casepat;
+        int save_casepat = p->al.casepat;
         p->lexer_mask = TOK_WORD_POS;
         p->term_mask = TOK_EOF;
         advance(p); /* case */
@@ -1967,7 +1967,7 @@ static command* nonnull parse_case(parser* nonnull p)
         advance(p);
         skip_newlines(p);
         expect_word(p, "in");
-        p->alias_casepat = 1;
+        p->al.casepat = 1;
         skip_newlines(p);
         p->lexer_mask = subj_lex;
         p->term_mask = subj_term;
@@ -1989,15 +1989,15 @@ static command* nonnull parse_case(parser* nonnull p)
                 cl->body = parse_list(p, &ss);
                 if (p->tok.type == TOK_DSEMI) {
                         cl->term = 0;
-                        p->alias_casepat = 1; /* the next pattern is read now */
+                        p->al.casepat = 1; /* the next pattern is read now */
                         advance(p);
                 } else if (p->tok.type == TOK_SEMI_AND) {
                         cl->term = 1;
-                        p->alias_casepat = 1;
+                        p->al.casepat = 1;
                         advance(p);
                 } else if (p->tok.type == TOK_DSEMI_AND) {
                         cl->term = 2;
-                        p->alias_casepat = 1;
+                        p->al.casepat = 1;
                         advance(p);
                 } else {
                         cl->term = 0;
@@ -2011,7 +2011,7 @@ static command* nonnull parse_case(parser* nonnull p)
         term_consume(p); /* esac */
         c->u.case_cmd.clauses = head;
         parse_trailing_redirects(p, c);
-        p->alias_casepat = save_casepat;
+        p->al.casepat = save_casepat;
         return c;
 }
 
@@ -2196,14 +2196,14 @@ static command* nonnull parse_time(parser* nonnull p)
                 if (is_word(&p->tok, "-p") && !time_opt) {
                         posix = 1;
                         time_opt = 1;
-                        p->alias_next = 1; /* the timed command word follows */
+                        p->al.next = 1; /* the timed command word follows */
                         advance(p);
                         continue;
                 }
                 if (is_word(&p->tok, "--")) {
                         /* bash: -- also selects posix format */
                         posix = 1;
-                        p->alias_next = 1;
+                        p->al.next = 1;
                         advance(p);
                         break;
                 }
@@ -2616,8 +2616,8 @@ static command* nonnull parse_simple_command(parser* nonnull p)
         const char* nullable cmdtext = NULL;
         command* nonnull c = new_cmd(p, CMD_SIMPLE);
         redirect* nullable* nonnull rtail = &c->redirs;
-        int save_redir_list = p->alias_redir_list;
-        p->alias_redir_list = 1; /* leading redirects: a command word may follow */
+        int save_redir_list = p->al.redir_list;
+        p->al.redir_list = 1; /* leading redirects: a command word may follow */
         for (;;) {
                 if (p->tok.type == TOK_LEX_ERROR)
                         perror_tok(p, &p->tok, "syntax error near unexpected end of file");
@@ -2654,7 +2654,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                                 elem* nonnull e = parse_array_assign(p);
                                 *tail = e;
                                 tail = &e->next;
-                                p->alias_redir_list = 0; /* a word element was read */
+                                p->al.redir_list = 0; /* a word element was read */
                                 continue;
                         }
                         const char* nullable aeq = !have_cmd ? word_assignment_eq(cur.text) : NULL;
@@ -2672,7 +2672,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                                 have_cmd = 1;
                         }
                         advance(p);
-                        p->alias_redir_list = 0; /* a word element was read */
+                        p->al.redir_list = 0; /* a word element was read */
                         elem* nonnull e = arena_alloc(p->a, sizeof(*e));
                         memset(e, 0, sizeof(*e));
                         e->type = ELEM_WORD;
@@ -2685,7 +2685,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
         }
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
-        p->alias_redir_list = save_redir_list;
+        p->al.redir_list = save_redir_list;
         if (p->tok.type == TOK_WORD && p->tok.start == p->tok.end)
                 next_token(p); /* re-read the terminator with the caller's masks */
         if (!head && !c->redirs)
@@ -2903,7 +2903,7 @@ enum { SUB_PARSE_MORE = -1,
 
 static int sub_parse_result(const parser* nonnull sp)
 {
-        if (sp->lx.hd_incomplete || sp->err.severity == PSEV_INCOMPLETE)
+        if (sp->lx.hd.incomplete || sp->err.severity == PSEV_INCOMPLETE)
                 return SUB_PARSE_MORE;
         /* stopped at physical end with no error: the closing terminator is
          * simply not in the buffer yet */
@@ -2947,7 +2947,7 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
         parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
-        parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
+        parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
         command* nullable ast = NULL;
 
         if (script_mode) {
@@ -2999,7 +2999,7 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
         sp.braceexpand = p->braceexpand;
-        parser_enable_alias(&sp, p->expand_aliases, p->alias_lookup);
+        parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
         sp.lx.funsub_mode = 1;
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
         sp.term_mask = TOK_RBRACE | TOK_EOF;
@@ -3634,8 +3634,8 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         p->lx.start = parent->lx.start + start;
         p->lx.len = parent->lx.len - start;
         p->braceexpand = parent->braceexpand;
-        p->expand_aliases = parent->expand_aliases;
-        p->alias_lookup = parent->alias_lookup;
+        p->al.enabled = parent->al.enabled;
+        p->al.lookup = parent->al.lookup;
         p->lx.alias_check = parent->lx.alias_check;
         parser_inherit_nest(p, parent);
         next_token(p);
@@ -3673,13 +3673,13 @@ void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull sr
 
 int parser_alias_pending(const parser* nonnull p)
 {
-        return p->alias_n > 0 && p->alias_stack[p->alias_n - 1].end > p->tok.start;
+        return p->al.n > 0 && p->al.stack[p->al.n - 1].end > p->tok.start;
 }
 
 void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*nullable lookup)(const char* nonnull name))
 {
-        p->expand_aliases = expand;
-        p->alias_lookup = lookup;
+        p->al.enabled = expand;
+        p->al.lookup = lookup;
         p->lx.alias_check = expand && lookup ? alias_check_hook : NULL;
         if (!expand || !lookup || p->tok.type == TOK_EOF || p->tok.type == TOK_NONE)
                 return;
