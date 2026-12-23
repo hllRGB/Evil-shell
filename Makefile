@@ -2,7 +2,7 @@
 
 CLANG := $(shell command -v clang)
 
-.PHONY: dev release staticrelease san test test-san test-leak scan format clean oils pgo autofdo bench
+.PHONY: dev release staticrelease san test test-san test-leak scan format clean oils pgo autofdo release++ bench
 
 dev:
 	cmake --preset dev
@@ -120,6 +120,14 @@ autofdo:
 	  -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=full -fauto-profile=$(CURDIR)/$(AUTOFDO_PROF)"
 	cmake --build $(AUTOFDO_DIR)/use
 	@echo "AutoFDO binary: $(AUTOFDO_DIR)/use/evil"
+
+# release with every profile available. Combining -fprofile-instr-use and
+# -fauto-profile in one build was measured slower than PGO alone, so each
+# profile produces its own binary; PGO is the primary one.
+release++: pgo autofdo
+	@echo "release++ artifacts:"
+	@echo "  PGO (primary):    $(PGO_DIR)/use/evil"
+	@echo "  AutoFDO:          $(AUTOFDO_DIR)/use/evil"
 
 # benchmark the current release build against bash (see bench/bench.py)
 bench: release
