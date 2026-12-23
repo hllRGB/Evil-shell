@@ -1841,11 +1841,7 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
         if (!ai->append) {
                 /* compound assignment replaces the whole value */
                 if (v->attrs & V_ASSOC) {
-                        for (size_t i = 0; i < v->assoc_len; i++) {
-                                free(v->assoc[i].key);
-                                free(v->assoc[i].val);
-                        }
-                        v->assoc_len = 0;
+                        var_assoc_clear(v);
                 } else if (v->attrs & V_ARRAY) {
                         var_array_clear(v);
                 } else if (v->value) {
@@ -2614,11 +2610,7 @@ static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
         if (v->attrs & V_ARRAY) {
                 var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
-                for (size_t i = 0; i < v->assoc_len; i++) {
-                        free(v->assoc[i].key);
-                        free(v->assoc[i].val);
-                }
-                v->assoc_len = 0;
+                var_assoc_clear(v);
                 v->attrs &= ~V_ASSOC;
         } else {
                 free(v->value);
