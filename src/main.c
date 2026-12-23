@@ -73,8 +73,8 @@ static int repl(shell* nonnull sh)
                 status = sh_run_top(sh, pending.s, 1);
                 sb_free(&pending);
                 sb_init(&pending);
-                if (sh->exn_kind == EXN_EXIT) {
-                        sh->exn_kind = EXN_NONE;
+                if (sh->xs.exn_kind == EXN_EXIT) {
+                        sh->xs.exn_kind = EXN_NONE;
                         break;
                 }
         }
@@ -92,8 +92,8 @@ static int run_stream(shell* nonnull sh, int fd)
         int status = sh_run_input(sh, limit);
         while (sh->ps.input != limit)
                 input_pop(&sh->ps.input);
-        if (sh->exn_kind == EXN_EXIT)
-                sh->exn_kind = EXN_NONE;
+        if (sh->xs.exn_kind == EXN_EXIT)
+                sh->xs.exn_kind = EXN_NONE;
         return status;
 }
 
@@ -395,15 +395,15 @@ int main(int argc, char* nullable* nonnull argv)
         /* EXIT trap */
         exn_frame f;
         f.prev = NULL;
-        sh.exn = &f;
+        sh.xs.exn = &f;
         sh.last_status = status;
         if (setjmp(f.jb) == 0) {
                 sh_run_exit_trap(&sh);
         } else {
-                if (sh.exn_kind == EXN_EXIT)
-                        status = sh.exn_code;
+                if (sh.xs.exn_kind == EXN_EXIT)
+                        status = sh.xs.exn_code;
         }
-        sh.exn = NULL;
+        sh.xs.exn = NULL;
         fflush(NULL);
         return status;
 }

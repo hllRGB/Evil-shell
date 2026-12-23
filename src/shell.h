@@ -190,6 +190,18 @@ typedef struct getopts_state {
         int assigned;          /* OPTIND was assigned: restart */
 } getopts_state;
 
+/* exception/resume machinery: the active frame, the pending exception and
+ * the flags that decide whether a command or the reader resumes */
+typedef struct exception_state {
+        exn_frame* nullable exn;
+        int exn_kind;
+        int exn_code;
+        int exn_count;
+        int resume_top;    /* resume after arithmetic errors at top-level commands */
+        int resume_abort;  /* ... and after assignment-abort errors (file units) */
+        int errexit_ignore;
+} exception_state;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -198,18 +210,14 @@ typedef struct shell {
         pid_t last_bg_pid;
         pid_t shell_pid;
 
-        int errexit_ignore;
-
         call_frame cf;
 
         int loop_depth;
         int interactive;
         int in_subshell;
 
-        exn_frame* nullable exn;
-        int exn_kind;
-        int exn_code;
-        int exn_count;
+        /* exception and resume state */
+        exception_state xs;
         int exec_depth; /* current exec nesting */
 
         func_entry* nullable functions;
@@ -249,8 +257,6 @@ typedef struct shell {
         int debug_ast;   /* EVIL_DUMP_AST: dump every parsed AST */
         int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
         job_state js;
-        int resume_top;    /* resume after arithmetic errors at top-level commands */
-        int resume_abort;  /* ... and after assignment-abort errors (file units) */
         pid_t shell_pgid;
         int tty_fd;
         sh_opt_save* nullable opt_saves;
