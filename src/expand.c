@@ -691,23 +691,7 @@ static size_t* nonnull char_boundaries(const char* nonnull s, size_t* nonnull co
 static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, const char* nonnull pat, const unsigned char* nonnull q, int longest)
 {
         char* nonnull s = *sp;
-        size_t nb;
-        size_t* nonnull bd = char_boundaries(s, &nb);
-        size_t best = SIZE_MAX;
-        if (longest) {
-                for (size_t i = nb; i-- > 0;)
-                        if (match_exact(sh, pat, q, s, bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
-        } else {
-                for (size_t i = 0; i < nb; i++)
-                        if (match_exact(sh, pat, q, s, bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
-        }
-        free(bd);
+        size_t best = sh_match_prefix_len(pat, q, s, strlen(s), sh->shopts.extglob, longest);
         if (best == SIZE_MAX || best == 0)
                 return;
         char* nonnull n = xstrdup(s + best);
@@ -718,24 +702,8 @@ static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, const ch
 static void remove_suffix(shell* nonnull sh, char* nonnull* nonnull sp, const char* nonnull pat, const unsigned char* nonnull q, int longest)
 {
         char* nonnull s = *sp;
-        size_t nb;
-        size_t* nonnull bd = char_boundaries(s, &nb);
-        size_t total = bd[nb - 1];
-        size_t best = SIZE_MAX;
-        if (longest) {
-                for (size_t i = 0; i < nb; i++)
-                        if (match_exact(sh, pat, q, s + bd[i], total - bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
-        } else {
-                for (size_t i = nb; i-- > 0;)
-                        if (match_exact(sh, pat, q, s + bd[i], total - bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
-        }
-        free(bd);
+        size_t total = strlen(s);
+        size_t best = sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, longest);
         if (best == SIZE_MAX || best == total)
                 return;
         char* nonnull n = xstrndup(s, best);
@@ -771,12 +739,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
         sb_init(&out);
 
         if (mode == 1) { /* prefix */
-                size_t best = SIZE_MAX;
-                for (size_t i = nb; i-- > 0;)
-                        if (match_exact(sh, pat, q, s, bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
+                size_t best = sh_match_prefix_len(pat, q, s, total, sh->shopts.extglob, 1);
                 if (best != SIZE_MAX) {
                         sb_put_repl(&out, repl, s, best);
                         sb_puts(&out, s + best);
@@ -790,12 +753,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                 return;
         }
         if (mode == 2) { /* suffix */
-                size_t best = SIZE_MAX;
-                for (size_t i = 0; i < nb; i++)
-                        if (match_exact(sh, pat, q, s + bd[i], total - bd[i])) {
-                                best = bd[i];
-                                break;
-                        }
+                size_t best = sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, 1);
                 if (best != SIZE_MAX) {
                         sb_putn(&out, s, best);
                         sb_put_repl(&out, repl, s + best, total - best);
@@ -813,6 +771,11 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
         int changed = 0;
         int literal = pat_literal(pat, q);
         size_t plen = literal ? strlen(pat) : 0;
+        size_t* nullable ends = NULL;
+        if (!literal) {
+                ends = xmalloc(nb * sizeof(size_t));
+                sh_match_longest_all(pat, q, s, total, bd, nb, sh->shopts.extglob, ends);
+        }
         while (ci < nb - 1) {
                 size_t i = bd[ci];
                 size_t mcj = 0;
@@ -821,12 +784,8 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                         size_t cj = bd_find(bd, nb, i + plen);
                         if (cj != SIZE_MAX && cj > ci && match_exact(sh, pat, q, s + i, plen))
                                 mcj = cj;
-                } else {
-                        for (size_t cj = nb - 1; cj > ci; cj--)
-                                if (match_exact(sh, pat, q, s + i, bd[cj] - i)) {
-                                        mcj = cj;
-                                        break;
-                                }
+                } else if (ends[ci] != SIZE_MAX && ends[ci] > ci) {
+                        mcj = ends[ci];
                 }
                 if (mcj) {
                         sb_put_repl(&out, repl, s + i, bd[mcj] - i);
@@ -841,6 +800,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                         ci++;
                 }
         }
+        free(ends);
         if (!changed) {
                 sb_free(&out);
                 free(bd);
