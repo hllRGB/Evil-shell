@@ -4063,6 +4063,15 @@ static int exec_onecmd(shell* nonnull sh, command* nullable c)
         return exec_command(sh, c);
 }
 
+/* setjmp in its own frame: the parser and its counters stay defined after
+ * a longjmp out of parse_one (C11 7.13.2.1p3) */
+static command* nullable parse_one_catch(parser* nonnull q)
+{
+        if (setjmp(q->jb) == 0)
+                return parse_one(q);
+        return NULL;
+}
+
 static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, arena* nullable reuse, int resume_mode,
                                 int line_base)
 {
@@ -4111,9 +4120,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         size_t used = 0;
                         int failed = 0;
                         for (;;) {
-                                command* nullable c = NULL;
-                                if (setjmp(q.jb) == 0)
-                                        c = parse_one(&q);
+                                command* nullable c = parse_one_catch(&q);
                                 used = q.consumed;
                                 if (used > len - pos)
                                         used = len - pos;
@@ -4327,9 +4334,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                 sh->ps.nest_max = q.nest_max;
                 q.braceexpand = sh->opts.braceexpand;
                 for (;;) {
-                        command* nullable c = NULL;
-                        if (setjmp(q.jb) == 0)
-                                c = parse_one(&q);
+                        command* nullable c = parse_one_catch(&q);
                         size_t used = q.consumed;
                         if (used > pi->len - *pos)
                                 used = pi->len - *pos;

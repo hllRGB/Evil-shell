@@ -1002,6 +1002,15 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
 static size_t sub_cache_mark(parser* nonnull p);
 static void sub_cache_rewind(parser* nonnull p, size_t n);
 
+/* The setjmp lives in this frame: objects local to the caller stay defined
+ * after a longjmp (C11 7.13.2.1p3). */
+static word* nullable compile_heredoc_word(parser* nonnull hp, const char* nonnull body, size_t blen)
+{
+        if (setjmp(hp->jb) == 0)
+                return compile_word(hp, body, blen, WCF_HEREDOC);
+        return NULL;
+}
+
 /* Heredoc bodies are known at parse time: compile them with heredoc
  * semantics. On a syntax error keep the raw body for the runtime path
  * (bash reports it at run time and continues). */
@@ -1028,10 +1037,8 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         hp.lx.line_pos = 0;
         hp.lx.line = 1;
         hp.lx.last_tok = TOK_NONE;
-        word* nullable w = NULL;
         *errmsg = NULL;
-        if (setjmp(hp.jb) == 0)
-                w = compile_word(&hp, body, hp.lx.len, WCF_HEREDOC);
+        word* nullable w = compile_heredoc_word(&hp, body, hp.lx.len);
         sub_cache_rewind(p, cache_n);
         if (!w) {
                 arena_restore(p->a, cp);
@@ -1649,8 +1656,16 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
                 /* the first token of the elif condition was read under the
                  * parent's masks: re-read it with `then' as a terminator */
                 p->have_peek = 0;
-                p->lx.pos = p->tok.start;
-                next_token(p);
+                if (p->tok.type == TOK_NEWLINE &&
+                    p->lx.hd_bodies_taken < p->lx.hd_bodies_len) {
+                        /* the lookahead already gathered heredoc bodies past
+                         * this newline: rewinding would reparse them as code */
+                        resolve_heredocs(p);
+                        next_token(p);
+                } else {
+                        p->lx.pos = p->tok.start;
+                        next_token(p);
+                }
         }
         command* nullable cond = parse_list(p, NULL);
         if (!term_is(p, "then"))
@@ -2852,6 +2867,18 @@ static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
         p->nest_max = parent->nest_max; /* EVIL_NEST_MAX */
 }
 
+/* parse a list under SP's error target; 0 when an exception was caught.
+ * The setjmp lives in this frame so SP stays defined after a longjmp. */
+static int parse_list_catch(parser* nonnull sp, const stopset* nullable ss,
+                           command * nullable * nonnull out)
+{
+        if (setjmp(sp->jb) == 0) {
+                *out = parse_list(sp, ss);
+                return 1;
+        }
+        return 0;
+}
+
 /* Parse a nested shell fragment ($(...), <(...), `...`) with the real
  * parser. On failure the arena is rewound to the checkpoint, so the caller
  * can fall back to raw text. */
@@ -2886,15 +2913,14 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
         stopset ss = TOK_RPAREN;
         sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
         sp.term_mask = TOK_RPAREN | TOK_EOF;
-        if (setjmp(sp.jb)) {
+        /* the first token was read before the masks were set, so the stop
+         * set still has to accept a leading ')' */
+        if (!parse_list_catch(&sp, &ss, &ast)) {
                 int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return res;
         }
-        /* the first token was read before the masks were set, so the stop
-         * set still has to accept a leading ')' */
-        ast = parse_list(&sp, &ss);
         if (!(sp.tok.type == TOK_RPAREN ||
               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
                 int res = sub_parse_result(&sp);
@@ -2929,12 +2955,12 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         sp.have_peek = 0;
         sp.lx.pos = sp.tok.start;
         next_token(&sp);
-        if (setjmp(sp.jb)) {
+        command* nullable ast = NULL;
+        if (!parse_list_catch(&sp, NULL, &ast)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return SUB_PARSE_ERROR;
         }
-        command* nullable ast = parse_list(&sp, NULL);
         if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
@@ -2961,14 +2987,14 @@ static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
         stopset ss = TOK_RPAREN;
         sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
         sp.term_mask = TOK_RPAREN | TOK_EOF;
-        if (setjmp(sp.jb)) {
+        command* nullable ast = NULL;
+        if (!parse_list_catch(&sp, &ss, &ast)) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return res;
         }
-        command* nullable ast = parse_list(&sp, &ss);
         if (!(sp.tok.type == TOK_RPAREN ||
               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len))) {
                 int res = sub_parse_result(&sp);
@@ -3036,14 +3062,14 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
         sp.have_peek = 0;
         sp.lx.pos = sp.tok.start;
         next_token(&sp);
-        if (setjmp(sp.jb)) {
+        command* nullable ast = NULL;
+        if (!parse_list_catch(&sp, NULL, &ast)) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
                 return res;
         }
-        command* nullable ast = parse_list(&sp, NULL);
         if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
@@ -3623,6 +3649,17 @@ void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*n
         next_token(p);
 }
 
+/* setjmp in its own frame: P and OK stay defined after a longjmp */
+static word* nullable compile_word_catch(parser* nonnull p, const char* nonnull text, size_t len, int flags,
+                                        int* nonnull ok)
+{
+        if (setjmp(p->jb) == 0) {
+                *ok = 1;
+                return compile_word(p, text, len, flags);
+        }
+        return NULL;
+}
+
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text, size_t len, int extglob,
                                           int flags, int* nonnull ok)
 {
@@ -3640,12 +3677,8 @@ word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull 
         p.tok.line = 1;
         p.tok.quoted = 0;
         p.have_peek = 0;
-        word* nullable w = NULL;
         *ok = 0;
-        if (setjmp(p.jb) == 0) {
-                w = compile_word(&p, text, len, flags);
-                *ok = 1;
-        }
+        word* nullable w = compile_word_catch(&p, text, len, flags, ok);
         free(subs.v); /* compile-time cache */
         free(subs.hash);
         if (!*ok)

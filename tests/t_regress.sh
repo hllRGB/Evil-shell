@@ -1380,6 +1380,12 @@ echo "st=$?"
 sed -e 's/^[^:]*: //' -e 's/line [0-9][0-9]*/line L/g' $hf
 rm -f $hf
 
+echo "== heredoc: elif lookahead does not reparse the body =="
+( if false; then cat <<XEOF; elif
+echo OOPS
+XEOF
+false; then echo bad; else echo good; fi )
+
 echo "== parse: one line prefix per diagnostic =="
 ef=${TMPDIR:-/tmp}/evil_regress_pe
 ( eval 'echo )' ) 2> $ef
