@@ -4079,6 +4079,12 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
                         dup2(out_fd, 1);
                         close(out_fd);
                 }
+                /* the substitution child needs only its own pipe end: any
+                 * inherited parent-side descriptor would keep the pipe open
+                 * and the reader would never see end-of-file */
+                for (int k = 0; k < sh->ec.procsub_n; k++)
+                        if (sh->ec.procsub_fds[k] != in_fd && sh->ec.procsub_fds[k] != out_fd)
+                                close(sh->ec.procsub_fds[k]);
                 sh->sess.subshell++;
                 reset_subshell(sh, 0);
                 reset_child_signals(sh);

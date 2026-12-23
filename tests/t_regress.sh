@@ -1385,6 +1385,10 @@ unalias al_ sp_ mk_ qw_ cs_ ap_
 shopt -u expand_aliases
 )
 
+echo "== process substitution: reader sees EOF =="
+( seq 3 > >(tac); wait )
+( cat <(echo one) <(echo two) | sort )
+
 echo "== invocation: option parsing"
 ( $BASH +c 'echo plus-c'; echo "st=$?" )
 ( $BASH -c -z 'echo z'; echo "st=$?" )

@@ -2586,6 +2586,9 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                 case WE_PROCSUB: {
                         int fds[2] = {-1, -1};
                         if (pipe(fds) == 0) {
+                                /* register before forking: the CLOEXEC flag must
+                                 * be in the child's copy of the descriptor */
+                                register_procsub_fd(e->sh, parts->u.procsub.direction ? fds[1] : fds[0]);
                                 int child_in = parts->u.procsub.direction ? fds[0] : -1;
                                 int child_out = parts->u.procsub.direction ? -1 : fds[1];
                                 if (e->sh->hooks.spawn_ast) {
@@ -2598,7 +2601,6 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                         close(fds[0]);
                                 else
                                         close(fds[1]);
-                                register_procsub_fd(e->sh, parts->u.procsub.direction ? fds[1] : fds[0]);
                         }
                         char buf[64];
                         snprintf(buf, sizeof(buf), "/dev/fd/%d",
