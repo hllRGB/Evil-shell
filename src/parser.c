@@ -1025,6 +1025,9 @@ static int alias_check_hook(void* nonnull owner, size_t start, size_t end, int q
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags);
 static size_t sub_cache_mark(parser* nonnull p);
 static void sub_cache_rewind(parser* nonnull p, size_t n);
+static void parser_init_common(parser* nonnull p, arena* nonnull a, int base_line, int extglob,
+                               sub_cache* nullable subs);
+static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent);
 
 /* The setjmp lives in this frame: objects local to the caller stay defined
  * after a longjmp (C11 7.13.2.1p3). */
@@ -1042,25 +1045,27 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
 {
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
-        parser hp = *p;
-        hp.jb_cur = &hp.jb; /* errors in this copy land in hp's handler */
-        hp.no_error_output = 1;
         size_t blen = strlen(body);
+        /* a fresh parser for the body: it is one WORD, not tokenized as code */
+        parser hp;
+        parser_init_common(&hp, p->a, 1, p->lx.extglob, p->subs);
+        parser_inherit_nest(&hp, p);
         hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a};
         hp.lx.src = &hp.local_src;
         hp.lx.start = 0;
         hp.lx.len = blen;
         hp.braceexpand = 0;
-        hp.have_peek = 0;
-        hp.tok.type = TOK_WORD;
-        hp.tok.text = (char*)body;
-        hp.tok.start = 0;
-        hp.tok.end = blen;
-        hp.tok.quoted = 0;
-        hp.lx.pos = 0;
-        hp.lx.line_pos = 0;
-        hp.lx.line = 1;
-        hp.lx.last_tok = TOK_NONE;
+        /* aliases inside $( ) in the body expand with the caller's state */
+        hp.expand_aliases = p->expand_aliases;
+        hp.alias_lookup = p->alias_lookup;
+        hp.lx.alias_check = p->lx.alias_check;
+        hp.no_error_output = 1; /* errors surface through *errmsg */
+        hp.tok = (token){.type = TOK_WORD,
+                         .text = (char*)body,
+                         .start = 0,
+                         .end = blen,
+                         .line = 1,
+                         .quoted = 0};
         *errmsg = NULL;
         word* nullable w = compile_heredoc_word(&hp, body, hp.lx.len);
         sub_cache_rewind(p, cache_n);
