@@ -109,6 +109,9 @@ typedef struct trap_entry {
 typedef struct trap_state {
         trap_entry traps[SH_MAX_SIG + 8];
         int ntrap_entries;
+        /* signals whose disposition is not SIG_DFL (bit per signal):
+         * a forked child only has to reset those */
+        unsigned long long sig_dirty;
         volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
         volatile sig_atomic_t signal_any; /* fast check: any pending signal */
         int in_trap;

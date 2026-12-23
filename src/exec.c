@@ -16,6 +16,31 @@ shell* nullable sh_current(void)
 }
 static int g_save_n; /* active redirect-save depth (defined with the stack below) */
 
+/* Hot variable pointers: names touched by every command are resolved once
+ * per variable generation instead of hashing and walking the scope chain
+ * each time.  var_generation() moves whenever a cached var* may go stale
+ * (creation, removal, scope free), so a matching generation means the
+ * cached pointer still resolves to the same binding. */
+typedef struct hot_var {
+        var* nullable v;
+        unsigned long gen;
+} hot_var;
+
+static hot_var hv_pipestatus = {NULL, 0};
+static hot_var hv_underscore = {NULL, 0};
+static hot_var hv_subshell = {NULL, 0};
+
+static var* nonnull hot_var_get(var_scope* nonnull scope, hot_var* nonnull hv, const char* nonnull name)
+{
+        var* nullable v = hv->v;
+        if (!v || hv->gen != var_generation() || (v->attrs & V_NAMEREF)) {
+                v = var_set(scope, name);
+                hv->v = v;
+                hv->gen = var_generation();
+        }
+        return v;
+}
+
 /* a registered process-substitution fd is being reused as a redirect target */
 static void procsub_forget(shell* nonnull sh, int fd)
 {
@@ -431,17 +456,34 @@ static void add_job(shell* nonnull sh, pid_t pid, command* nullable c)
         sh->js.jobs = j;
 }
 
+/* signals a forked child resets before running its own commands */
+static const int child_sigs[] = {SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU};
+
+static void sig_dirty_set(trap_state* nonnull ts, int sig, int dirty)
+{
+        if (sig <= 0 || sig >= SH_MAX_SIG)
+                return;
+        if (dirty)
+                ts->sig_dirty |= 1ull << sig;
+        else
+                ts->sig_dirty &= ~(1ull << sig);
+}
+
 static void reset_child_signals(shell* nonnull sh)
 {
         /* signals ignored via `trap \"\" SIG' stay ignored in subshells */
         struct sigaction sa;
-        int sigs[] = {SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU};
-        for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
-                const char* nullable tr = sh_get_trap(sh, sigs[i]);
+        for (size_t i = 0; i < sizeof(child_sigs) / sizeof(child_sigs[0]); i++) {
+                int sig = child_sigs[i];
+                if (!(sh->ts.sig_dirty & (1ull << sig)))
+                        continue; /* already SIG_DFL: no syscall needed */
+                const char* nullable tr = sh_get_trap(sh, sig);
                 memset(&sa, 0, sizeof(sa));
                 sa.sa_handler = (tr && !*tr) ? SIG_IGN : SIG_DFL;
                 sigemptyset(&sa.sa_mask);
-                sigaction(sigs[i], &sa, NULL);
+                sigaction(sig, &sa, NULL);
+                /* the child's own state now reflects the reset */
+                sig_dirty_set(&sh->ts, sig, sa.sa_handler != SIG_DFL);
         }
         sigset_t empty;
         sigemptyset(&empty);
@@ -483,12 +525,17 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
          * checkpoint is meaningless here (never restore below it) */
         sh->ec.scratch_depth = 0;
         /* BASH_SUBSHELL counts the subshell nesting level */
-        var* nonnull sv = var_set(sh->globals, "BASH_SUBSHELL");
+        var* nonnull sv = hot_var_get(sh->globals, &hv_subshell, "BASH_SUBSHELL");
         int lvl = sv->value ? atoi(sv->value) : 0;
         char buf[32];
-        snprintf(buf, sizeof(buf), "%d", lvl + 1);
-        free(sv->value);
-        sv->value = xstrdup(buf);
+        int n = snprintf(buf, sizeof(buf), "%d", lvl + 1);
+        /* reuse the value buffer when the new level fits: no alloc per fork */
+        if (sv->value && strlen(sv->value) >= (size_t)n) {
+                memcpy(sv->value, buf, (size_t)n + 1);
+        } else {
+                free(sv->value);
+                sv->value = xstrdup(buf);
+        }
 }
 
 /* run a locally-set EXIT trap before leaving a child process */
@@ -843,6 +890,7 @@ static void terminal_give(shell* nonnull sh, pid_t pgid)
         if (!sh->opts.monitor || !sh->sess.interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
+        sig_dirty_set(&sh->ts, SIGTTOU, 1);
         tcsetpgrp(sh->proc.tty, pgid);
 }
 
@@ -851,6 +899,7 @@ static void terminal_take(shell* nonnull sh)
         if (!sh->opts.monitor || !sh->sess.interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
+        sig_dirty_set(&sh->ts, SIGTTOU, 1);
         tcsetpgrp(sh->proc.tty, sh->proc.pgid);
 }
 
@@ -1197,7 +1246,8 @@ static int noclobber_check(shell* nonnull sh, const char* nonnull name)
 
 static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* nullable sv)
 {
-        fflush(NULL);
+        if (r)
+                fflush(NULL); /* nothing to redirect: nothing to flush for */
         for (; r; r = r->next) {
                 if (sh->opts.restricted) {
                         /* bash: no output redirection in a restricted shell */
@@ -2232,8 +2282,10 @@ static void arm_exit_trap_signals(shell* nonnull sh, int arm)
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = arm ? trap_handler : SIG_DFL;
         sigemptyset(&sa.sa_mask);
-        for (size_t i = 0; i < sizeof(fatal_sigs) / sizeof(fatal_sigs[0]); i++)
+        for (size_t i = 0; i < sizeof(fatal_sigs) / sizeof(fatal_sigs[0]); i++) {
                 sigaction(fatal_sigs[i], &sa, NULL);
+                sig_dirty_set(&sh->ts, fatal_sigs[i], arm);
+        }
         sh->ts.exit_trap_armed = arm;
 }
 
@@ -2326,6 +2378,7 @@ static void install_signal_trap(shell* nonnull sh, int sig, const char* nullable
                 sa.sa_flags |= SA_RESTART; /* do not EINTR unrelated waits */
         sigemptyset(&sa.sa_mask);
         sigaction(sig, &sa, NULL);
+        sig_dirty_set(&sh->ts, sig, sa.sa_handler != SIG_DFL);
 }
 
 void sh_run_pending_traps(shell* nonnull sh)
@@ -2552,7 +2605,7 @@ static const char* nonnull status_text(char* nonnull buf, int st)
 /* PIPESTATUS=(status of each pipeline element) */
 static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
 {
-        var* nonnull v = var_set(sh->scope, "PIPESTATUS");
+        var* nonnull v = hot_var_get(sh->scope, &hv_pipestatus, "PIPESTATUS");
         char buf[32];
         /* the common repeat case: same single status, keep the array as is */
         if (n == 1 && (v->attrs & V_ARRAY) && !(v->attrs & (V_ASSOC | V_READONLY)) &&
@@ -3947,10 +4000,16 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 sh->lc.arg = xstrdup(na);
         }
         {
-                var* nonnull uv = var_set(sh->scope, "_");
+                var* nonnull uv = hot_var_get(sh->scope, &hv_underscore, "_");
                 if (!uv->value || strcmp(uv->value, na)) {
-                        free(uv->value);
-                        uv->value = xstrdup(na);
+                        size_t nl = strlen(na);
+                        /* reuse the buffer when the new argument fits */
+                        if (uv->value && strlen(uv->value) >= nl) {
+                                memcpy(uv->value, na, nl + 1);
+                        } else {
+                                free(uv->value);
+                                uv->value = xstrdup(na);
+                        }
                 }
         }
         sv_free(&words);
@@ -4650,6 +4709,12 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 sigemptyset(&sa.sa_mask);
                 sigaction(SIGCHLD, &sa, NULL);
         }
+        /* remember which child-reset signals are non-default already
+         * (inherited ignores plus the SIGCHLD handler above): a fork only
+         * has to reset those */
+        for (size_t i = 0; i < sizeof(child_sigs) / sizeof(child_sigs[0]); i++)
+                if (sigaction(child_sigs[i], NULL, &old_sa) == 0 && old_sa.sa_handler != SIG_DFL)
+                        sig_dirty_set(&sh->ts, child_sigs[i], 1);
         sh->proc.pid = getpid();
         sh->proc.pgid = getpgrp();
         sh->proc.tty = 0;
