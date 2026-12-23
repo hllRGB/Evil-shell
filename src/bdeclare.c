@@ -190,7 +190,7 @@ static void print_sq(const char* nonnull s)
 static void print_assign_line(var* nonnull v)
 {
         if (v->attrs & (V_ARRAY | V_ASSOC)) {
-                printf("%s", v->name);
+                fputs(v->name, stdout);
                 print_array_value(v);
                 putchar('\n');
         } else if (v->value) {
@@ -418,7 +418,7 @@ void sh_print_func_def(func_entry* nonnull f)
 {
         if (f->source_text) {
                 /* original definition text, kept out of the parser arena */
-                printf("%s\n", f->source_text);
+                puts(f->source_text);
                 return;
         }
         printf("%s ()\n{\n", f->name);
@@ -426,7 +426,7 @@ void sh_print_func_def(func_entry* nonnull f)
         if (!body || strstr(body, "..."))
                 printf("\t: # body not representable as text\n");
         else
-                printf("%s\n", body);
+                puts(body);
         free(body);
         printf("}\n");
 }
@@ -576,7 +576,7 @@ static int decl_functions(shell* nonnull sh, int argc, char* nullable* nonnull a
                         else if (sh->shopts.extdebug)
                                 printf("%s %d %s\n", f->name, f->line, f->source);
                         else
-                                printf("%s\n", f->name);
+                                puts(f->name);
                 } else {
                         sh_print_func_def(f);
                 }

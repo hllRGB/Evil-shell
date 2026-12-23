@@ -566,7 +566,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         char* nonnull nl = physical ? xstrdup(abs) : canon_logical(abs);
                         free(abs);
                         if (chdir(nl) == 0) {
-                                printf("%s\n", dv); /* bash echoes the value */
+                                puts(dv); /* bash echoes the value */
                                 free(target);
                                 target = xstrdup(dv);
                                 free(logical);
@@ -611,7 +611,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         v->attrs |= V_EXPORT;
         }
         if (print)
-                printf("%s\n", newpwd);
+                puts(newpwd);
         free(sh->logical_pwd);
         sh->logical_pwd = xstrdup(newpwd);
         free(newpwd);
@@ -622,7 +622,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 static int pwd_write(const char* nonnull path)
 {
-        printf("%s\n", path);
+        puts(path);
         if (fflush(stdout) != 0 || ferror(stdout)) {
                 warnx_("pwd: write error: %s", strerror(errno));
                 clearerr(stdout);
@@ -1285,7 +1285,7 @@ static void trap_list_one(shell* nonnull sh, int sig, int raw)
         if (!act || act[0] == '-')
                 return;
         if (raw)
-                printf("%s\n", act);
+                puts(act);
         else
                 printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
 }
@@ -1344,7 +1344,7 @@ int bi_trap(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         if (!act || !*act || act[0] == '-')
                                 continue;
                         if (raw)
-                                printf("%s\n", act);
+                                puts(act);
                         else
                                 printf("trap -- '%s' %s\n", act, trap_sig_name(sig));
                 }
@@ -1705,10 +1705,10 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         const char* nullable nm = signal_display_name(k, nbuf, sizeof(nbuf));
                                         if (!nm)
                                                 continue;
-                                        printf("%s%s", first ? "" : " ", nm);
+                                        fputs(first ? "" : " ", stdout); fputs(nm, stdout);
                                         first = 0;
                                 }
-                                printf("\n");
+                                putchar(10);
                         }
                         return 0;
                 }
@@ -1732,7 +1732,7 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         warnx_("kill: %s: invalid signal specification", a);
                                         status = 1;
                                 } else {
-                                        printf("%s\n", nm);
+                                        puts(nm);
                                 }
                         } else {
                                 int sn = parse_trap_signal(a);
@@ -2105,11 +2105,11 @@ int bi_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                         if (mode == 1) {
                                 if (!strcmp(kind, "file") || !strcmp(kind, "hashed"))
-                                        printf("%s\n", path);
+                                        puts(path);
                                 else if (!strcmp(kind, "alias"))
                                         printf("alias %s='%s'\n", argv[i], alias_value(argv[i]));
                                 else
-                                        printf("%s\n", argv[i]);
+                                        puts(argv[i]);
                         } else if (!strcmp(kind, "function")) {
                                 printf("%s is a function\n", argv[i]);
                                 func_entry* nullable fe = sh_find_function(sh, argv[i]);
@@ -2237,7 +2237,7 @@ static int print_path_matches(shell* nonnull sh, const char* nonnull name, int a
                 struct stat st;
                 if (access(cand, R_OK) == 0 && stat(cand, &st) == 0 &&
                     !S_ISDIR(st.st_mode)) {
-                        printf("%s\n", cand);
+                        puts(cand);
                         n++;
                         if (!all) {
                                 free(cand);
@@ -2319,7 +2319,7 @@ int bi_type(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 if (t_mode) {
-                        printf("%s\n", strcmp(kind, "hashed") ? kind : "file");
+                        puts(strcmp(kind, "hashed") ? kind : "file");
                 } else {
                         if (!strcmp(kind, "function")) {
                                 printf("%s is a function\n", argv[i]);
@@ -2398,7 +2398,7 @@ int bi_hash(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 for (; i < argc; i++) {
                         const char* nullable p = sh_hash_get(sh, argv[i], 0);
                         if (p) {
-                                printf("%s\n", p);
+                                puts(p);
                         } else {
                                 warnx_("hash: %s: not found", argv[i]);
                                 status = 1;
@@ -3352,9 +3352,11 @@ static void dirs_print(shell* nonnull sh, int mode, int long_form)
                 if (mode == 2)
                         printf("%2zu  %s\n", i, e);
                 else if (mode == 1)
-                        printf("%s\n", e);
-                else
-                        printf("%s%s", i ? " " : "", e);
+                        puts(e);
+                else {
+                        fputs(i ? " " : "", stdout);
+                        fputs(e, stdout);
+                }
                 free(e);
         }
         if (mode == 0)
@@ -3402,7 +3404,7 @@ int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         return 1;
                 }
                 char* nonnull e = dirs_entry(sh, l.v[idx], long_form);
-                printf("%s\n", e);
+                puts(e);
                 free(e);
                 sv_free(&l);
                 return 0;
@@ -3714,7 +3716,7 @@ int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 return 1;
         }
         if (j->cmd)
-                printf("%s\n", j->cmd);
+                puts(j->cmd);
         int st = sh_job_fg(sh, j);
         if (!j->stopped)
                 job_remove(sh, j);
@@ -3939,8 +3941,10 @@ int bi_help(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         if (strpbrk(argv[i], "*?[")) {
                 printf("Shell commands matching keyword%s `", i + 1 < argc ? "s" : "");
-                for (int k = i; k < argc; k++)
-                        printf("%s%s", k > i ? ", " : "", argv[k]);
+                for (int k = i; k < argc; k++) {
+                        fputs(k > i ? ", " : "", stdout);
+                        fputs(argv[k], stdout);
+                }
                 printf("'\n\n");
         }
         int match_found = 0;
