@@ -4253,9 +4253,10 @@ static int reader_fetch(parse_input* nonnull pi, void* nonnull ctx)
  * reader. Sets *END when the input is exhausted or a syntax error stops
  * the reader. */
 static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnull pos,
-                       int* nonnull line, int* nonnull end)
+                       int* nonnull line, int* nonnull end, int* nonnull ran)
 {
         int st = 0;
+        *ran = 0;
         sub_cache subs = {0};
         parser q;
 
@@ -4283,6 +4284,9 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         int save_abort = sh->resume_abort;
         sh->resume_top = 1;
         sh->resume_abort = 1;
+        /* how much of PI the current unit took; survives the longjmp so an
+         * exception that discards the unit still advances the reader */
+        volatile size_t used_last = 0;
         if (setjmp(f.jb) == 0) {
                 parser_init_pi(&q, a, pi, *pos, *line, 1, &subs);
                 parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
@@ -4296,10 +4300,12 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         size_t used = q.consumed;
                         if (used > pi->len - *pos)
                                 used = pi->len - *pos;
+                        used_last = used;
                         if (!c) {
                                 if (q.err.msg[0]) {
                                         warnx_("%s", parser_error(&q));
                                         st = 2;
+                                        *ran = 1;
                                         *end = 1;
                                 } else if (used == 0) {
                                         *end = 1; /* end of input */
@@ -4319,6 +4325,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         input_sync(sh->input);
                         sh->current_line = *line;
                         st = exec_list_resume(sh, c);
+                        *ran = 1;
                         if (!parser_alias_pending(&q)) {
                                 for (size_t k = *pos; k < *pos + used; k++)
                                         if (pi->s[k] == '\n')
@@ -4330,6 +4337,14 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                          * reading from the same (rewritten) input */
                 }
         } else {
+                *ran = 1;
+                /* the unit is gone even if its execution threw */
+                if (used_last) {
+                        for (size_t k = *pos; k < *pos + used_last && k < pi->len; k++)
+                                if (pi->s[k] == '\n')
+                                        (*line)++;
+                        *pos += used_last;
+                }
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
                 sh->in_err_trap = f.in_err_trap;
@@ -4377,7 +4392,10 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
         size_t pos = 0;
         for (;;) {
                 int end = 0;
-                status = reader_unit(sh, &pi, &pos, &line, &end);
+                int ran = 0;
+                int st = reader_unit(sh, &pi, &pos, &line, &end, &ran);
+                if (ran)
+                        status = st;
                 /* an expansion error discards the current top-level command
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts

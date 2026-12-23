@@ -194,6 +194,8 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                         /* process substitution: let the parser find the real end */
                         size_t start = (size_t)(p - lx_text(lx));
                         size_t r = lx->scan_cmdsub ? lx->scan_cmdsub(lx->owner, start) : 0;
+                        if (r == SIZE_MAX)
+                                return end; /* need more input: caller refills */
                         if (r > start && r <= lx->len) {
                                 p = lx_text(lx) + r;
                                 continue;
@@ -226,6 +228,8 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                     !(t + 2 < q && t[2] == '(') && lx->scan_cmdsub) {
                                         size_t start = (size_t)(t - lx_text(lx));
                                         size_t r = lx->scan_cmdsub(lx->owner, start);
+                                        if (r == SIZE_MAX)
+                                                return end; /* need more input */
                                         if (r > start && r <= lx->len) {
                                                 t = lx_text(lx) + r;
                                                 continue;
@@ -250,6 +254,8 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                             lx->scan_funsub) {
                                 size_t start = (size_t)(p - lx_text(lx));
                                 size_t r = lx->scan_funsub(lx->owner, start);
+                                if (r == SIZE_MAX)
+                                        return end; /* need more input */
                                 if (r > start && r <= lx->len) {
                                         p = lx_text(lx) + r;
                                         continue;
@@ -259,6 +265,8 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                             lx->scan_cmdsub) {
                                 size_t start = (size_t)(p - lx_text(lx));
                                 size_t r = lx->scan_cmdsub(lx->owner, start);
+                                if (r == SIZE_MAX)
+                                        return end; /* need more input */
                                 if (r > start && r <= lx->len) {
                                         p = lx_text(lx) + r;
                                         continue;
@@ -287,7 +295,7 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
 /* current slice of the shared input; re-fetch after any refill */
 static const char* nonnull lx_text(lexer* nonnull lx)
 {
-        return lx->src->s + lx->start;
+        return lx->src->s ? lx->src->s + lx->start : "";
 }
 
 static const char* nonnull p_text(parser* nonnull p)
@@ -298,14 +306,20 @@ static const char* nonnull p_text(parser* nonnull p)
 /* append N bytes to the shared input */
 int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t n)
 {
+        if (n == 0)
+                return 1;
         if (pi->len + n > pi->cap) {
                 size_t nc = pi->cap ? pi->cap : 4096;
                 while (nc < pi->len + n)
                         nc *= 2;
-                char* nonnull ns = pi->a ? arena_alloc(pi->a, nc) : xrealloc(pi->s, nc);
-                if (pi->s && pi->len)
-                        memcpy(ns, pi->s, pi->len);
-                pi->s = ns;
+                if (pi->a) {
+                        char* nonnull ns = arena_alloc(pi->a, nc);
+                        if (pi->s && pi->len)
+                                memcpy(ns, pi->s, pi->len);
+                        pi->s = ns;
+                } else {
+                        pi->s = xrealloc(pi->s, nc);
+                }
                 pi->cap = nc;
         }
         memcpy(pi->s + pi->len, data, n);
@@ -359,8 +373,13 @@ static void update_line(lexer* nonnull lx, size_t tok_start)
 static void hd_push(lexer* nonnull lx, heredoc_spec spec)
 {
         if (lx->hd_len == lx->hd_cap) {
-                lx->hd_cap = lx->hd_cap ? lx->hd_cap * 2 : 4;
-                lx->hd = xrealloc(lx->hd, lx->hd_cap * sizeof(*lx->hd));
+                size_t nc = lx->hd_cap ? lx->hd_cap * 2 : 4;
+                /* arena: the queue dies with the parse, no explicit free */
+                heredoc_spec* nonnull nv = arena_alloc(lx->a, nc * sizeof(*nv));
+                if (lx->hd_len)
+                        memcpy(nv, lx->hd, lx->hd_len * sizeof(*nv));
+                lx->hd = nv;
+                lx->hd_cap = nc;
         }
         lx->hd[lx->hd_len++] = spec;
 }
@@ -368,8 +387,12 @@ static void hd_push(lexer* nonnull lx, heredoc_spec spec)
 static void hd_body_push(lexer* nonnull lx, char* nonnull body)
 {
         if (lx->hd_bodies_len == lx->hd_bodies_cap) {
-                lx->hd_bodies_cap = lx->hd_bodies_cap ? lx->hd_bodies_cap * 2 : 4;
-                lx->hd_bodies = xrealloc(lx->hd_bodies, lx->hd_bodies_cap * sizeof(char*));
+                size_t nc = lx->hd_bodies_cap ? lx->hd_bodies_cap * 2 : 4;
+                char* nonnull* nonnull nv = arena_alloc(lx->a, nc * sizeof(*nv));
+                if (lx->hd_bodies_len)
+                        memcpy(nv, lx->hd_bodies, lx->hd_bodies_len * sizeof(*nv));
+                lx->hd_bodies = nv;
+                lx->hd_bodies_cap = nc;
         }
         lx->hd_bodies[lx->hd_bodies_len++] = body;
 }
@@ -447,15 +470,9 @@ static void read_heredocs(lexer* nonnull lx)
                                 found = 1;
                                 break;
                         }
-                        const char* nonnull ap = ls;
-                        size_t aplen = linelen;
-                        if (sp->strip) {
-                                while (aplen && *ap == '\t') {
-                                        ap++;
-                                        aplen--;
-                                }
-                        }
-                        sb_putn(&b, ap, aplen);
+                        /* the body is the line with <<- leading tabs
+                         * stripped: same span as the delimiter check */
+                        sb_putn(&b, cmp, cmplen);
                         if (has_nl)
                                 sb_putc(&b, '\n');
                         lx->pos += linelen + (has_nl ? 1 : 0);
@@ -500,6 +517,12 @@ static token make_token(lexer* nonnull lx, token_type t, size_t start, size_t en
 static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask)
 {
         token_mask accept = lexer_mask | term_mask;
+        /* nothing was read yet: fetch before giving up */
+        if (!lx->src->s) {
+                (void)lexer_fetch(lx);
+                if (!lx->src->s)
+                        return make_token(lx, TOK_EOF, 0, 0);
+        }
         for (;;) {
                 /* skip blanks, line continuations, comments */
                 for (;;) {
@@ -882,8 +905,10 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->local_src.len = nlen;
         p->local_src.cap = nlen;
         p->local_src.a = p->a;
-        p->local_src.fetch = p->lx.src->fetch;
-        p->local_src.ctx = p->lx.src->ctx;
+        /* no refetch on the spliced copy: text read into it would bypass
+         * the caller's buffer while the fd moves on */
+        p->local_src.fetch = NULL;
+        p->local_src.ctx = NULL;
         p->lx.src = &p->local_src;
         p->lx.start = 0;
         p->lx.len = nlen;
@@ -957,6 +982,7 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         arena_checkpoint cp = arena_save(p->a);
         size_t cache_n = sub_cache_mark(p);
         parser hp = *p;
+        hp.jb_cur = &hp.jb; /* errors in this copy land in hp's handler */
         hp.no_error_output = 1;
         size_t blen = strlen(body);
         hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a};
@@ -1187,7 +1213,7 @@ static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t, const
                         fputc('\n', stderr);
                 }
         }
-        longjmp(p->jb, 1);
+        longjmp(*p->jb_cur, 1);
 }
 
 static int at_stop(parser* nonnull p, const stopset* nullable s)
@@ -1434,8 +1460,13 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
         if (r->type == REDIR_HEREDOC) {
                 r->hdoc_expand = !p->tok.quoted;
                 if (p->hdq_len == p->hdq_cap) {
-                        p->hdq_cap = p->hdq_cap ? p->hdq_cap * 2 : 8;
-                        p->hdq = xrealloc(p->hdq, p->hdq_cap * sizeof(*p->hdq));
+                        size_t nc = p->hdq_cap ? p->hdq_cap * 2 : 8;
+                        /* arena: the queue dies with the parse */
+                        redirect* nonnull* nonnull nv = arena_alloc(p->a, nc * sizeof(*nv));
+                        if (p->hdq_len)
+                                memcpy(nv, p->hdq, p->hdq_len * sizeof(*nv));
+                        p->hdq = nv;
+                        p->hdq_cap = nc;
                 }
                 p->hdq[p->hdq_len++] = r;
         }
@@ -1892,6 +1923,19 @@ static word* nonnull cond_compile_operand(void* nonnull owner, const char* nonnu
         return compile_word((parser*)owner, s, n, WCF_PROCSUB | WCF_TILDE);
 }
 
+static void cond_report(parser* nonnull p, size_t start, size_t at)
+{
+        token t = p->tok;
+        t.start = t.end = at;
+        for (size_t i = start; i < at && i < p->lx.len; i++)
+                if (p_text(p)[i] == '\n')
+                        t.line++;
+        if (at >= p->lx.len)
+                t.type = TOK_EOF;
+        p->err.kind = PERR_COND;
+        perror_tok(p, &t, "syntax error in conditional expression");
+}
+
 static command* nonnull parse_cond(parser* nonnull p)
 {
         /* current tok is COND_START; the cond sub-parser reads the raw
@@ -1902,27 +1946,46 @@ static command* nonnull parse_cond(parser* nonnull p)
         cond_node* nullable expr = NULL;
         for (;;) {
                 arena_checkpoint cp = arena_save(p->a);
+                p->err = (parse_error){0};
                 next = NULL;
                 err = NULL;
-                expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
-                                  p->lx.extglob, cond_compile_operand, p, &next, &err);
+                /* a nested compile error (e.g. an unfinished $( ) operand)
+                 * must not abort the whole parse: catch it, and retry when
+                 * the fragment only stopped at the end of the buffer */
+                jmp_buf cond_jb;
+                jmp_buf* nonnull save_jb = p->jb_cur;
+                int save_noerr = p->no_error_output;
+                int jumped = 0;
+                if (setjmp(cond_jb) == 0) {
+                        p->jb_cur = &cond_jb;
+                        p->no_error_output = 1; /* speculative: print nothing yet */
+                        expr = cond_parse(p->a, p_text(p) + start, p_text(p) + p->lx.len,
+                                          p->lx.extglob, cond_compile_operand, p, &next, &err);
+                        p->no_error_output = save_noerr;
+                        p->jb_cur = save_jb;
+                } else {
+                        p->no_error_output = save_noerr;
+                        p->jb_cur = save_jb;
+                        jumped = 1;
+                }
+                if (jumped) {
+                        if (p->err.severity != PSEV_INCOMPLETE)
+                                longjmp(*p->jb_cur, 1);
+                        arena_restore(p->a, cp); /* before the fetch */
+                        if (!lexer_fetch(&p->lx))
+                                longjmp(*p->jb_cur, 1);
+                        continue;
+                }
                 if (expr)
                         break;
                 size_t at = err ? (size_t)(err - p_text(p)) : start;
                 /* the expression stopped at the end of the buffer: more
                  * input may complete it */
-                if (at < p->lx.len || !lexer_fetch(&p->lx)) {
-                        token t = p->tok;
-                        t.start = t.end = at;
-                        for (size_t i = start; i < at && i < p->lx.len; i++)
-                                if (p_text(p)[i] == '\n')
-                                        t.line++;
-                        if (at >= p->lx.len)
-                                t.type = TOK_EOF;
-                        p->err.kind = PERR_COND;
-                        perror_tok(p, &t, "syntax error in conditional expression");
-                }
-                arena_restore(p->a, cp);
+                if (at < p->lx.len)
+                        cond_report(p, start, at);
+                arena_restore(p->a, cp); /* before the fetch */
+                if (!lexer_fetch(&p->lx))
+                        cond_report(p, start, at);
         }
         size_t end = (size_t)(next - p_text(p)) - 2; /* before the closing ]] */
         command* nonnull c = new_cmd(p, CMD_COND);
@@ -2575,6 +2638,8 @@ static void sub_cache_rewind(parser* nonnull p, size_t n)
 {
         if (!p->subs)
                 return;
+        if (n > p->subs->n)
+                return; /* the cache was invalidated after the mark */
         if (n < p->subs->n && p->subs->hash) {
                 /* stale indices would shadow the new entries */
                 free(p->subs->hash);
@@ -2800,11 +2865,16 @@ static size_t parser_scan_cmdsub(void* nonnull owner, size_t start)
         size_t cache_n = sub_cache_mark(p);
         size_t close = 0;
         command* nullable ast = NULL;
+        /* no fetch inside the word scan: a refill could move the buffer
+         * under the scanner's pointers. the outer scan retries instead. */
+        int (*nullable save_fetch)(parse_input* nonnull, void* nonnull) = p->lx.src->fetch;
+        p->lx.src->fetch = NULL;
         int ok = parse_sub_ast_live(p, start, 2, &close, &ast);
+        p->lx.src->fetch = save_fetch;
         if (ok != SUB_PARSE_OK) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
         }
         if (!p->subs) {
                 /* no shared cache: keep the throw-away behavior */
@@ -2835,17 +2905,19 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
         sp.lx.pos = sp.tok.start;
         next_token(&sp);
         if (setjmp(sp.jb)) {
+                int res = sub_parse_result(&sp);
                 pi_sync(p);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return SUB_PARSE_ERROR;
+                return res;
         }
         command* nullable ast = parse_list(&sp, NULL);
         if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
+                int res = sub_parse_result(&sp);
                 pi_sync(p);
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return SUB_PARSE_ERROR;
+                return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
@@ -2861,11 +2933,16 @@ static size_t parser_scan_funsub(void* nonnull owner, size_t start)
         size_t close = 0;
         command* nullable ast = NULL;
         size_t inner = (start + 2 < p->lx.len && p_text(p)[start + 2] == '|') ? 3 : 2;
+        /* no fetch inside the word scan: a refill could move the buffer
+         * under the scanner's pointers. the outer scan retries instead. */
+        int (*nullable save_fetch)(parse_input* nonnull, void* nonnull) = p->lx.src->fetch;
+        p->lx.src->fetch = NULL;
         int ok = parse_sub_ast_funsub_live(p, start, inner, &close, &ast);
-        if (!ok) {
+        p->lx.src->fetch = save_fetch;
+        if (ok != SUB_PARSE_OK) {
                 arena_restore(p->a, cp);
                 sub_cache_rewind(p, cache_n);
-                return 0;
+                return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
         }
         if (!p->subs) {
                 arena_restore(p->a, cp);
@@ -3329,6 +3406,7 @@ static void parser_init_common(parser* nonnull p, arena* nonnull a, int base_lin
 {
         memset(p, 0, sizeof(*p));
         p->a = a;
+        p->jb_cur = &p->jb;
         p->subs = subs; /* before the first token is read */
         p->braceexpand = 1;
         p->nest_max = 5000;

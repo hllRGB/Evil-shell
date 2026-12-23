@@ -218,6 +218,7 @@ typedef struct parser {
         token peeked;
         int have_peek;
         jmp_buf jb;
+        jmp_buf* nonnull jb_cur; /* current error target (usually &jb) */
         parse_error err;
         int no_error_output; /* speculative parse: record, do not print */
         int line;
