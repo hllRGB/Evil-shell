@@ -45,7 +45,7 @@ typedef struct job {
         int status;
         int done;
         int stopped;
-        int nohup;         /* disown -h: never send SIGHUP */
+        int nohup;                  /* disown -h: never send SIGHUP */
         char* nullable cmd;         /* rendered command text */
         char* nullable coproc_name; /* coprocess variable name, if any */
         struct job* nullable next;
@@ -112,6 +112,7 @@ typedef struct trap_state {
         int in_trap;
         int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
         volatile sig_atomic_t last_signal;
+        volatile sig_atomic_t sigchld; /* a child died: reap at the next boundary */
         int exit_trap_armed; /* caught fatal signals to run EXIT trap */
         int in_exit_trap;
         int exit_trap_status; /* status that triggered the EXIT trap */
@@ -126,9 +127,9 @@ typedef struct parser_state {
         int mode_s;                   /* -s / stdin input */
         int script_mode;              /* running a script file (not -c/stdin) */
         const char* nullable script_path;
-        int current_line;             /* line of the command being executed */
-        int last_cmd_line;            /* line of the last command that ran */
-        int trap_lineno;              /* $LINENO inside a trap: the triggering line */
+        int current_line;  /* line of the command being executed */
+        int last_cmd_line; /* line of the last command that ran */
+        int trap_lineno;   /* $LINENO inside a trap: the triggering line */
 } parser_state;
 
 /* per-command execution context: resources owned by the running command */
@@ -158,7 +159,7 @@ typedef struct call_frame {
         char* nullable* nullable argv; /* positional parameters */
         int argc;
         char* nullable* nullable argv_alloc; /* owned base of argv (NULL when borrowed) */
-        size_t argv_alloc_len; /* entries in argv_alloc, including the NULL */
+        size_t argv_alloc_len;               /* entries in argv_alloc, including the NULL */
         char* nullable* nullable saved_argv;
         int saved_argc;
         int func_depth;
@@ -199,8 +200,8 @@ typedef struct exception_state {
         int exn_kind;
         int exn_code;
         int exn_count;
-        int resume_top;    /* resume after arithmetic errors at top-level commands */
-        int resume_abort;  /* ... and after assignment-abort errors (file units) */
+        int resume_top;   /* resume after arithmetic errors at top-level commands */
+        int resume_abort; /* ... and after assignment-abort errors (file units) */
         int errexit_ignore;
 } exception_state;
 
@@ -257,12 +258,12 @@ typedef struct shell {
 
         char* nullable last_arg;
         getopts_state getopts;
-        int expand_failed;     /* failglob: abandon the current command */
+        int expand_failed;          /* failglob: abandon the current command */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
-        int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
-        int debug_case;  /* EVIL_DEBUG_CASE: trace case matching */
-        int debug_ast;   /* EVIL_DUMP_AST: dump every parsed AST */
-        int pipe_amp_pending; /* |&: dup 2>&1 after command redirections */
+        int args_seeded;            /* BASH_ARGC/BASH_ARGV main frame exists */
+        int debug_case;             /* EVIL_DEBUG_CASE: trace case matching */
+        int debug_ast;              /* EVIL_DUMP_AST: dump every parsed AST */
+        int pipe_amp_pending;       /* |&: dup 2>&1 after command redirections */
         job_state js;
         pid_t shell_pgid;
         int tty_fd;

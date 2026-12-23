@@ -141,6 +141,8 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
                         sh_run_pending_traps(sh);
                         continue;
                 }
+                if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st))
+                        break; /* already reaped at a command boundary */
                 if (r < 0)
                         return 127;
         }
@@ -162,6 +164,32 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
                 return 128 + WSTOPSIG(st);
         }
         return status_from_wait(st);
+}
+
+/* collect dead background children. Stealing a foreground status is
+ * harmless: its waiter recovers it from the reaped cache. */
+static void reap_children(shell* nonnull sh)
+{
+        if (!sh->ts.sigchld)
+                return;
+        sh->ts.sigchld = 0;
+        int st;
+        pid_t pid;
+        while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+                job* nullable j = NULL;
+                for (job* nullable k = sh->js.jobs; k; k = k->next)
+                        if (k->pid == pid && !k->done) {
+                                j = k;
+                                break;
+                        }
+                if (j) {
+                        j->status = st;
+                        j->done = 1;
+                        j->stopped = WIFSTOPPED(st);
+                } else {
+                        sh_reaped_add(sh, pid, st);
+                }
+        }
 }
 
 /* render one redirection back to text */
@@ -854,6 +882,10 @@ int sh_job_fg(shell* nonnull sh, job* nonnull j)
         j->stopped = 0;
         int st = 0;
         while (waitpid(-pg, &st, WUNTRACED) < 0) {
+                if (errno == ECHILD && j->done) {
+                        st = j->status; /* reaped at a command boundary */
+                        break;
+                }
                 if (errno != EINTR)
                         break;
                 sh_run_pending_traps(sh);
@@ -998,7 +1030,7 @@ static void restore_fds(redir_save* nonnull sv)
 }
 
 /* stack of active redirect saves, so exception unwinding can restore them */
-static redir_save* nonnull* nullable g_save_stack;
+static redir_save * nonnull * nullable g_save_stack;
 static int g_save_cap;
 
 static void save_stack_push(redir_save* nonnull sv)
@@ -1337,7 +1369,7 @@ typedef struct assign_item {
         char* nullable sub;
         int append;
         char* nullable value;
-        word* nullable rhs;      /* compiled RHS (expanded lazily, in order) */
+        word* nullable rhs;     /* compiled RHS (expanded lazily, in order) */
         char* nonnull rhs_text; /* raw RHS for the fallback path */
         struct assign_item* nullable next;
 } assign_item;
@@ -1828,7 +1860,7 @@ int sh_unset_function(shell* nonnull sh, const char* nonnull name)
 }
 
 static func_entry* nonnull define_function(shell* nonnull sh, const char* nonnull name, command* nonnull body, redirect* nullable redirs,
-                                   const char* nullable src_text, const char* nullable body_text, int line)
+                                           const char* nullable src_text, const char* nullable body_text, int line)
 {
         func_entry* nullable f = sh_find_function(sh, name);
         if (f && (f->attrs & V_READONLY)) {
@@ -2054,7 +2086,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 snprintf(abuf, sizeof(abuf), "%d", argc > 0 ? argc - 1 : 0);
                 acsv = arr_push(sh, "BASH_ARGC", abuf);
                 avsv = args_push(sh, argc > 0 ? argc - 1 : 0,
-                                  argc > 0 ? argv + 1 : NULL);
+                                 argc > 0 ? argv + 1 : NULL);
         }
         /* script files have an implicit "main" frame at the bottom; it is
          * appended after the first function's frame, whose pop restores
@@ -2216,6 +2248,8 @@ static void trap_handler(int sig)
                 g_sig_shell->ts.signal_pending[sig] = 1;
                 g_sig_shell->ts.signal_any = 1;
                 g_sig_shell->ts.last_signal = sig;
+                if (sig == SIGCHLD)
+                        g_sig_shell->ts.sigchld = 1;
         }
 }
 
@@ -2232,6 +2266,11 @@ static void install_signal_trap(shell* nonnull sh, int sig, const char* nullable
                 /* no SA_RESTART: blocking reads must be interruptible so the
                  * pending trap (e.g. SIGINT -> quitting=1) can run */
         }
+        /* keep child notifications even after `trap - CHLD' */
+        if (sig == SIGCHLD && sa.sa_handler == SIG_DFL)
+                sa.sa_handler = trap_handler;
+        if (sig == SIGCHLD && sa.sa_handler == trap_handler)
+                sa.sa_flags |= SA_RESTART; /* do not EINTR unrelated waits */
         sigemptyset(&sa.sa_mask);
         sigaction(sig, &sa, NULL);
 }
@@ -3017,7 +3056,7 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                                         subj_use = subj_l;
                                 }
                                 int m = sh->shopts.extglob ? sh_match_extglob(pat_use, q, subj_use)
-                                                          : sh_match(pat_use, q, subj_use);
+                                                           : sh_match(pat_use, q, subj_use);
                                 if (sh->debug_case && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
                                                 pat, subject, m, executing);
@@ -3361,6 +3400,8 @@ int exec_command(shell* nonnull sh, command* nullable c)
 {
         if (!c)
                 return 0;
+        if (sh->ts.sigchld)
+                reap_children(sh);
         if (sh->opts.noexec)
                 return 0; /* -n: parse only, never execute */
         sh->ps.current_line = c->line;
@@ -3643,8 +3684,8 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         strvec words;
         sv_init(&words);
         redirect* nullable redirs = c->redirs;
-        assign_item * nullable assigns = NULL, * nullable* nonnull atail = &assigns;
-        array_item * nullable arrays = NULL, * nullable* nonnull artail = &arrays;
+        assign_item *nullable assigns = NULL, *nullable *nonnull atail = &assigns;
+        array_item *nullable arrays = NULL, *nullable *nonnull artail = &arrays;
         int cmd_seen = 0;
 
         sh->subst_status = -1;
@@ -4260,6 +4301,9 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         sub_cache subs = {0};
         parser q;
 
+        /* a command boundary: collect dead background children */
+        reap_children(sh);
+
         /* a nested reader (eval/source) must not reset the arena the
          * enclosing command is still executing from */
         int top = sh->xs.exn == NULL;
@@ -4539,6 +4583,16 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
 {
         memset(sh, 0, sizeof(*sh));
         g_sig_shell = sh;
+        /* reap dead children; only take over the default disposition */
+        struct sigaction old_sa;
+        if (sigaction(SIGCHLD, NULL, &old_sa) == 0 && old_sa.sa_handler == SIG_DFL) {
+                struct sigaction sa;
+                memset(&sa, 0, sizeof(sa));
+                sa.sa_handler = trap_handler;
+                sa.sa_flags = SA_RESTART; /* do not EINTR unrelated waits */
+                sigemptyset(&sa.sa_mask);
+                sigaction(SIGCHLD, &sa, NULL);
+        }
         sh->shell_pid = getpid();
         sh->shell_pgid = getpgrp();
         sh->tty_fd = 0;

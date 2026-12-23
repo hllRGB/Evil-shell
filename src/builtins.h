@@ -36,4 +36,8 @@ const char* nullable sh_alias_lookup(const char* nonnull name);
 getopts_state sh_getopts_save(shell* nonnull sh);
 void sh_getopts_restore(shell* nonnull sh, getopts_state gs);
 
+/* cache of reaped child statuses, so `wait PID' can be repeated */
+int sh_reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st);
+void sh_reaped_add(shell* nonnull sh, pid_t pid, int st);
+
 #endif

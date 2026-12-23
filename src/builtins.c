@@ -916,7 +916,6 @@ static void print_options(shell* nonnull sh, int reusable)
         }
 }
 
-
 int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         if (argc == 1) {
@@ -1449,7 +1448,7 @@ int bi_jobs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 const char* nonnull status = j->done ? "Done" : j->stopped ? "Stopped"
-                                                                   : "Running";
+                                                                           : "Running";
                 char mark = idx == 0 ? '+' : idx == 1 ? '-'
                                                       : ' ';
                 int pad = 27 - (int)strlen(status); /* bash's column */
@@ -1480,7 +1479,7 @@ static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
 }
 
 /* bash remembers the status of already-reaped children */
-static int reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
+int sh_reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
 {
         for (int i = 0; i < sh->js.nreaped; i++)
                 if (sh->js.reaped[i].pid == pid) {
@@ -1490,7 +1489,7 @@ static int reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
         return 0;
 }
 
-static void reaped_add(shell* nonnull sh, pid_t pid, int st)
+void sh_reaped_add(shell* nonnull sh, pid_t pid, int st)
 {
         for (int i = 0; i < sh->js.nreaped; i++)
                 if (sh->js.reaped[i].pid == pid) {
@@ -1582,7 +1581,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         pid_t pid = waitpid(-1, &st, 0);
                         if (pid < 0)
                                 return 127;
-                        reaped_add(sh, pid, st);
+                        sh_reaped_add(sh, pid, st);
                         job* nullable j = job_by_pid(sh, pid);
                         if (j) {
                                 j->status = st;
@@ -1609,10 +1608,10 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (i >= argc) {
                 for (job* nullable j = sh->js.jobs; j; j = j->next) {
                         int st = 0;
-                        if (reaped_lookup(sh, j->pid, &st)) {
+                        if (sh_reaped_lookup(sh, j->pid, &st)) {
                                 /* already reaped */
                         } else if (waitpid(j->pid, &st, 0) == j->pid) {
-                                reaped_add(sh, j->pid, st);
+                                sh_reaped_add(sh, j->pid, st);
                         }
                         j->status = st;
                         j->done = 1;
@@ -1648,7 +1647,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 int st = 0;
-                if (reaped_lookup(sh, pid, &st)) {
+                if (sh_reaped_lookup(sh, pid, &st)) {
                         /* bash repeats the status of an already-waited pid */
                         status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
                         continue;
@@ -1658,7 +1657,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 127;
                         continue;
                 }
-                reaped_add(sh, pid, st);
+                sh_reaped_add(sh, pid, st);
                 status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
                 /* remove from job list */
                 job* nullable* nonnull pp = &sh->js.jobs;
@@ -1713,8 +1712,8 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         n -= 128; /* exit status 128+N */
                                 char nbuf[32];
                                 const char* nullable nm = (n > 0 && n < 128)
-                                                     ? signal_display_name((int)n, nbuf, sizeof(nbuf))
-                                                     : NULL;
+                                                              ? signal_display_name((int)n, nbuf, sizeof(nbuf))
+                                                              : NULL;
                                 if (!nm) {
                                         warnx_("kill: %s: invalid signal specification", a);
                                         status = 1;
@@ -3666,14 +3665,14 @@ int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         return st;
 }
 
-#define STUB(fn, msg)                            \
+#define STUB(fn, msg)                                                     \
         int fn(shell* nonnull sh, int argc, char* nullable* nonnull argv) \
-        {                                        \
-                (void)sh;                        \
-                (void)argc;                      \
-                (void)argv;                      \
-                warnx_(msg);                     \
-                return 1;                        \
+        {                                                                 \
+                (void)sh;                                                 \
+                (void)argc;                                               \
+                (void)argv;                                               \
+                warnx_(msg);                                              \
+                return 1;                                                 \
         }
 
 STUB(bi_suspend, "suspend: job control not supported")
@@ -3966,7 +3965,7 @@ int bi_compgen(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         const char* nullable gpat = NULL;
         const char* nullable action = NULL;
-        const char* nonnull prefix = "", *nonnull suffix = "";
+        const char *nonnull prefix = "", *nonnull suffix = "";
         int mode = 0;
         int argi = 1;
         for (; argi < argc; argi++) {
@@ -4242,11 +4241,11 @@ void shopt_init_defaults(shell* nonnull sh)
 {
         /* options bash enables by default (we only track their state) */
         static const char* nullable const defaults[] = {"checkwinsize", "cmdhist",
-                                               "complete_fullquote", "extquote",
-                                               "force_fignore", "globasciiranges",
-                                               "hostcomplete",
-                                               "interactive_comments", "patsub_replacement",
-                                               "progcomp", "promptvars", "sourcepath", NULL};
+                                                        "complete_fullquote", "extquote",
+                                                        "force_fignore", "globasciiranges",
+                                                        "hostcomplete",
+                                                        "interactive_comments", "patsub_replacement",
+                                                        "progcomp", "promptvars", "sourcepath", NULL};
         for (int i = 0; defaults[i]; i++) {
                 /* real options (e.g. sourcepath) live in the table, not in
                  * the state-only extras; don't create a duplicate */
