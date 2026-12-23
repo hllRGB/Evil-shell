@@ -19,9 +19,9 @@ static int g_save_n; /* active redirect-save depth (defined with the stack below
 /* a registered process-substitution fd is being reused as a redirect target */
 static void procsub_forget(shell* nonnull sh, int fd)
 {
-        for (int i = 0; i < sh->procsub_n; i++) {
-                if (sh->procsub_fds[i] == fd) {
-                        sh->procsub_fds[i] = sh->procsub_fds[--sh->procsub_n];
+        for (int i = 0; i < sh->ec.procsub_n; i++) {
+                if (sh->ec.procsub_fds[i] == fd) {
+                        sh->ec.procsub_fds[i] = sh->ec.procsub_fds[--sh->ec.procsub_n];
                         return;
                 }
         }
@@ -3050,13 +3050,13 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
 
 static int procsub_mark(shell* nonnull sh)
 {
-        return sh->procsub_n;
+        return sh->ec.procsub_n;
 }
 
 static void procsub_close(shell* nonnull sh, int mark)
 {
-        while (sh->procsub_n > mark)
-                close(sh->procsub_fds[--sh->procsub_n]);
+        while (sh->ec.procsub_n > mark)
+                close(sh->ec.procsub_fds[--sh->ec.procsub_n]);
 }
 
 static int exec_compound(shell* nonnull sh, command* nonnull c)

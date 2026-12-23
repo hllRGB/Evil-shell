@@ -266,8 +266,14 @@ typedef struct expctx {
 
 static void register_procsub_fd(shell* nonnull sh, int fd)
 {
-        if (fd >= 0 && sh->procsub_n < (int)(sizeof(sh->procsub_fds) / sizeof(sh->procsub_fds[0])))
-                sh->procsub_fds[sh->procsub_n++] = fd;
+        if (fd >= 0) {
+                if (sh->ec.procsub_n == sh->ec.procsub_cap) {
+                        sh->ec.procsub_cap = sh->ec.procsub_cap ? sh->ec.procsub_cap * 2 : 8;
+                        sh->ec.procsub_fds = xrealloc(sh->ec.procsub_fds,
+                                                      (size_t)sh->ec.procsub_cap * sizeof(int));
+                }
+                sh->ec.procsub_fds[sh->ec.procsub_n++] = fd;
+        }
 }
 
 /* $- : the enabled flags in bash's table order */

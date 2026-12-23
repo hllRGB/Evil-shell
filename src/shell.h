@@ -104,6 +104,13 @@ typedef struct parser_state {
         int trap_lineno;              /* $LINENO inside a trap: the triggering line */
 } parser_state;
 
+/* per-command execution context: resources owned by the running command */
+typedef struct exec_ctx {
+        int* nullable procsub_fds; /* process-substitution fds */
+        int procsub_n;
+        int procsub_cap;
+} exec_ctx;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -155,9 +162,8 @@ typedef struct shell {
         volatile sig_atomic_t last_signal;
         int exit_trap_armed; /* caught fatal signals to run EXIT trap */
 
-        /* process-substitution fds owned by the current command */
-        int procsub_fds[256];
-        int procsub_n;
+        /* process-substitution and other per-command resources */
+        exec_ctx ec;
         int shopt_extglob, shopt_nullglob, shopt_failglob, shopt_dotglob;
         int shopt_nocaseglob, shopt_globstar, shopt_lastpipe, shopt_globskipdots;
         int shopt_expand_aliases, shopt_sourcepath, shopt_inherit_errexit;
