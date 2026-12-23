@@ -37,14 +37,6 @@ nodiscard static STBLOCK_T* nonnull stnewblk(size_t size)
 
 // ----------------------------------------------------------------------------------------------------
 
-nodiscard STAREA_T* nonnull stnew(void)
-{
-        auto area = (STAREA_T * nonnull) xmalloc(sizeof(STAREA_T));
-        area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
-        area->flush_size = STALLOC_BLOCK_SIZE;
-        return area;
-}
-
 /* initialize an embedded arena (the caller owns the STAREA_T storage) */
 void stinit(STAREA_T* nonnull area)
 {
@@ -112,26 +104,6 @@ void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp)
         }
 }
 
-/* like stalloc but returns nullptr instead of chaining a new block.
- * Well suited to growing strings/arrays: the region is unaligned and
- * contiguous with the previous allocation.
- * Only valid for the most recent stalloc/stgrow region; any allocation
- * in between changes the target.
- *
- * Standard realloc fallback: if stgrow fails and you really need the
- * space, stalloc(size + newrequired), memcpy the old data and use the
- * result - never just access past the failed region (out of bounds).
- * That region is already size + newrequired, so do not stgrow again. */
-nodiscard void* nullable stgrow(STAREA_T* nonnull area, size_t size)
-{
-        if (UNLIKELY(!block_fits(area->lastblock, area->lastblock->top, size))) {
-                return nullptr;
-        }
-        auto ptr = area->lastblock->top;
-        area->lastblock->top += size;
-        return ptr;
-}
-
 /* Note: 1 <= align <= 8 (new blocks are 8-byte aligned) */
 nodiscard always_inline void* nonnull stalignalloc(STAREA_T* nonnull area, size_t size, uint8_t align)
 {
@@ -164,26 +136,11 @@ void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
         }
 }
 
-always_inline void stdestroy(STAREA_T* nonnull area)
-{
-        stfreeblocks(area->blocks);
-        xfree(area);
-}
-
 nodiscard always_inline void* nonnull xmalloc(size_t size)
 {
         void* nullable ptr = malloc(size);
         if (UNLIKELY(ptr == nullptr)) {
                 memory_abort("xmalloc");
-        }
-        return ptr;
-}
-
-nodiscard always_inline void* nonnull xaligned_alloc(size_t alignment, size_t size)
-{
-        void* nullable ptr = aligned_alloc(alignment, size);
-        if (UNLIKELY(ptr == nullptr)) {
-                memory_abort("xaligned_alloc");
         }
         return ptr;
 }
