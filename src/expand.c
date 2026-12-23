@@ -310,9 +310,9 @@ static char* nonnull option_string(shell* nonnull sh)
                 sb_putc(&b, 'P');
         if (sh->opt_functrace)
                 sb_putc(&b, 'T');
-        if (sh->mode_c)
+        if (sh->ps.mode_c)
                 sb_putc(&b, 'c');
-        if (sh->mode_s)
+        if (sh->ps.mode_s)
                 sb_putc(&b, 's');
         return sb_finish(&b);
 }
@@ -443,7 +443,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         if (!sub && !strcmp(name, "LINENO")) {
                 /* always dynamic: the line of the command being executed,
                  * or the triggering line inside a trap */
-                int line = sh->trap_lineno > 0 ? sh->trap_lineno : sh->current_line;
+                int line = sh->ps.trap_lineno > 0 ? sh->ps.trap_lineno : sh->ps.current_line;
                 char lbuf[32];
                 snprintf(lbuf, sizeof(lbuf), "%d", line > 0 ? line : 0);
                 pval_push(&r, lbuf);

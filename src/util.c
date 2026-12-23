@@ -43,8 +43,8 @@ void sh_error_prefix(void)
                         file = sh->argv0;
         }
         if (file && *file) {
-                if (sh->current_line > 0)
-                        fprintf(stderr, "%s: line %d: ", file, sh->current_line);
+                if (sh->ps.current_line > 0)
+                        fprintf(stderr, "%s: line %d: ", file, sh->ps.current_line);
                 else
                         fprintf(stderr, "%s: ", file); /* parse-time error */
         } else {

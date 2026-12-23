@@ -51,16 +51,16 @@ static void rethrow(shell* nonnull sh)
  * action leaves behind are rethrown to the trap's caller, as before. */
 static int run_trap_text(shell* nonnull sh, const char* nonnull text)
 {
-        input_source* nullable limit = sh->input;
-        int save_line = sh->current_line;
+        input_source* nullable limit = sh->ps.input;
+        int save_line = sh->ps.current_line;
         /* the action is its own input unit; the ERR trap still reports the
          * triggering line through trap_lineno */
-        sh->current_line = 1;
-        input_push_string(&sh->input, text, strlen(text));
+        sh->ps.current_line = 1;
+        input_push_string(&sh->ps.input, text, strlen(text));
         int st = sh_run_input(sh, limit);
-        while (sh->input != limit)
-                input_pop(&sh->input);
-        sh->current_line = save_line;
+        while (sh->ps.input != limit)
+                input_pop(&sh->ps.input);
+        sh->ps.current_line = save_line;
         if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
             sh->exn_kind != EXN_ABORT)
                 rethrow(sh);
@@ -701,8 +701,8 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
         sh->argv = ac > 1 ? argv + 1 : NULL;
         sh->argc = ac - 1;
         sh->interactive = 0;
-        sh->script_mode = 1;
-        sh->script_path = path;
+        sh->ps.script_mode = 1;
+        sh->ps.script_path = path;
         int st = sh_exec_text(sh, text);
         free(text);
         _exit(st & 0xff);
@@ -2045,7 +2045,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         arr_save ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
         arr_save fnsv = arr_push(sh, "FUNCNAME", fn->name);
         char lbuf[32];
-        snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
+        snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
         char abuf[32];
         arr_save acsv = {0};
@@ -2060,7 +2060,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
          * appended after the first function's frame, whose pop restores
          * the array without it */
         int save_main = sh->main_frames;
-        if (sh->script_mode && sh->main_frames == 0 && !sh->funcname_disabled) {
+        if (sh->ps.script_mode && sh->main_frames == 0 && !sh->funcname_disabled) {
                 var* nonnull mfv = var_set(sh->scope, "FUNCNAME");
                 var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
                 sh->main_frames = 1;
@@ -2302,13 +2302,13 @@ static void run_err_trap(shell* nonnull sh)
                 return;
         int save = sh->last_status;
         int save_ignore = sh->errexit_ignore;
-        int save_line = sh->trap_lineno;
+        int save_line = sh->ps.trap_lineno;
         int save_et = sh->in_err_trap;
         sh->errexit_ignore++;
         sh->in_err_trap++;
-        sh->trap_lineno = sh->current_line;
+        sh->ps.trap_lineno = sh->ps.current_line;
         run_trap_text(sh, action);
-        sh->trap_lineno = save_line;
+        sh->ps.trap_lineno = save_line;
         sh->in_err_trap = save_et;
         sh->errexit_ignore = save_ignore;
         sh->last_status = save;
@@ -2848,7 +2848,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
         int st = 0;
         if (c->u.for_cmd.arith) {
                 int err = 0;
-                int for_line = sh->current_line;
+                int for_line = sh->ps.current_line;
                 if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init)
                         for_arith(sh, c->u.for_cmd.arith_init, for_line, &err);
                 for (;;) {
@@ -3363,7 +3363,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 return 0;
         if (sh->opt_noexec)
                 return 0; /* -n: parse only, never execute */
-        sh->current_line = c->line;
+        sh->ps.current_line = c->line;
         exn_frame f;
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
@@ -3372,8 +3372,8 @@ int exec_command(shell* nonnull sh, command* nullable c)
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
-                if (sh->exec_depth > sh->nest_max)
-                        sh_error(sh, 1, "maximum nesting level (%d) exceeded", sh->nest_max);
+                if (sh->exec_depth > sh->ps.nest_max)
+                        sh_error(sh, 1, "maximum nesting level (%d) exceeded", sh->ps.nest_max);
                 sh->exec_depth++;
                 st = exec_node_inner(sh, c);
                 sh->exec_depth--;
@@ -3408,14 +3408,14 @@ int exec_command(shell* nonnull sh, command* nullable c)
         if (check && st != 0 && (!sh->errexit_ignore || sh->in_err_trap)) {
                 /* the ERR trap sees this command's line, not the line of
                  * the last command executed inside it (bash) */
-                sh->current_line = c->line;
+                sh->ps.current_line = c->line;
                 if (err_check && !sh->in_err_trap)
                         run_err_trap(sh);
                 if (sh->opt_errexit && sh->exn)
                         sh_throw(sh, EXN_ERREXIT, st, 0);
         }
         sh_run_pending_traps(sh);
-        sh->last_cmd_line = c->line;
+        sh->ps.last_cmd_line = c->line;
         return st;
 }
 
@@ -3582,16 +3582,16 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                                 restore_fds(&sv);
                                 /* no inner command ran: report the ERR trap,
                                  * with bash's stale line number */
-                                int save = sh->current_line;
-                                sh->current_line = sh->last_cmd_line;
+                                int save = sh->ps.current_line;
+                                sh->ps.current_line = sh->ps.last_cmd_line;
                                 if (!sh->errexit_ignore) {
                                         run_err_trap(sh);
                                         if (sh->opt_errexit) {
-                                                sh->current_line = save;
+                                                sh->ps.current_line = save;
                                                 sh_throw(sh, EXN_ERREXIT, 1, 0);
                                         }
                                 }
-                                sh->current_line = save;
+                                sh->ps.current_line = save;
                                 return 1;
                         }
                         save_stack_push(&sv);
@@ -4076,7 +4076,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         parser_init_at(&q, a, text + pos, len - pos, line, 1, &subs);
                         parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
-                        sh->nest_max = q.nest_max;
+                        sh->ps.nest_max = q.nest_max;
                         q.braceexpand = sh->opt_braceexpand;
                         size_t used = 0;
                         int failed = 0;
@@ -4113,7 +4113,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                 if (text[k] == '\n')
                                         line++;
                         pos += used;
-                        if (sh->opt_onecmd && sh->script_mode)
+                        if (sh->opt_onecmd && sh->ps.script_mode)
                                 break;
                 }
         } else {
@@ -4122,7 +4122,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 parser_init_at(&p, a, text, strlen(text), line_base, 1, &subs);
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
-                sh->nest_max = p.nest_max;
+                sh->ps.nest_max = p.nest_max;
                 p.braceexpand = sh->opt_braceexpand;
                 command* nullable c = parse_script(&p);
                 free(subs.v);
@@ -4137,7 +4137,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                 warnx_("%s", parser_error(&p));
                                 st = 2;
                         }
-                } else if (sh->opt_onecmd && sh->script_mode) {
+                } else if (sh->opt_onecmd && sh->ps.script_mode) {
                         st = exec_onecmd(sh, c);
                 } else {
                         st = exec_command(sh, c);
@@ -4173,7 +4173,7 @@ static int exec_text_at(shell* nonnull sh, const char* nonnull text, int line_ba
 
 int sh_exec_text_reuse(shell* nonnull sh, const char* nonnull text, int resume_mode)
 {
-        int base = sh->current_line > 0 ? sh->current_line : 1;
+        int base = sh->ps.current_line > 0 ? sh->ps.current_line : 1;
         return exec_text_core_arena(sh, text, &sh->main_arena, resume_mode ? 2 : 0, base);
 }
 
@@ -4192,7 +4192,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
                 } else {
                         /* nested (eval/source/trap): never reset the arena the
                          * outer command is still executing from */
-                        int base = sh->current_line > 0 ? sh->current_line : 1;
+                        int base = sh->ps.current_line > 0 ? sh->ps.current_line : 1;
                         status = exec_text_core_arena(sh, text, NULL,
                                                       resume_top_level ? 2 : 0, base);
                 }
@@ -4236,7 +4236,7 @@ static int reader_fetch(parse_input* nonnull pi, void* nonnull ctx)
         for (;;) {
                 sb_free(&rc->chunk);
                 sb_init(&rc->chunk);
-                ssize_t n = input_getline_until(&rc->sh->input, rc->limit, &rc->chunk);
+                ssize_t n = input_getline_until(&rc->sh->ps.input, rc->limit, &rc->chunk);
                 if (n < 0) {
                         rc->eof = 1;
                         return 0;
@@ -4291,7 +4291,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                 parser_init_pi(&q, a, pi, *pos, *line, 1, &subs);
                 parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
                 q.nest_max = nest_limit(sh);
-                sh->nest_max = q.nest_max;
+                sh->ps.nest_max = q.nest_max;
                 q.braceexpand = sh->opt_braceexpand;
                 for (;;) {
                         command* nullable c = NULL;
@@ -4322,8 +4322,8 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                 fflush(stdout);
                                 ast_dump(c, stderr);
                         }
-                        input_sync(sh->input);
-                        sh->current_line = *line;
+                        input_sync(sh->ps.input);
+                        sh->ps.current_line = *line;
                         st = exec_list_resume(sh, c);
                         *ran = 1;
                         if (!parser_alias_pending(&q)) {
@@ -4388,7 +4388,7 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
         sb_init(&rc.chunk);
         parse_input pi = {.fetch = reader_fetch, .ctx = &rc};
         int status = 0;
-        int line = sh->current_line > 0 ? sh->current_line : 1;
+        int line = sh->ps.current_line > 0 ? sh->ps.current_line : 1;
         size_t pos = 0;
         for (;;) {
                 int end = 0;
@@ -4400,8 +4400,8 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts
                  * the unit (bash) */
-                if (sh->exn_kind == EXN_EXPAND && sh->input &&
-                    sh->input->kind == INPUT_FD) {
+                if (sh->exn_kind == EXN_EXPAND && sh->ps.input &&
+                    sh->ps.input->kind == INPUT_FD) {
                         sh->exn_kind = EXN_NONE;
                         continue;
                 }
@@ -4427,11 +4427,11 @@ int sh_run_input(shell* nonnull sh, input_source* nullable limit)
 
 int sh_run_string_input(shell* nonnull sh, const char* nonnull text)
 {
-        input_source* nullable limit = sh->input;
-        input_push_string(&sh->input, text, strlen(text));
+        input_source* nullable limit = sh->ps.input;
+        input_push_string(&sh->ps.input, text, strlen(text));
         int st = sh_run_input(sh, limit);
-        while (sh->input != limit)
-                input_pop(&sh->input);
+        while (sh->ps.input != limit)
+                input_pop(&sh->ps.input);
         /* eval propagates the same exceptions as before */
         if (sh->exn_kind != EXN_NONE && sh->exn_kind != EXN_ARITH &&
             sh->exn_kind != EXN_ABORT)
@@ -4472,7 +4472,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         arr_save ssv = arr_push(sh, "BASH_SOURCE", path);
         arr_save fnsv = arr_push(sh, "FUNCNAME", "source");
         char lbuf[32];
-        snprintf(lbuf, sizeof(lbuf), "%d", sh->current_line);
+        snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
         arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
         /* BASH_ARGC/BASH_ARGV: the source frame holds its arguments, or the
          * filename itself when none were given (bash) */
@@ -4488,15 +4488,15 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         }
 
         sh->source_depth++;
-        int save_line = sh->current_line;
-        sh->current_line = 1; /* line numbers are relative to the sourced file */
-        input_source* nullable limit = sh->input;
-        input_push_fd(&sh->input, fd);
+        int save_line = sh->ps.current_line;
+        sh->ps.current_line = 1; /* line numbers are relative to the sourced file */
+        input_source* nullable limit = sh->ps.input;
+        input_push_fd(&sh->ps.input, fd);
         int st = sh_run_input(sh, limit);
-        while (sh->input != limit)
-                input_pop(&sh->input);
+        while (sh->ps.input != limit)
+                input_pop(&sh->ps.input);
         close(fd);
-        sh->current_line = save_line;
+        sh->ps.current_line = save_line;
         sh->source_depth--;
         if (sh->exn_kind == EXN_RETURN) {
                 st = sh->exn_code;
@@ -4545,7 +4545,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->globals = scope_new(NULL);
         sh->scope = sh->globals;
         sh->argv0 = xstrdup("evil");
-        sh->nest_max = 5000;
+        sh->ps.nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
         sh->cmdsub = cmd_substitute;

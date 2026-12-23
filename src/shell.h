@@ -90,6 +90,20 @@ typedef struct trap_entry {
         char* nullable action;
 } trap_entry;
 
+/* reader/parser-facing shell state: the input stack, the line being
+ * executed and the input mode. Saved/restored at command boundaries. */
+typedef struct parser_state {
+        input_source* nullable input; /* input source stack */
+        int nest_max;                 /* EVIL_NEST_MAX */
+        int mode_c;                   /* -c: command string */
+        int mode_s;                   /* -s / stdin input */
+        int script_mode;              /* running a script file (not -c/stdin) */
+        const char* nullable script_path;
+        int current_line;             /* line of the command being executed */
+        int last_cmd_line;            /* line of the last command that ran */
+        int trap_lineno;              /* $LINENO inside a trap: the triggering line */
+} parser_state;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -120,7 +134,6 @@ typedef struct shell {
         int exn_code;
         int exn_count;
         int exec_depth; /* current exec nesting */
-        int nest_max;   /* EVIL_NEST_MAX */
 
         func_entry* nullable functions;
         job* nullable jobs;
@@ -169,8 +182,6 @@ typedef struct shell {
         int funcname_disabled; /* unset FUNCNAME: never repopulate (bash) */
         int optind_assigned;   /* OPTIND was assigned: getopts restarts */
         int expand_failed;     /* failglob: abandon the current command */
-        int mode_c;            /* -c: command string */
-        int mode_s;            /* -s / stdin input */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
         int shopt_extdebug;
         int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */
@@ -189,22 +200,17 @@ typedef struct shell {
                 int status;
         } reaped[64];
         int nreaped;
-        int script_mode; /* running a script file (not -c/stdin) */
-        const char* nullable script_path;
         int main_frames;   /* FUNCNAME 'main' frames currently pushed */
         int resume_top;    /* resume after arithmetic errors at top-level commands */
         int resume_abort;  /* ... and after assignment-abort errors (file units) */
-        int current_line;  /* line of the command being executed */
-        int last_cmd_line; /* line of the last command that ran */
-        int trap_lineno;   /* $LINENO inside a trap: the triggering line */
         int in_exit_trap;
         int exit_trap_status; /* status that triggered the EXIT trap */
         pid_t shell_pgid;
         int tty_fd;
         sh_opt_save* nullable opt_saves;
 
-        /* input source stack (scripts, eval, source, traps, aliases) */
-        input_source* nullable input;
+        /* reader/parser state (input stack, lines, input mode) */
+        parser_state ps;
 
         /* misc runtime state */
         int subst_status;

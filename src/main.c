@@ -87,11 +87,11 @@ static int repl(shell* nonnull sh)
  * `read' see the rest; a seekable fd is buffered and synced before exec. */
 static int run_stream(shell* nonnull sh, int fd)
 {
-        input_source* nullable limit = sh->input;
-        input_push_fd(&sh->input, fd);
+        input_source* nullable limit = sh->ps.input;
+        input_push_fd(&sh->ps.input, fd);
         int status = sh_run_input(sh, limit);
-        while (sh->input != limit)
-                input_pop(&sh->input);
+        while (sh->ps.input != limit)
+                input_pop(&sh->ps.input);
         if (sh->exn_kind == EXN_EXIT)
                 sh->exn_kind = EXN_NONE;
         return status;
@@ -339,18 +339,18 @@ int main(int argc, char* nullable* nonnull argv)
                 run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
 
         if (force_stdin)
-                sh.mode_s = 1;
+                sh.ps.mode_s = 1;
         int status = 0;
         if (cmd_string) {
-                sh.mode_c = 1;
-                input_source* nullable limit = sh.input;
-                input_push_string(&sh.input, command, strlen(command));
+                sh.ps.mode_c = 1;
+                input_source* nullable limit = sh.ps.input;
+                input_push_string(&sh.ps.input, command, strlen(command));
                 status = sh_run_input(&sh, limit);
-                while (sh.input != limit)
-                        input_pop(&sh.input);
+                while (sh.ps.input != limit)
+                        input_pop(&sh.ps.input);
         } else if (!force_stdin && i < argc) {
-                sh.script_mode = 1;
-                sh.script_path = argv[i];
+                sh.ps.script_mode = 1;
+                sh.ps.script_path = argv[i];
                 char* nullable script_file = find_script_path(argv[i]);
                 if (!script_file) {
                         warnx_("%s: No such file or directory", argv[i]);
@@ -376,19 +376,19 @@ int main(int argc, char* nullable* nonnull argv)
                 }
                 if (m > 0 && seekable)
                         lseek(fd, -(off_t)m, SEEK_CUR);
-                input_source* nullable limit = sh.input;
-                input_push_fd(&sh.input, fd);
+                input_source* nullable limit = sh.ps.input;
+                input_push_fd(&sh.ps.input, fd);
                 if (m > 0 && !seekable)
-                        input_push_string(&sh.input, magic, (size_t)m);
+                        input_push_string(&sh.ps.input, magic, (size_t)m);
                 status = sh_run_input(&sh, limit);
-                while (sh.input != limit)
-                        input_pop(&sh.input);
+                while (sh.ps.input != limit)
+                        input_pop(&sh.ps.input);
                 close(fd);
                 free(script_file);
         } else if (interactive) {
                 status = repl(&sh);
         } else {
-                sh.mode_s = 1;
+                sh.ps.mode_s = 1;
                 status = run_stream(&sh, 0);
         }
 

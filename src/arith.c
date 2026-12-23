@@ -380,8 +380,8 @@ static aval a_primary(ap* nonnull a)
                 /* dynamic even if an environment variable of that name
                  * exists (bash) */
                 if (!has_sub && !strcmp(name, "LINENO")) {
-                        r.val = a->sh->trap_lineno > 0 ? a->sh->trap_lineno
-                                                       : a->sh->current_line;
+                        r.val = a->sh->ps.trap_lineno > 0 ? a->sh->ps.trap_lineno
+                                                       : a->sh->ps.current_line;
                         return r;
                 }
                 var* nullable v = var_find(a->sh->scope, name);
