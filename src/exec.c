@@ -1561,7 +1561,7 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         }
         /* bash's OPTIND hook: any assignment restarts getopts */
         if (!strcmp(ai->name, "OPTIND"))
-                sh->optind_assigned = 1;
+                sh->getopts.assigned = 1;
         /* expand the RHS now: earlier assignments on the same command line
          * are already visible (bash expands and assigns left to right) */
         if (!ai->value) {
@@ -1991,7 +1991,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         const char* nullable save_fn = sh->cf.funcname;
         /* a function with its own OPTIND must not disturb the caller's
          * getopts state (bash restores it on return) */
-        getopts_state gs = sh_getopts_save();
+        getopts_state gs = sh_getopts_save(sh);
 
         const char* nullable fnc = var_get_str(sh->scope, "FUNCNEST");
         if (fnc && *fnc) {
@@ -2034,7 +2034,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         sh->function_scope = save_fscope;
                         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
                         if (var_find_local_raw(fnscope, "OPTIND"))
-                                sh_getopts_restore(gs);
+                                sh_getopts_restore(sh, gs);
                         scope_free(fnscope);
                         procsub_close(sh, pmark);
                         return 1;
@@ -2086,7 +2086,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         sh->function_scope = save_fscope;
                         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
                         if (var_find_local_raw(fnscope, "OPTIND"))
-                                sh_getopts_restore(gs);
+                                sh_getopts_restore(sh, gs);
                         scope_free(fnscope);
                         procsub_close(sh, pmark);
                         arr_pop(sh, &ssv);
@@ -2128,7 +2128,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         sh->function_scope = save_fscope;
         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
         if (var_find_local_raw(fnscope, "OPTIND"))
-                sh_getopts_restore(gs);
+                sh_getopts_restore(sh, gs);
         scope_free(fnscope);
         return st;
 }

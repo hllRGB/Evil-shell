@@ -181,6 +181,15 @@ typedef struct shopt_options {
         int cdable_vars;
 } shopt_options;
 
+/* getopts internal state; saved around function calls with local OPTIND.
+ * The OPTIND/OPTARG variables themselves live in the variable scope. */
+typedef struct getopts_state {
+        int pos;               /* position inside a combined -abc argument */
+        int ind_last;          /* last OPTIND value seen */
+        var* nullable ind_var; /* OPTIND binding it belonged to */
+        int assigned;          /* OPTIND was assigned: restart */
+} getopts_state;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -232,7 +241,7 @@ typedef struct shell {
                                        char* nullable* nonnull out);
 
         char* nullable last_arg;
-        int optind_assigned;   /* OPTIND was assigned: getopts restarts */
+        getopts_state getopts;
         int expand_failed;     /* failglob: abandon the current command */
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
         int args_seeded; /* BASH_ARGC/BASH_ARGV main frame exists */

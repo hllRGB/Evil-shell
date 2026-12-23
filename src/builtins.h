@@ -33,12 +33,7 @@ void sh_dirstack_from_array(shell* nonnull sh);
 const char* nullable sh_alias_lookup(const char* nonnull name);
 
 /* getopts internal state, saved around function calls with local OPTIND */
-typedef struct getopts_state {
-        int pos;
-        int ind_last;
-        var* nullable ind_var;
-} getopts_state;
-getopts_state sh_getopts_save(void);
-void sh_getopts_restore(getopts_state gs);
+getopts_state sh_getopts_save(shell* nonnull sh);
+void sh_getopts_restore(shell* nonnull sh, getopts_state gs);
 
 #endif

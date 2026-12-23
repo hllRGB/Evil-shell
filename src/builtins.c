@@ -1811,20 +1811,14 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= getopts ================= */
 
-static int g_optpos = 1;
-static int g_optind_last = 0;
-static var* nullable g_optind_var;
-
-getopts_state sh_getopts_save(void)
+getopts_state sh_getopts_save(shell* nonnull sh)
 {
-        return (getopts_state){g_optpos, g_optind_last, g_optind_var};
+        return sh->getopts;
 }
 
-void sh_getopts_restore(getopts_state gs)
+void sh_getopts_restore(shell* nonnull sh, getopts_state gs)
 {
-        g_optpos = gs.pos;
-        g_optind_last = gs.ind_last;
-        g_optind_var = gs.ind_var;
+        sh->getopts = gs;
 }
 
 int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
@@ -1871,11 +1865,11 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 optind = nargs + 1;
         /* a different OPTIND binding (e.g. local OPTIND in a recursive
          * function) also restarts parsing */
-        if (sh->optind_assigned || optind != g_optind_last || vind != g_optind_var) {
-                g_optpos = 1;
-                g_optind_last = optind;
-                g_optind_var = vind;
-                sh->optind_assigned = 0;
+        if (sh->getopts.assigned || optind != sh->getopts.ind_last || vind != sh->getopts.ind_var) {
+                sh->getopts.pos = 1;
+                sh->getopts.ind_last = optind;
+                sh->getopts.ind_var = vind;
+                sh->getopts.assigned = 0;
         }
         int ret = 1;
         char optchar = '?';
@@ -1887,10 +1881,10 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         optind++;
                         ret = 1;
                 } else {
-                        char c = arg[g_optpos];
+                        char c = arg[sh->getopts.pos];
                         if (!c) {
                                 optind++;
-                                g_optpos = 1;
+                                sh->getopts.pos = 1;
                                 return bi_getopts(sh, argc, argv);
                         }
                         const char* nullable found = strchr(optstring, c);
@@ -1903,18 +1897,18 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         optarg[0] = c;
                                         optarg[1] = 0;
                                 }
-                                g_optpos++;
-                                if (!arg[g_optpos]) {
+                                sh->getopts.pos++;
+                                if (!arg[sh->getopts.pos]) {
                                         optind++;
-                                        g_optpos = 1;
+                                        sh->getopts.pos = 1;
                                 }
                                 ret = 0;
                         } else if (found[1] == ':') {
                                 optchar = c;
-                                if (arg[g_optpos + 1]) {
-                                        optarg = xstrdup(arg + g_optpos + 1);
+                                if (arg[sh->getopts.pos + 1]) {
+                                        optarg = xstrdup(arg + sh->getopts.pos + 1);
                                         optind++;
-                                        g_optpos = 1;
+                                        sh->getopts.pos = 1;
                                 } else {
                                         optind++;
                                         if (optind - 1 < nargs) {
@@ -1929,15 +1923,15 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                                 }
                                                 optchar = optstring[0] == ':' ? ':' : '?';
                                         }
-                                        g_optpos = 1;
+                                        sh->getopts.pos = 1;
                                 }
                                 ret = 0;
                         } else {
                                 optchar = c;
-                                g_optpos++;
-                                if (!arg[g_optpos]) {
+                                sh->getopts.pos++;
+                                if (!arg[sh->getopts.pos]) {
                                         optind++;
-                                        g_optpos = 1;
+                                        sh->getopts.pos = 1;
                                 }
                                 ret = 0;
                         }
@@ -1948,8 +1942,8 @@ int bi_getopts(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         snprintf(buf, sizeof(buf), "%d", optind);
         set_var_value(sh, "OPTIND", buf);
         /* keep the state in sync so the next call continues */
-        g_optind_last = optind;
-        g_optind_var = var_find(sh->scope, "OPTIND");
+        sh->getopts.ind_last = optind;
+        sh->getopts.ind_var = var_find(sh->scope, "OPTIND");
         if (optarg) {
                 var* nullable ov = var_find(sh->scope, "OPTARG");
                 if (ov && (ov->attrs & V_READONLY)) {
