@@ -7,10 +7,23 @@
 
 /* ================= lexer ================= */
 
+/* token separators (word_stop minus the quote and expansion characters) */
+static const unsigned char meta_char[256] = {
+    [' '] = 1,
+    ['\t'] = 1,
+    ['\n'] = 1,
+    [';'] = 1,
+    ['&'] = 1,
+    ['|'] = 1,
+    ['('] = 1,
+    [')'] = 1,
+    ['<'] = 1,
+    ['>'] = 1,
+};
+
 static int is_meta(char c)
 {
-        return c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '&' ||
-               c == '|' || c == '(' || c == ')' || c == '<' || c == '>';
+        return meta_char[(unsigned char)c];
 }
 
 /* did a quoted run starting at P and ending at Q actually close? Q == END
@@ -621,14 +634,25 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                     {"(", TOK_LPAREN},
                     {")", TOK_RPAREN},
                 };
+                /* first-char index into ops[]; entries per char are contiguous */
+                static size_t op_lo[256], op_cnt[256];
+                static int op_indexed;
+                if (!op_indexed) {
+                        for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+                                unsigned char f = (unsigned char)ops[i].op[0];
+                                if (!op_cnt[f])
+                                        op_lo[f] = i;
+                                op_cnt[f]++;
+                        }
+                        op_indexed = 1;
+                }
                 int matched = 0;
                 token_type tt = TOK_NONE;
                 size_t oplen = 0;
+                unsigned char oc = (unsigned char)c;
                 if (!procsub)
-                        for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+                        for (size_t i = op_lo[oc]; i < op_lo[oc] + op_cnt[oc]; i++) {
                                 if ((accept & (token_mask)ops[i].t) == 0u)
-                                        continue;
-                                if (ops[i].op[0] != c)
                                         continue;
                                 size_t n = strlen(ops[i].op);
                                 if (lx->pos + n > lx->len)
@@ -3638,7 +3662,7 @@ void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*n
 {
         p->expand_aliases = expand;
         p->alias_lookup = lookup;
-        p->lx.alias_check = lookup ? alias_check_hook : NULL;
+        p->lx.alias_check = expand && lookup ? alias_check_hook : NULL;
         if (!expand || !lookup || p->tok.type == TOK_EOF || p->tok.type == TOK_NONE)
                 return;
         /* the first token was read before the alias state existed */
