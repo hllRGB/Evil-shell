@@ -6,6 +6,8 @@
 #include "input.h"
 #include "var.h"
 
+struct shell; /* forward: function-pointer fields name it before the typedef */
+
 enum { EXN_NONE = 0,
        EXN_EXIT,
        EXN_RETURN,
@@ -202,6 +204,19 @@ typedef struct exception_state {
         int errexit_ignore;
 } exception_state;
 
+/* hooks into exec.c (avoid header cycles) */
+typedef struct exec_hooks {
+        char* nonnull (*nullable cmdsub)(struct shell* nonnull sh, const char* nonnull text);
+        pid_t (*nullable spawn_text)(struct shell* nonnull sh, const char* nonnull text,
+                                     int in_fd, int out_fd);
+        int (*nullable run_text)(struct shell* nonnull sh, const char* nonnull text);
+        char* nonnull (*nullable cmdsub_ast)(struct shell* nonnull sh, command* nonnull ast);
+        pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
+                                    int out_fd);
+        int (*nullable run_ast_capture)(struct shell* nonnull sh, command* nonnull ast,
+                                        char* nullable* nonnull out);
+} exec_hooks;
+
 typedef struct shell {
         var_scope* nonnull globals;
         var_scope* nonnull scope;
@@ -238,15 +253,7 @@ typedef struct shell {
         time_t start_time;
 
         /* hooks into exec.c (avoid header cycles) */
-        char* nonnull (*nullable cmdsub)(struct shell* nonnull sh, const char* nonnull text);
-        pid_t (*nullable spawn_text)(struct shell* nonnull sh, const char* nonnull text,
-                                   int in_fd, int out_fd);
-        int (*nullable run_text)(struct shell* nonnull sh, const char* nonnull text);
-        char* nonnull (*nullable cmdsub_ast)(struct shell* nonnull sh, command* nonnull ast);
-        pid_t (*nullable spawn_ast)(struct shell* nonnull sh, command* nonnull ast, int in_fd,
-                                   int out_fd);
-        int (*nullable run_ast_capture)(struct shell* nonnull sh, command* nonnull ast,
-                                       char* nullable* nonnull out);
+        exec_hooks hooks;
 
         char* nullable last_arg;
         getopts_state getopts;

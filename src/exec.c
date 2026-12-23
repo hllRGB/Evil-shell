@@ -4548,12 +4548,12 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->ps.nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
-        sh->cmdsub = cmd_substitute;
-        sh->spawn_text = spawn_text_subshell;
-        sh->run_text = run_text_current;
-        sh->cmdsub_ast = cmd_substitute_ast;
-        sh->spawn_ast = spawn_ast_subshell;
-        sh->run_ast_capture = run_ast_capture;
+        sh->hooks.cmdsub = cmd_substitute;
+        sh->hooks.spawn_text = spawn_text_subshell;
+        sh->hooks.run_text = run_text_current;
+        sh->hooks.cmdsub_ast = cmd_substitute_ast;
+        sh->hooks.spawn_ast = spawn_ast_subshell;
+        sh->hooks.run_ast_capture = run_ast_capture;
         stinit(&sh->main_arena);
         sh->shopts.globskipdots = 1; /* bash default */
         sh->opts.braceexpand = 1;    /* bash default */

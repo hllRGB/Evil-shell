@@ -2474,9 +2474,9 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                         expand_arith_part(e, parts->u.arith.text, parts->u.arith.len);
                         break;
                 case WE_CMDSUB: {
-                        if (parts->nofork && e->sh->run_ast_capture) {
+                        if (parts->nofork && e->sh->hooks.run_ast_capture) {
                                 char* nullable res = NULL;
-                                e->sh->run_ast_capture(e->sh, parts->u.cmdsub.ast, &res);
+                                e->sh->hooks.run_ast_capture(e->sh, parts->u.cmdsub.ast, &res);
                                 xf_puts(e->xf, res ? res : "", e->in_dq);
                                 if (e->in_dq)
                                         xf_mark_quoted(e->xf);
@@ -2500,7 +2500,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                                 sv_free(&fv);
                                 break;
                         }
-                        char* nonnull res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
+                        char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
                                                              : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
@@ -2513,7 +2513,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                         break;
                 }
                 case WE_BACKTICK: {
-                        char* nonnull res = e->sh->cmdsub_ast ? e->sh->cmdsub_ast(e->sh, parts->u.cmdsub.ast)
+                        char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
                                                              : xstrdup("");
                         /* later expansions on the same command line see the
                          * command substitution's status as $? (bash) */
@@ -2530,8 +2530,8 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                         if (pipe(fds) == 0) {
                                 int child_in = parts->u.procsub.direction ? fds[0] : -1;
                                 int child_out = parts->u.procsub.direction ? -1 : fds[1];
-                                if (e->sh->spawn_ast) {
-                                        pid_t cpid = e->sh->spawn_ast(e->sh, parts->u.procsub.ast,
+                                if (e->sh->hooks.spawn_ast) {
+                                        pid_t cpid = e->sh->hooks.spawn_ast(e->sh, parts->u.procsub.ast,
                                                                       child_in, child_out);
                                         if (cpid > 0)
                                                 e->sh->last_bg_pid = cpid; /* $! */
