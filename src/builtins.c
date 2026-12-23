@@ -346,7 +346,7 @@ int bi_echo(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int newline = 1, escapes = sh->shopt_xpg_echo;
         int i = 1;
         /* in posix mode xpg_echo skips option processing (bash) */
-        while (!(sh->opt_posix && sh->shopt_xpg_echo) &&
+        while (!(sh->opts.posix && sh->shopt_xpg_echo) &&
                i < argc && argv[i][0] == '-' && argv[i][1]) {
                 int ok = 1;
                 for (char* nonnull q = argv[i] + 1; *q; q++)
@@ -429,7 +429,7 @@ static char* nonnull canon_logical(const char* nonnull path)
 
 int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (sh->restricted) {
+        if (sh->opts.restricted) {
                 warnx_("cd: restricted");
                 return 1;
         }
@@ -478,7 +478,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 print = 1;
         }
         if (physical < 0)
-                physical = sh->opt_physical; /* set -P */
+                physical = sh->opts.physical; /* set -P */
         /* logical current dir (bash -L default), from the tracked path */
         const char* nullable pwdv = sh->logical_pwd;
         struct stat pst, cst;
@@ -665,7 +665,7 @@ int bi_pwd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 return 1;
         }
         int st = pwd_write(p);
-        if (physical && sh->opt_posix) {
+        if (physical && sh->opts.posix) {
                 /* POSIX: -P updates PWD */
                 set_var_value(sh, "PWD", p);
                 var* nullable v = var_find(sh->scope, "PWD");
@@ -834,41 +834,41 @@ int bi_shift(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 static int* nullable set_option_ptr(shell* nonnull sh, const char* nonnull name)
 {
         if (!strcmp(name, "errexit"))
-                return &sh->opt_errexit;
+                return &sh->opts.errexit;
         if (!strcmp(name, "nounset"))
-                return &sh->opt_nounset;
+                return &sh->opts.nounset;
         if (!strcmp(name, "xtrace"))
-                return &sh->opt_xtrace;
+                return &sh->opts.xtrace;
         if (!strcmp(name, "verbose"))
-                return &sh->opt_verbose;
+                return &sh->opts.verbose;
         if (!strcmp(name, "noglob"))
-                return &sh->opt_noglob;
+                return &sh->opts.noglob;
         if (!strcmp(name, "noexec"))
-                return &sh->opt_noexec;
+                return &sh->opts.noexec;
         if (!strcmp(name, "allexport"))
-                return &sh->opt_allexport;
+                return &sh->opts.allexport;
         if (!strcmp(name, "posix"))
-                return &sh->opt_posix;
+                return &sh->opts.posix;
         if (!strcmp(name, "monitor"))
-                return &sh->opt_monitor;
+                return &sh->opts.monitor;
         if (!strcmp(name, "notify"))
-                return &sh->opt_notify;
+                return &sh->opts.notify;
         if (!strcmp(name, "noclobber"))
-                return &sh->opt_noclobber;
+                return &sh->opts.noclobber;
         if (!strcmp(name, "onecmd"))
-                return &sh->opt_onecmd;
+                return &sh->opts.onecmd;
         if (!strcmp(name, "physical"))
-                return &sh->opt_physical;
+                return &sh->opts.physical;
         if (!strcmp(name, "pipefail"))
-                return &sh->pipefail;
+                return &sh->opts.pipefail;
         if (!strcmp(name, "braceexpand"))
-                return &sh->opt_braceexpand;
+                return &sh->opts.braceexpand;
         if (!strcmp(name, "hashall"))
-                return &sh->opt_hashall;
+                return &sh->opts.hashall;
         if (!strcmp(name, "functrace"))
-                return &sh->opt_functrace;
+                return &sh->opts.functrace;
         if (!strcmp(name, "errtrace"))
-                return &sh->opt_errtrace;
+                return &sh->opts.errtrace;
         return NULL;
 }
 
@@ -977,8 +977,8 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         return 0;
                 }
                 if (!strcmp(a, "-")) {
-                        sh->opt_xtrace = 0;
-                        sh->opt_verbose = 0;
+                        sh->opts.xtrace = 0;
+                        sh->opts.verbose = 0;
                         /* `set -' alone keeps the positional parameters */
                         if (i + 1 < argc)
                                 set_positional(sh, argc - i - 1, argv + i + 1);
@@ -1006,56 +1006,56 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 for (char* nonnull q = a + 1; *q; q++) {
                         switch (*q) {
                         case 'e':
-                                sh->opt_errexit = sign;
+                                sh->opts.errexit = sign;
                                 break;
                         case 'u':
-                                sh->opt_nounset = sign;
+                                sh->opts.nounset = sign;
                                 break;
                         case 'x':
-                                sh->opt_xtrace = sign;
+                                sh->opts.xtrace = sign;
                                 break;
                         case 'v':
-                                sh->opt_verbose = sign;
+                                sh->opts.verbose = sign;
                                 break;
                         case 'f':
-                                sh->opt_noglob = sign;
+                                sh->opts.noglob = sign;
                                 break;
                         case 'n':
-                                sh->opt_noexec = sign;
+                                sh->opts.noexec = sign;
                                 break;
                         case 'a':
-                                sh->opt_allexport = sign;
+                                sh->opts.allexport = sign;
                                 break;
                         case 'm':
-                                sh->opt_monitor = sign;
+                                sh->opts.monitor = sign;
                                 break;
                         case 'b':
-                                sh->opt_notify = sign;
+                                sh->opts.notify = sign;
                                 break;
                         case 'C':
-                                sh->opt_noclobber = sign;
+                                sh->opts.noclobber = sign;
                                 break;
                         case 'P':
-                                sh->opt_physical = sign;
+                                sh->opts.physical = sign;
                                 break;
                         case 'E':
-                                sh->opt_errtrace = sign;
+                                sh->opts.errtrace = sign;
                                 break;
                         case 'T':
-                                sh->opt_functrace = sign;
+                                sh->opts.functrace = sign;
                                 break;
                         case 'h':
-                                sh->opt_hashall = sign;
+                                sh->opts.hashall = sign;
                                 break;
                         case 'B':
-                                sh->opt_braceexpand = sign;
+                                sh->opts.braceexpand = sign;
                                 break;
                         case 'r':
                                 if (!sign) {
                                         warnx_("set: +r: invalid option");
                                         return 1;
                                 }
-                                sh->restricted = 1;
+                                sh->opts.restricted = 1;
                                 break;
                         case 'H':
                                 break;
@@ -1066,7 +1066,7 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         case 'p':
                                 break;
                         case 't':
-                                sh->opt_onecmd = sign;
+                                sh->opts.onecmd = sign;
                                 break;
                         default:
                                 warnx_("set: -%c: invalid option", *q);
@@ -1699,7 +1699,7 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (i < argc && (!strcmp(argv[i], "-l") || !strcmp(argv[i], "-L"))) {
                 i++;
                 if (i >= argc) {
-                        if (!sh->opt_posix) {
+                        if (!sh->opts.posix) {
                                 print_signal_table();
                         } else {
                                 int first = 1;
@@ -2079,7 +2079,7 @@ int bi_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         else if (*q == 'V')
                                 mode = 2;
                         else if (*q == 'p') {
-                                if (sh->restricted) {
+                                if (sh->opts.restricted) {
                                         warnx_("command: -p: restricted");
                                         return 1;
                                 }
@@ -2385,7 +2385,7 @@ int bi_hash(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                 }
         }
-        if (!sh->opt_hashall && !r_mode && !p_mode && !d_mode) {
+        if (!sh->opts.hashall && !r_mode && !p_mode && !d_mode) {
                 warnx_("hash: hashing disabled");
                 return 1;
         }
@@ -3107,7 +3107,7 @@ int bi_eval(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_exec(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (sh->restricted) {
+        if (sh->opts.restricted) {
                 warnx_("exec: restricted");
                 return 1;
         }
@@ -3195,7 +3195,7 @@ int bi_source(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 return 2;
         }
         const char* nonnull path = argv[i];
-        if (sh->restricted && strchr(path, '/')) {
+        if (sh->opts.restricted && strchr(path, '/')) {
                 warnx_("%s: %s: restricted", argv[0], path);
                 return 1;
         }
@@ -3654,7 +3654,7 @@ static void job_remove(shell* nonnull sh, job* nonnull target)
 
 int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opt_monitor && !sh->interactive) {
+        if (!sh->opts.monitor && !sh->interactive) {
                 warnx_("bg: no job control");
                 return 1;
         }
@@ -3671,7 +3671,7 @@ int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opt_monitor && !sh->interactive) {
+        if (!sh->opts.monitor && !sh->interactive) {
                 warnx_("fg: no job control");
                 return 1;
         }

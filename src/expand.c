@@ -281,40 +281,40 @@ static char* nonnull option_string(shell* nonnull sh)
 {
         strbuf b;
         sb_init(&b);
-        if (sh->opt_allexport)
+        if (sh->opts.allexport)
                 sb_putc(&b, 'a');
-        if (sh->opt_notify)
+        if (sh->opts.notify)
                 sb_putc(&b, 'b');
-        if (sh->opt_errexit)
+        if (sh->opts.errexit)
                 sb_putc(&b, 'e');
-        if (sh->opt_noglob)
+        if (sh->opts.noglob)
                 sb_putc(&b, 'f');
-        if (sh->opt_hashall)
+        if (sh->opts.hashall)
                 sb_putc(&b, 'h');
         if (sh->interactive)
                 sb_putc(&b, 'i');
         /* k, p, r, H are not tracked */
-        if (sh->opt_monitor)
+        if (sh->opts.monitor)
                 sb_putc(&b, 'm');
-        if (sh->opt_noexec)
+        if (sh->opts.noexec)
                 sb_putc(&b, 'n');
-        if (sh->opt_onecmd)
+        if (sh->opts.onecmd)
                 sb_putc(&b, 't');
-        if (sh->opt_nounset)
+        if (sh->opts.nounset)
                 sb_putc(&b, 'u');
-        if (sh->opt_verbose)
+        if (sh->opts.verbose)
                 sb_putc(&b, 'v');
-        if (sh->opt_xtrace)
+        if (sh->opts.xtrace)
                 sb_putc(&b, 'x');
-        if (sh->opt_braceexpand)
+        if (sh->opts.braceexpand)
                 sb_putc(&b, 'B');
-        if (sh->opt_noclobber)
+        if (sh->opts.noclobber)
                 sb_putc(&b, 'C');
-        if (sh->opt_errtrace)
+        if (sh->opts.errtrace)
                 sb_putc(&b, 'E');
-        if (sh->opt_physical)
+        if (sh->opts.physical)
                 sb_putc(&b, 'P');
-        if (sh->opt_functrace)
+        if (sh->opts.functrace)
                 sb_putc(&b, 'T');
         if (sh->ps.mode_c)
                 sb_putc(&b, 'c');
@@ -1593,7 +1593,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
 static void check_nounset(expctx* nonnull e, const char* nonnull name, const char* nullable inner, size_t n,
                           size_t op_start, pval* nonnull v, int at, int star)
 {
-        if (!e->sh->opt_nounset || v->n > 0 || at || star)
+        if (!e->sh->opts.nounset || v->n > 0 || at || star)
                 return;
         char op[3] = {0};
         if (inner)
@@ -2242,7 +2242,7 @@ static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonn
 
 static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out)
 {
-        if (sh->opt_noglob) {
+        if (sh->opts.noglob) {
                 sv_push_owned(out, field_literal(f));
                 return;
         }

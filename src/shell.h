@@ -74,6 +74,17 @@ typedef struct sh_opt_save {
         struct sh_opt_save* nullable next;
 } sh_opt_save;
 
+/* set -o option state */
+typedef struct shell_options {
+        int errexit, nounset, xtrace, verbose, noglob;
+        int restricted; /* -r: restricted shell */
+        int braceexpand;
+        int hashall;
+        int noexec, allexport, posix, monitor, notify;
+        int onecmd, noclobber, physical, errtrace, functrace;
+        int pipefail;
+} shell_options;
+
 enum {
         TRAP_EXIT = 0,
         TRAP_ERR = -1,
@@ -163,7 +174,6 @@ typedef struct shell {
         pid_t last_bg_pid;
         pid_t shell_pid;
 
-        int pipefail;
         int errexit_ignore;
 
         call_frame cf;
@@ -184,12 +194,8 @@ typedef struct shell {
         /* signal and trap state */
         trap_state ts;
 
-        int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
-        int restricted; /* -r: restricted shell */
-        int opt_braceexpand;
-        int opt_hashall;
-        int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
-        int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace, opt_functrace;
+        /* set -o option state */
+        shell_options opts;
 
         /* process-substitution and other per-command resources */
         exec_ctx ec;

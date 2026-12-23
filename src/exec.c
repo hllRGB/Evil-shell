@@ -418,7 +418,7 @@ static void reset_subshell(shell* nonnull sh)
          * `trap -p'; ignored signals stay ignored */
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].action && sh->ts.traps[i].action[0] &&
-                    !(sh->ts.traps[i].sig == TRAP_ERR && sh->opt_errtrace))
+                    !(sh->ts.traps[i].sig == TRAP_ERR && sh->opts.errtrace))
                         sh->ts.traps[i].reset = 1;
         /* the job list stays visible (`jobs' in a subshell lists it, like
          * bash), but those processes are not children: waitpid fails */
@@ -760,7 +760,7 @@ static void exec_command_vector(shell* nonnull sh, char* nullable* nonnull argv,
 
 static void job_pgid_set(shell* nonnull sh, pid_t pid, pid_t pgid, int is_child)
 {
-        if (!sh->opt_monitor)
+        if (!sh->opts.monitor)
                 return;
         if (is_child) {
                 sigset_t set, old;
@@ -776,7 +776,7 @@ static void job_pgid_set(shell* nonnull sh, pid_t pid, pid_t pgid, int is_child)
 
 static void terminal_give(shell* nonnull sh, pid_t pgid)
 {
-        if (!sh->opt_monitor || !sh->interactive)
+        if (!sh->opts.monitor || !sh->interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
         tcsetpgrp(sh->tty_fd, pgid);
@@ -784,7 +784,7 @@ static void terminal_give(shell* nonnull sh, pid_t pgid)
 
 static void terminal_take(shell* nonnull sh)
 {
-        if (!sh->opt_monitor || !sh->interactive)
+        if (!sh->opts.monitor || !sh->interactive)
                 return;
         signal(SIGTTOU, SIG_IGN);
         tcsetpgrp(sh->tty_fd, sh->shell_pgid);
@@ -794,21 +794,21 @@ void sh_save_options(shell* nonnull sh)
 {
         sh_opt_save* nonnull s = xmalloc(sizeof(*s));
         s->depth = sh->cf.func_depth;
-        s->errexit = sh->opt_errexit;
-        s->errtrace = sh->opt_errtrace;
-        s->nounset = sh->opt_nounset;
-        s->xtrace = sh->opt_xtrace;
-        s->verbose = sh->opt_verbose;
-        s->noglob = sh->opt_noglob;
-        s->noexec = sh->opt_noexec;
-        s->allexport = sh->opt_allexport;
-        s->monitor = sh->opt_monitor;
-        s->notify = sh->opt_notify;
-        s->noclobber = sh->opt_noclobber;
-        s->physical = sh->opt_physical;
-        s->pipefail = sh->pipefail;
-        s->onecmd = sh->opt_onecmd;
-        s->posix = sh->opt_posix;
+        s->errexit = sh->opts.errexit;
+        s->errtrace = sh->opts.errtrace;
+        s->nounset = sh->opts.nounset;
+        s->xtrace = sh->opts.xtrace;
+        s->verbose = sh->opts.verbose;
+        s->noglob = sh->opts.noglob;
+        s->noexec = sh->opts.noexec;
+        s->allexport = sh->opts.allexport;
+        s->monitor = sh->opts.monitor;
+        s->notify = sh->opts.notify;
+        s->noclobber = sh->opts.noclobber;
+        s->physical = sh->opts.physical;
+        s->pipefail = sh->opts.pipefail;
+        s->onecmd = sh->opts.onecmd;
+        s->posix = sh->opts.posix;
         s->next = sh->opt_saves;
         sh->opt_saves = s;
 }
@@ -818,21 +818,21 @@ void sh_restore_options(shell* nonnull sh)
         while (sh->opt_saves && sh->opt_saves->depth >= sh->cf.func_depth) {
                 sh_opt_save* nullable s = sh->opt_saves;
                 sh->opt_saves = s->next;
-                sh->opt_errexit = s->errexit;
-                sh->opt_errtrace = s->errtrace;
-                sh->opt_nounset = s->nounset;
-                sh->opt_xtrace = s->xtrace;
-                sh->opt_verbose = s->verbose;
-                sh->opt_noglob = s->noglob;
-                sh->opt_noexec = s->noexec;
-                sh->opt_allexport = s->allexport;
-                sh->opt_monitor = s->monitor;
-                sh->opt_notify = s->notify;
-                sh->opt_noclobber = s->noclobber;
-                sh->opt_physical = s->physical;
-                sh->pipefail = s->pipefail;
-                sh->opt_onecmd = s->onecmd;
-                sh->opt_posix = s->posix;
+                sh->opts.errexit = s->errexit;
+                sh->opts.errtrace = s->errtrace;
+                sh->opts.nounset = s->nounset;
+                sh->opts.xtrace = s->xtrace;
+                sh->opts.verbose = s->verbose;
+                sh->opts.noglob = s->noglob;
+                sh->opts.noexec = s->noexec;
+                sh->opts.allexport = s->allexport;
+                sh->opts.monitor = s->monitor;
+                sh->opts.notify = s->notify;
+                sh->opts.noclobber = s->noclobber;
+                sh->opts.physical = s->physical;
+                sh->opts.pipefail = s->pipefail;
+                sh->opts.onecmd = s->onecmd;
+                sh->opts.posix = s->posix;
                 free(s);
         }
 }
@@ -875,7 +875,7 @@ static int exec_external(shell* nonnull sh, char* nullable* nonnull argv)
                 const char* nullable hp = sh_hash_get(sh, argv[0], 1);
                 if (hp) {
                         resolved = xstrdup(hp);
-                } else if (sh->opt_hashall) {
+                } else if (sh->opts.hashall) {
                         resolved = search_path_exec(sh, argv[0]);
                         if (resolved) {
                                 sh_hash_insert(sh, argv[0], resolved);
@@ -1095,7 +1095,7 @@ static int memfd_content(const char* nonnull content)
 
 static int noclobber_check(shell* nonnull sh, const char* nonnull name)
 {
-        if (!sh->opt_noclobber)
+        if (!sh->opts.noclobber)
                 return 0;
         struct stat st;
         if (stat(name, &st) == 0 && S_ISREG(st.st_mode)) {
@@ -1109,7 +1109,7 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
 {
         fflush(NULL);
         for (; r; r = r->next) {
-                if (sh->restricted) {
+                if (sh->opts.restricted) {
                         /* bash: no output redirection in a restricted shell */
                         switch (r->type) {
                         case REDIR_OUT:
@@ -1538,7 +1538,7 @@ int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* n
 /* names a restricted shell refuses to assign or unset (bash) */
 int sh_restricted_name(shell* nonnull sh, const char* nonnull name)
 {
-        if (!sh->restricted)
+        if (!sh->opts.restricted)
                 return 0;
         return !strcmp(name, "PATH") || !strcmp(name, "SHELL") ||
                !strcmp(name, "ENV") || !strcmp(name, "BASH_ENV");
@@ -1642,7 +1642,7 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         } else {
                 sh_element_set(sh, v, 0, NULL, 0, append, val);
         }
-        if (sh->opt_allexport && v)
+        if (sh->opts.allexport && v)
                 v->attrs |= V_EXPORT; /* set -a */
         if (!strcmp(ai->name, "RANDOM"))
                 sh->rand_state = (unsigned)strtoul(val, NULL, 10) * 2654435761u + 1;
@@ -2114,7 +2114,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
-             sh->opt_functrace || sh->shopt_extdebug)) {
+             sh->opts.functrace || sh->shopt_extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
                 sh->ts.in_trap = 0;
@@ -2295,7 +2295,7 @@ static void run_err_trap(shell* nonnull sh)
                         err_depth = sh->ts.traps[i].set_depth;
         /* the ERR trap is visible only at the depth where it was set
          * (or deeper with errtrace) */
-        if (sh->cf.func_depth != err_depth && !sh->opt_errtrace)
+        if (sh->cf.func_depth != err_depth && !sh->opts.errtrace)
                 return;
         const char* nullable action = sh_get_trap(sh, TRAP_ERR);
         if (!action || !*action || action[0] == '-')
@@ -2364,7 +2364,7 @@ static void run_debug_trap(shell* nonnull sh, int line)
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].sig == TRAP_DEBUG)
                         dbg_depth = sh->ts.traps[i].set_depth;
-        if (sh->cf.func_depth != dbg_depth && !sh->opt_functrace &&
+        if (sh->cf.func_depth != dbg_depth && !sh->opts.functrace &&
             !sh->shopt_extdebug)
                 return;
         char* nullable* nullable save_argv = sh->cf.argv;
@@ -2515,7 +2515,7 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                         free(pids);
                         return 1;
                 }
-                if (sh->shopt_lastpipe && !sh->opt_monitor && i == n - 1) {
+                if (sh->shopt_lastpipe && !sh->opts.monitor && i == n - 1) {
                         /* lastpipe: run the last element in the current shell */
                         redir_save sv = {0};
                         int saved = 0;
@@ -2595,10 +2595,10 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                 sts[i] = s;
                 if (i == n - 1)
                         last = s;
-                if (sh->pipefail && s != 0)
+                if (sh->opts.pipefail && s != 0)
                         st = s;
         }
-        if (!sh->pipefail)
+        if (!sh->opts.pipefail)
                 st = last;
         terminal_take(sh);
         set_pipestatus(sh, sts, n);
@@ -3072,7 +3072,7 @@ static int exec_compound(shell* nonnull sh, command* nonnull c)
                          * triggers the ERR trap / errexit (bash) */
                         if (!sh->errexit_ignore) {
                                 run_err_trap(sh);
-                                if (sh->opt_errexit)
+                                if (sh->opts.errexit)
                                         sh_throw(sh, EXN_ERREXIT, 1, 0);
                         }
                         return 1;
@@ -3361,7 +3361,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
 {
         if (!c)
                 return 0;
-        if (sh->opt_noexec)
+        if (sh->opts.noexec)
                 return 0; /* -n: parse only, never execute */
         sh->ps.current_line = c->line;
         exn_frame f;
@@ -3411,7 +3411,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 sh->ps.current_line = c->line;
                 if (err_check && !sh->ts.in_err_trap)
                         run_err_trap(sh);
-                if (sh->opt_errexit && sh->exn)
+                if (sh->opts.errexit && sh->exn)
                         sh_throw(sh, EXN_ERREXIT, st, 0);
         }
         sh_run_pending_traps(sh);
@@ -3449,7 +3449,7 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
 
 static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
 {
-        if (sh->opt_xtrace) {
+        if (sh->opts.xtrace) {
                 fflush(stdout);
                 fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
         }
@@ -3488,7 +3488,7 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
 
 static int exec_cond_cmd(shell* nonnull sh, command* nonnull c)
 {
-        if (sh->opt_xtrace) {
+        if (sh->opts.xtrace) {
                 fflush(stdout);
                 fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
         }
@@ -3586,7 +3586,7 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                                 sh->ps.current_line = sh->ps.last_cmd_line;
                                 if (!sh->errexit_ignore) {
                                         run_err_trap(sh);
-                                        if (sh->opt_errexit) {
+                                        if (sh->opts.errexit) {
                                                 sh->ps.current_line = save;
                                                 sh_throw(sh, EXN_ERREXIT, 1, 0);
                                         }
@@ -3693,7 +3693,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 }
         }
 
-        if (sh->opt_xtrace) {
+        if (sh->opts.xtrace) {
                 fflush(stdout);
                 fputs("+ ", stderr);
                 int first = 1;
@@ -3734,7 +3734,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 return 1;
         }
 
-        if (sh->restricted && words.len > 0 && strchr(words.v[0], '/')) {
+        if (sh->opts.restricted && words.len > 0 && strchr(words.v[0], '/')) {
                 warnx_("%s: restricted: cannot specify `/' in command names", words.v[0]);
                 sv_free(&words);
                 free_assigns(assigns);
@@ -3777,7 +3777,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 var_scope* nullable temp = NULL;
                 /* assignments before a special builtin persist only in
                  * posix mode (bash) */
-                if ((assigns || arrays) && (!special || !sh->opt_posix)) {
+                if ((assigns || arrays) && (!special || !sh->opts.posix)) {
                         temp = scope_new(sh->scope);
                         sh->scope = temp;
                 }
@@ -3869,7 +3869,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 dup2(fds[1], 1);
                 close(fds[1]);
                 if (!sh->shopt_inherit_errexit)
-                        sh->opt_errexit = 0;
+                        sh->opts.errexit = 0;
                 sh->in_subshell++;
                 reset_subshell(sh);
                 reset_child_signals(sh);
@@ -4037,7 +4037,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
 {
         if (!text)
                 return 0;
-        if (sh->opt_verbose && resume_mode == 0) {
+        if (sh->opts.verbose && resume_mode == 0) {
                 /* set -v: echo the input */
                 fflush(stdout);
                 fputs(text, stderr);
@@ -4077,7 +4077,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
                         sh->ps.nest_max = q.nest_max;
-                        q.braceexpand = sh->opt_braceexpand;
+                        q.braceexpand = sh->opts.braceexpand;
                         size_t used = 0;
                         int failed = 0;
                         for (;;) {
@@ -4113,7 +4113,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                 if (text[k] == '\n')
                                         line++;
                         pos += used;
-                        if (sh->opt_onecmd && sh->ps.script_mode)
+                        if (sh->opts.onecmd && sh->ps.script_mode)
                                 break;
                 }
         } else {
@@ -4123,7 +4123,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
                 sh->ps.nest_max = p.nest_max;
-                p.braceexpand = sh->opt_braceexpand;
+                p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 free(subs.v);
                 if (c && sh->debug_ast) {
@@ -4137,7 +4137,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                 warnx_("%s", parser_error(&p));
                                 st = 2;
                         }
-                } else if (sh->opt_onecmd && sh->ps.script_mode) {
+                } else if (sh->opts.onecmd && sh->ps.script_mode) {
                         st = exec_onecmd(sh, c);
                 } else {
                         st = exec_command(sh, c);
@@ -4292,7 +4292,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                 parser_enable_alias(&q, sh->shopt_expand_aliases, sh_alias_lookup);
                 q.nest_max = nest_limit(sh);
                 sh->ps.nest_max = q.nest_max;
-                q.braceexpand = sh->opt_braceexpand;
+                q.braceexpand = sh->opts.braceexpand;
                 for (;;) {
                         command* nullable c = NULL;
                         if (setjmp(q.jb) == 0)
@@ -4525,7 +4525,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
         if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
-             sh->opt_functrace || sh->shopt_extdebug)) {
+             sh->opts.functrace || sh->shopt_extdebug)) {
                 sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
                 sh->ts.in_trap = 0;
@@ -4556,8 +4556,8 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->run_ast_capture = run_ast_capture;
         stinit(&sh->main_arena);
         sh->shopt_globskipdots = 1; /* bash default */
-        sh->opt_braceexpand = 1;    /* bash default */
-        sh->opt_hashall = 1;        /* bash default */
+        sh->opts.braceexpand = 1;    /* bash default */
+        sh->opts.hashall = 1;        /* bash default */
         shopt_init_defaults(sh);
         /* bash honors inherited BASHOPTS/SHELLOPTS at startup */
         const char* nullable bo = getenv("BASHOPTS");

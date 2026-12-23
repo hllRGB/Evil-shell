@@ -57,7 +57,7 @@ static int repl(shell* nonnull sh)
                 parser_init_at(&p, &a, pending.s, pending.len, 1, 1, NULL);
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopt_expand_aliases, sh_alias_lookup);
-                p.braceexpand = sh->opt_braceexpand;
+                p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 int incomplete = p.lx.hd_incomplete ||
                                  (!c && p.err.severity == PSEV_INCOMPLETE);
@@ -217,9 +217,9 @@ int main(int argc, char* nullable* nonnull argv)
                         } else if ((!strcmp(a, "--rcfile") || !strcmp(a, "--init-file")) && i + 1 < argc) {
                                 rcfile = argv[++i];
                         } else if (!strcmp(a, "--posix")) {
-                                sh.opt_posix = 1;
+                                sh.opts.posix = 1;
                         } else if (!strcmp(a, "--verbose")) {
-                                sh.opt_verbose = 1;
+                                sh.opts.verbose = 1;
                         } else if (!strcmp(a, "--version")) {
                                 printf("evil 0.1\n");
                                 return 0;
@@ -266,7 +266,7 @@ int main(int argc, char* nullable* nonnull argv)
                                 continue;
                         }
                         if (c == 'r') {
-                                sh.restricted = 1;
+                                sh.opts.restricted = 1;
                                 continue;
                         }
                         if (c == 'o' || c == 'O') {
@@ -332,10 +332,10 @@ int main(int argc, char* nullable* nonnull argv)
                 var* nonnull ps1 = var_create(sh.globals, "PS1");
                 ps1->value = xstrdup("\\s-\\v\\$ ");
         }
-        if (interactive && sh.opt_monitor == 0)
-                sh.opt_monitor = 1; /* bash enables job control interactively */
+        if (interactive && sh.opts.monitor == 0)
+                sh.opts.monitor = 1; /* bash enables job control interactively */
 
-        if (!sh.opt_noexec)
+        if (!sh.opts.noexec)
                 run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
 
         if (force_stdin)

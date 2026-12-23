@@ -563,7 +563,7 @@ int bi_printf(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         case 'E':
                         case 'g':
                         case 'G':
-                                if (sh->opt_posix) {
+                                if (sh->opts.posix) {
                                         spec[n++] = conv == 'F' ? 'f' : conv;
                                         spec[n] = 0;
                                         sb_printf(&out, spec, strtod(arg, &endp));
