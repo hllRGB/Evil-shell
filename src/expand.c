@@ -24,6 +24,7 @@ typedef struct xfields {
         xfield* nullable v;
         size_t len;
         size_t cap;
+        arena* nullable a; /* scratch arena: buffers and v are never freed */
 } xfields;
 
 static void xf_field_init(xfield* nonnull f)
@@ -40,12 +41,19 @@ static void xf_new_field(xfields* nonnull x)
 {
         if (x->len == x->cap) {
                 x->cap = x->cap ? x->cap * 2 : 4;
-                x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
+                if (x->a) {
+                        xfield* nonnull nv = arena_alloc(x->a, x->cap * sizeof(*x->v));
+                        if (x->len)
+                                memcpy(nv, x->v, x->len * sizeof(*x->v));
+                        x->v = nv;
+                } else {
+                        x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
+                }
         }
         xf_field_init(&x->v[x->len++]);
 }
 
-static void xf_grow(xfield* nonnull f, size_t need)
+static void xf_grow(xfield* nonnull f, size_t need, arena* nullable a)
 {
         if (f->len + need + 1 <= f->cap)
                 return;
@@ -53,11 +61,20 @@ static void xf_grow(xfield* nonnull f, size_t need)
         size_t nc = f->cap ? f->cap : 32;
         while (nc < f->len + need + 1)
                 nc *= 2;
-        f->buf = xrealloc(f->buf, nc * 2);
+        if (a) {
+                char* nonnull buf = arena_alloc(a, nc * 2);
+                if (f->len) {
+                        memcpy(buf, f->buf, f->len);
+                        memcpy(buf + nc, f->buf + old_cap, f->len);
+                }
+                f->buf = buf;
+        } else {
+                f->buf = xrealloc(f->buf, nc * 2);
+                if (old_cap && f->len)
+                        memmove(f->buf + nc, f->buf + old_cap, f->len);
+        }
         f->s = f->buf;
         f->q = (unsigned char*)f->buf + nc;
-        if (old_cap && f->len)
-                memmove(f->q, f->buf + old_cap, f->len);
         f->cap = nc;
 }
 
@@ -66,7 +83,7 @@ static void xf_putc(xfields* nonnull x, int c, int quoted)
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, 1);
+        xf_grow(f, 1, x->a);
         f->s[f->len] = (char)c;
         f->q[f->len] = (unsigned char)quoted;
         f->len++;
@@ -83,7 +100,7 @@ static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
         size_t n = strlen(s);
-        xf_grow(f, n);
+        xf_grow(f, n, x->a);
         memcpy(f->s + f->len, s, n);
         memset(f->q + f->len, quoted ? 1 : 0, n);
         f->len += n;
@@ -100,7 +117,7 @@ static void xf_putn(xfields* nonnull x, const char* nonnull s, const unsigned ch
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, n);
+        xf_grow(f, n, x->a);
         memcpy(f->s + f->len, s, n);
         memcpy(f->q + f->len, q, n);
         f->len += n;
@@ -126,9 +143,11 @@ static void xf_break(xfields* nonnull x)
 
 static void xf_free(xfields* nonnull x)
 {
-        for (size_t i = 0; i < x->len; i++)
-                free(x->v[i].buf);
-        free(x->v);
+        if (!x->a) {
+                for (size_t i = 0; i < x->len; i++)
+                        free(x->v[i].buf);
+                free(x->v);
+        }
         xfs_init(x);
 }
 
@@ -172,6 +191,49 @@ static char* nonnull join_vals_all(xfields* nonnull x)
         return sb_finish(&b);
 }
 
+/* ================= command scratch =================
+ * Short-lived temporaries go to the per-command arena while exec_command()
+ * runs: they are reclaimed in bulk when the outermost command finishes and
+ * must never be freed individually. Outside command execution (startup
+ * files, prompts) the helpers fall back to the heap with the usual
+ * ownership. */
+
+static void* nonnull sc_alloc(shell* nonnull sh, size_t n)
+{
+        arena* nullable a = sh_scratch_arena(sh);
+        return a ? arena_alloc(a, n) : xmalloc(n);
+}
+
+static char* nonnull sc_strdup(shell* nonnull sh, const char* nonnull s)
+{
+        arena* nullable a = sh_scratch_arena(sh);
+        return a ? arena_strdup(a, s) : xstrdup(s);
+}
+
+static char* nonnull sc_strndup(shell* nonnull sh, const char* nonnull s, size_t n)
+{
+        arena* nullable a = sh_scratch_arena(sh);
+        return a ? arena_strndup(a, s, n) : xstrndup(s, n);
+}
+
+/* take a heap string into scratch: the caller must not free the result */
+static char* nonnull sc_take(shell* nonnull sh, char* nonnull s)
+{
+        arena* nullable a = sh_scratch_arena(sh);
+        if (!a)
+                return s;
+        char* nonnull r = arena_strdup(a, s);
+        free(s);
+        return r;
+}
+
+/* release a scratch string: only heap-backed ones are freed */
+static void sc_free(shell* nonnull sh, void* nullable p)
+{
+        if (p && !sh_scratch_arena(sh))
+                free(p);
+}
+
 static int pattern_match(shell* nonnull sh, const char* nonnull pat, const unsigned char* nonnull q, const char* nonnull str)
 {
         if (sh->shopts.extglob)
@@ -187,14 +249,26 @@ typedef struct pval {
         int indexed;            /* idx carries array indices */
         size_t n;
         size_t cap;
+        arena* nullable a; /* scratch arena: contents are never freed */
 } pval;
 
 static void pval_grow(pval* nonnull p)
 {
         if (p->n == p->cap) {
                 p->cap = p->cap ? p->cap * 2 : 4;
-                p->v = xrealloc(p->v, p->cap * sizeof(char*));
-                p->idx = xrealloc(p->idx, p->cap * sizeof(intmax_t));
+                if (p->a) {
+                        char* nonnull* nonnull nv = arena_alloc(p->a, p->cap * sizeof(char*));
+                        intmax_t* nonnull ni = arena_alloc(p->a, p->cap * sizeof(intmax_t));
+                        if (p->n) {
+                                memcpy(nv, p->v, p->n * sizeof(char*));
+                                memcpy(ni, p->idx, p->n * sizeof(intmax_t));
+                        }
+                        p->v = nv;
+                        p->idx = ni;
+                } else {
+                        p->v = xrealloc(p->v, p->cap * sizeof(char*));
+                        p->idx = xrealloc(p->idx, p->cap * sizeof(intmax_t));
+                }
         }
 }
 
@@ -202,7 +276,7 @@ static void pval_push(pval* nonnull p, const char* nullable s)
 {
         pval_grow(p);
         p->idx[p->n] = (intmax_t)p->n;
-        p->v[p->n++] = xstrdup(s ? s : "");
+        p->v[p->n++] = p->a ? arena_strdup(p->a, s ? s : "") : xstrdup(s ? s : "");
 }
 
 /* push with an array index; marks the whole pval as indexed */
@@ -215,11 +289,18 @@ static void pval_push_idx(pval* nonnull p, const char* nullable s, intmax_t idx)
         }
         pval_grow(p);
         p->idx[p->n] = idx;
-        p->v[p->n++] = xstrdup(s ? s : "");
+        p->v[p->n++] = p->a ? arena_strdup(p->a, s ? s : "") : xstrdup(s ? s : "");
 }
 
 static void pval_push_owned(pval* nonnull p, char* nonnull s)
 {
+        if (p->a) {
+                /* scratch memory is reclaimed in bulk: copy, then drop the
+                 * heap original so the single ownership rule still holds */
+                char* nonnull cp = arena_strdup(p->a, s);
+                free(s);
+                s = cp;
+        }
         pval_grow(p);
         p->idx[p->n] = (intmax_t)p->n;
         p->v[p->n++] = s;
@@ -227,17 +308,26 @@ static void pval_push_owned(pval* nonnull p, char* nonnull s)
 
 static void pval_set(pval* nonnull p, size_t i, char* nonnull owned)
 {
+        if (p->a) {
+                p->v[i] = arena_strdup(p->a, owned);
+                free(owned);
+                return;
+        }
         free(p->v[i]);
         p->v[i] = owned;
 }
 
 static void pval_free(pval* nonnull p)
 {
-        for (size_t i = 0; i < p->n; i++)
-                free(p->v[i]);
-        free(p->v);
-        free(p->idx);
+        arena* nullable a = p->a;
+        if (!a) {
+                for (size_t i = 0; i < p->n; i++)
+                        free(p->v[i]);
+                free(p->v);
+                free(p->idx);
+        }
         memset(p, 0, sizeof(*p));
+        p->a = a;
 }
 
 static int pval_null(pval* nonnull p)
@@ -369,6 +459,7 @@ static void collect_prefix_names(shell* nonnull sh, const char* nonnull prefix, 
         size_t plen = strlen(prefix);
         strvec names;
         sv_init(&names);
+        names.a = sh_scratch_arena(sh);
         for (var_scope* nullable s = sh->scope; s; s = s->parent) {
                 for (size_t i = 0; i < s->nbuckets; i++) {
                         for (var* nullable v = s->buckets[i]; v; v = v->next) {
@@ -402,6 +493,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                       int* nonnull at, int* nonnull star)
 {
         pval r = {0};
+        r.a = sh_scratch_arena(sh);
         *at = *star = 0;
         /* bash initializes the BASH_ARGC/BASH_ARGV main frame lazily on the
          * first top-level read when extdebug is off */
@@ -457,6 +549,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         if (!sub && !strcmp(name, "BASHOPTS")) {
                 strvec opts;
                 sv_init(&opts);
+                opts.a = sh_scratch_arena(sh);
                 shopt_all(sh, &opts);
                 strbuf b;
                 sb_init(&b);
@@ -472,6 +565,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         if (!sub && !strcmp(name, "SHELLOPTS")) {
                 strvec opts;
                 sv_init(&opts);
+                opts.a = sh_scratch_arena(sh);
                 setopt_all(sh, &opts);
                 strbuf b;
                 sb_init(&b);
@@ -674,10 +768,10 @@ static int pat_literal(const char* nonnull pat, const unsigned char* nonnull q)
 }
 
 /* byte offsets of every character boundary: nchars+1 entries */
-static size_t* nonnull char_boundaries(const char* nonnull s, size_t* nonnull count_out)
+static size_t* nonnull char_boundaries(shell* nonnull sh, const char* nonnull s, size_t* nonnull count_out)
 {
         size_t n = mb_str_len(s);
-        size_t* nonnull b = xmalloc((n + 1) * sizeof(size_t));
+        size_t* nonnull b = sc_alloc(sh, (n + 1) * sizeof(size_t));
         b[0] = 0;
         size_t off = 0;
         for (size_t i = 0; i < n; i++) {
@@ -694,8 +788,8 @@ static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, const ch
         size_t best = sh_match_prefix_len(pat, q, s, strlen(s), sh->shopts.extglob, longest);
         if (best == SIZE_MAX || best == 0)
                 return;
-        char* nonnull n = xstrdup(s + best);
-        free(s);
+        char* nonnull n = sc_strdup(sh, s + best);
+        sc_free(sh, s);
         *sp = n;
 }
 
@@ -706,8 +800,8 @@ static void remove_suffix(shell* nonnull sh, char* nonnull* nonnull sp, const ch
         size_t best = sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, longest);
         if (best == SIZE_MAX || best == total)
                 return;
-        char* nonnull n = xstrndup(s, best);
-        free(s);
+        char* nonnull n = sc_strndup(sh, s, best);
+        sc_free(sh, s);
         *sp = n;
 }
 
@@ -733,7 +827,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
 {
         char* nonnull s = *sp;
         size_t nb;
-        size_t* nonnull bd = char_boundaries(s, &nb);
+        size_t* nonnull bd = char_boundaries(sh, s, &nb);
         size_t total = bd[nb - 1];
         strbuf out;
         sb_init(&out);
@@ -743,13 +837,13 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                 if (best != SIZE_MAX) {
                         sb_put_repl(&out, repl, s, best);
                         sb_puts(&out, s + best);
-                        free(s);
-                        free(bd);
-                        *sp = sb_finish(&out);
+                        sc_free(sh, s);
+                        sc_free(sh, bd);
+                        *sp = sc_take(sh, sb_finish(&out));
                         return;
                 }
                 sb_free(&out);
-                free(bd);
+                sc_free(sh, bd);
                 return;
         }
         if (mode == 2) { /* suffix */
@@ -757,13 +851,13 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                 if (best != SIZE_MAX) {
                         sb_putn(&out, s, best);
                         sb_put_repl(&out, repl, s + best, total - best);
-                        free(s);
-                        free(bd);
-                        *sp = sb_finish(&out);
+                        sc_free(sh, s);
+                        sc_free(sh, bd);
+                        *sp = sc_take(sh, sb_finish(&out));
                         return;
                 }
                 sb_free(&out);
-                free(bd);
+                sc_free(sh, bd);
                 return;
         }
 
@@ -773,7 +867,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
         size_t plen = literal ? strlen(pat) : 0;
         size_t* nullable ends = NULL;
         if (!literal) {
-                ends = xmalloc(nb * sizeof(size_t));
+                ends = sc_alloc(sh, nb * sizeof(size_t));
                 sh_match_longest_all(pat, q, s, total, bd, nb, sh->shopts.extglob, ends);
         }
         while (ci < nb - 1) {
@@ -800,15 +894,15 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                         ci++;
                 }
         }
-        free(ends);
+        sc_free(sh, ends);
         if (!changed) {
                 sb_free(&out);
-                free(bd);
+                sc_free(sh, bd);
                 return;
         }
-        free(s);
-        free(bd);
-        *sp = sb_finish(&out);
+        sc_free(sh, s);
+        sc_free(sh, bd);
+        *sp = sc_take(sh, sb_finish(&out));
 }
 
 static char* nonnull attr_letters(var* nonnull v)
@@ -1324,6 +1418,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 if (positional) {
                         /* list is $0 then params */
                         pval tmp = {0};
+                        tmp.a = sh_scratch_arena(sh);
                         pval_push(&tmp, sh->cf.argv0 ? sh->cf.argv0 : "evil");
                         for (int k = 0; k < sh->cf.argc; k++)
                                 pval_push(&tmp, sh->cf.argv[k]);
@@ -1373,6 +1468,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                         sh_error(sh, 1, "substring expression < 0");
                         }
                         pval tmp = {0};
+                        tmp.a = sh_scratch_arena(sh);
                         for (intmax_t k = 0; k < cnt && k0 + (size_t)k < v->n; k++)
                                 pval_push_idx(&tmp, v->v[k0 + (size_t)k],
                                               v->idx[k0 + (size_t)k]);
@@ -1400,6 +1496,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                         if (o + cnt > len)
                                 cnt = len - o;
                         pval tmp = {0};
+                        tmp.a = sh_scratch_arena(sh);
                         for (intmax_t k = 0; k < cnt; k++)
                                 pval_push(&tmp, v->v[o + k]);
                         pval_free(v);
@@ -1569,6 +1666,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
         shell* nonnull sh = e->sh;
         *at = *star = 0;
         memset(v, 0, sizeof(*v));
+        v->a = sh_scratch_arena(sh);
         if (r->op_start < n) {
                 char opx[3];
                 sh_param_op(inner, n, r->op_start, opx);
@@ -1586,6 +1684,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 if (r->has_sub && (!strcmp(r->sub, "@") || !strcmp(r->sub, "*"))) {
                         var* nullable av = var_find(sh->scope, r->name);
                         pval keys = {0};
+                        keys.a = sh_scratch_arena(sh);
                         if (av) {
                                 if (av->attrs & V_ASSOC) {
                                         for (size_t k = 0; k < av->assoc_len; k++)
@@ -1615,6 +1714,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                     (inner[r->op_start] == '@' || inner[r->op_start] == '*') &&
                     r->op_start + 1 == n) {
                         pval names = {0};
+                        names.a = sh_scratch_arena(sh);
                         collect_prefix_names(sh, r->name, &names);
                         *at = inner[r->op_start] == '@';
                         *star = !*at;
@@ -1626,6 +1726,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                 var* nullable rawv = var_find_raw(sh->scope, r->name);
                 if (rawv && (rawv->attrs & V_NAMEREF) && !r->has_sub) {
                         pval nv = {0};
+                        nv.a = sh_scratch_arena(sh);
                         pval_push_owned(&nv, var_nameref_target(sh->scope, r->name));
                         append_pval(e, &nv, 0, 0);
                         pval_free(&nv);
@@ -1709,6 +1810,7 @@ static void expand_param_part(expctx* nonnull e, word_part* nonnull part)
 
         int at = 0, star = 0;
         pval v = {0};
+        v.a = sh_scratch_arena(e->sh);
         if (expand_ref(e, &r, part->u.param.text, part->u.param.len, &v, &at, &star))
                 return;
         int emitted = 0;
@@ -2286,6 +2388,7 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
 static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, strvec* nonnull out)
 {
         xfields split = {0};
+        split.a = xf->a;
         if (flags & XF_SPLIT) {
                 for (size_t i = 0; i < xf->len; i++)
                         split_one(sh, &xf->v[i], &split);
@@ -2324,21 +2427,35 @@ static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, str
 static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, const char* nonnull text, int flags,
                                            int* nonnull ok);
 
+/* compile a runtime word into scratch: the word and its strings live only
+ * for this expansion, so the command arena serves when one is active */
+static arena* nullable rt_arena(shell* nonnull sh, arena* nonnull local)
+{
+        arena* nullable a = sh_scratch_arena(sh);
+        if (a)
+                return a;
+        arena_init(local);
+        return local;
+}
+
 void expand_word(shell* nonnull sh, const char* nonnull text, int flags, strvec* nonnull out)
 {
-        arena a;
-        arena_init(&a);
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
         int ok = 0;
         int wflags = WCF_PROCSUB | ((flags & XF_TILDE) ? WCF_TILDE : 0) |
                      ((flags & XF_ASSIGN) ? WCF_ASSIGN : 0);
-        word* nullable w = compile_runtime_word(sh, &a, text, wflags, &ok);
+        word* nullable w = compile_runtime_word(sh, a, text, wflags, &ok);
         if (!ok) {
-                arena_destroy(&a);
+                if (owned)
+                        arena_destroy(&local);
                 sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return;
         }
         expand_word_ir(sh, w, flags, out);
-        arena_destroy(&a);
+        if (owned)
+                arena_destroy(&local);
 }
 
 /* ---- word IR walker ---- */
@@ -2447,6 +2564,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                         if (ast_is_input_redirect(parts->u.cmdsub.ast, &ft)) {
                                 strvec fv;
                                 sv_init(&fv);
+                                fv.a = sh_scratch_arena(e->sh);
                                 expand_word_ir(e->sh, ft, XF_TILDE, &fv);
                                 const char* nullable path = fv.len ? fv.v[0] : "";
                                 int status = 1;
@@ -2527,6 +2645,7 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
                 /* no IR: only an explicit empty word still yields a field */
                 if (w->explicit_empty) {
                         xfields xf = {0};
+                        xf.a = sh_scratch_arena(sh);
                         xf_new_field(&xf);
                         xf_mark_quoted(&xf);
                         finish_fields(sh, &xf, flags, out);
@@ -2535,6 +2654,7 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
                 return;
         }
         xfields xf = {0};
+        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         if (w->explicit_empty) {
@@ -2556,6 +2676,7 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
         if (!w->parts)
                 return xstrdup(w->explicit_empty ? "" : (w->text ? w->text : ""));
         xfields xf = {0};
+        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = join_vals_all(&xf);
@@ -2599,12 +2720,14 @@ static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, 
 
 char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsigned char* nonnull* nonnull qmask)
 {
-        arena a;
-        arena_init(&a);
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
         int ok = 0;
-        word* nullable w = compile_runtime_word(sh, &a, text, 0, &ok);
+        word* nullable w = compile_runtime_word(sh, a, text, 0, &ok);
         if (!ok) {
-                arena_destroy(&a);
+                if (owned)
+                        arena_destroy(&local);
                 sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
@@ -2616,12 +2739,14 @@ char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsign
                 memset(q, 1, n);
                 q[n] = 0;
                 char* nonnull r = xstrdup(t);
-                arena_destroy(&a);
+                if (owned)
+                        arena_destroy(&local);
                 *qmask = q;
                 return r;
         }
         char* nonnull r = expand_pattern_word(sh, w, qmask);
-        arena_destroy(&a);
+        if (owned)
+                arena_destroy(&local);
         return r;
 }
 
@@ -2630,6 +2755,7 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
         if (!w || !w->parts)
                 return expand_pattern(sh, w ? w->text : "", qmask);
         xfields xf = {0};
+        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = pattern_from_xfields(&xf, qmask);
@@ -2639,34 +2765,40 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
 
 char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs)
 {
-        arena a;
-        arena_init(&a);
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
         int ok = 0;
-        word* nullable w = compile_runtime_word(sh, &a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
+        word* nullable w = compile_runtime_word(sh, a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
         if (!ok) {
-                arena_destroy(&a);
+                if (owned)
+                        arena_destroy(&local);
                 sh_expand_error(sh, 1, "bad substitution: %s", rhs);
                 return xstrdup("");
         }
         char* nonnull r = expand_word_to_string_ir(sh, w);
-        arena_destroy(&a);
+        if (owned)
+                arena_destroy(&local);
         return r;
 }
 
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text)
 {
-        arena a;
-        arena_init(&a);
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
         int ok = 0;
         /* no tilde or process substitution in arithmetic/name contexts */
-        word* nullable w = compile_runtime_word(sh, &a, text, 0, &ok);
+        word* nullable w = compile_runtime_word(sh, a, text, 0, &ok);
         if (!ok) {
-                arena_destroy(&a);
+                if (owned)
+                        arena_destroy(&local);
                 sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
         char* nonnull r = expand_word_to_string_ir(sh, w);
-        arena_destroy(&a);
+        if (owned)
+                arena_destroy(&local);
         return r;
 }
 

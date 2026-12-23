@@ -479,6 +479,9 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
                 sh->js.nreaped = 0; /* inherited statuses are not ours either */
         }
         sh->nest.loop = 0;
+        /* a forked child starts a fresh scratch-arena region: the parent's
+         * checkpoint is meaningless here (never restore below it) */
+        sh->ec.scratch_depth = 0;
         /* BASH_SUBSHELL counts the subshell nesting level */
         var* nonnull sv = var_set(sh->globals, "BASH_SUBSHELL");
         int lvl = sv->value ? atoi(sv->value) : 0;
@@ -498,6 +501,7 @@ static void child_exit_trap(shell* nonnull sh, int st)
         exn_frame f2;
         f2.prev = NULL;
         f2.redir_depth = g_save_n;
+        f2.arena_depth = sh->ec.scratch_depth;
         exn_frame* nullable save = sh->xs.exn;
         sh->xs.exn = &f2;
         if (setjmp(f2.jb) == 0)
@@ -528,6 +532,7 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         reset_subshell(sh, pipe_element && runs_jobs_builtin(sh, c));
         exn_frame f;
         f.prev = NULL;
+        f.arena_depth = sh->ec.scratch_depth;
         sh->xs.exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
@@ -1102,6 +1107,7 @@ static void exn_push(shell* nonnull sh, exn_frame* nonnull f)
         f->prev = sh->xs.exn;
         f->redir_depth = g_save_n;
         f->exec_depth = sh->nest.exec;
+        f->arena_depth = sh->ec.scratch_depth;
         f->in_err_trap = sh->ts.in_err_trap;
         sh->xs.exn = f;
 }
@@ -1111,6 +1117,7 @@ static void exn_unwind(shell* nonnull sh, exn_frame* nonnull f)
 {
         unwind_redirects(f->redir_depth);
         sh->nest.exec = f->exec_depth;
+        sh->ec.scratch_depth = f->arena_depth;
         sh->ts.in_err_trap = f->in_err_trap;
         sh->xs.exn = f->prev;
 }
@@ -1133,6 +1140,7 @@ static char* nullable expand_redirect_target(shell* nonnull sh, word* nonnull w,
 {
         strvec v;
         sv_init(&v);
+        v.a = sh_scratch_arena(sh);
         int flags = XF_TILDE;
         if (split)
                 flags |= XF_SPLIT | XF_GLOB;
@@ -2748,10 +2756,23 @@ static int exec_if(shell* nonnull sh, command* nonnull c)
         return 0;
 }
 
+/* restore the scratch arena to CP; with EVIL_DEBUG_ARENA the discarded
+ * bytes are poisoned first so stale pointers do not read old data */
+static void scratch_restore(shell* nonnull sh, arena_checkpoint cp);
+
 /* run a loop body, catching break/continue.
  * returns 0 for normal completion, 1 for break, 2 for continue */
 static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull st, int catch_arith)
 {
+        /* A loop is a single outermost command that can run unbounded
+         * iterations, so the shared scratch region would grow with the
+         * iteration count. Trim it back to the iteration start: everything
+         * the body allocated is dead once it returns (values that must
+         * survive are copied into variables). */
+        arena* nullable scratch = sh_scratch_arena(sh);
+        arena_checkpoint scratch_cp = {0};
+        if (scratch)
+                scratch_cp = arena_save(scratch);
         exn_frame f;
         exn_push(sh, &f);
         int save_ei = sh->xs.errexit_ignore;
@@ -2787,6 +2808,8 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         sh->xs.exn_kind = EXN_NONE; /* break/continue fully handled here */
         sh->xs.errexit_ignore = save_ei;
         sh->xs.exn = f.prev;
+        if (scratch)
+                scratch_restore(sh, scratch_cp);
         return res;
 }
 
@@ -3427,6 +3450,15 @@ static int exec_time(shell* nonnull sh, command* nonnull c)
 
 static int exec_node_inner(shell* nonnull sh, command* nonnull c);
 
+/* restore the scratch arena to CP; with EVIL_DEBUG_ARENA the discarded
+ * bytes are poisoned first so stale pointers do not read old data */
+static void scratch_restore(shell* nonnull sh, arena_checkpoint cp)
+{
+        if (sh->dbg.scratch_poison)
+                stpoison(&sh->ec.scratch, cp, 0xDD);
+        arena_restore(&sh->ec.scratch, cp);
+}
+
 int exec_command(shell* nonnull sh, command* nullable c)
 {
         if (!c)
@@ -3436,8 +3468,15 @@ int exec_command(shell* nonnull sh, command* nullable c)
         if (sh->opts.noexec)
                 return 0; /* -n: parse only, never execute */
         sh->ps.current_line = c->line;
+        /* the outermost command owns one scratch-arena region; nested
+         * commands reuse it and must leave the restore to this frame */
+        int scratch_outer = sh->ec.scratch_depth == 0;
+        arena_checkpoint scratch_cp = {0};
+        if (scratch_outer)
+                scratch_cp = arena_save(&sh->ec.scratch);
         exn_frame f;
         exn_push(sh, &f);
+        sh->ec.scratch_depth++;
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 if (sh->nest.exec > sh->ps.nest_max)
@@ -3448,9 +3487,15 @@ int exec_command(shell* nonnull sh, command* nullable c)
         } else {
                 sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
+                sh->ec.scratch_depth = f.arena_depth;
+                if (f.arena_depth == 0)
+                        scratch_restore(sh, scratch_cp);
                 sh->xs.exn = f.prev;
                 rethrow(sh);
         }
+        sh->ec.scratch_depth--;
+        if (scratch_outer)
+                scratch_restore(sh, scratch_cp);
         sh->xs.exn = f.prev;
         int check = c->type != CMD_ANDOR && c->type != CMD_LIST &&
                     c->type != CMD_NEGATE;
@@ -3704,6 +3749,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         run_debug_trap(sh, c->line);
         strvec words;
         sv_init(&words);
+        words.a = sh_scratch_arena(sh);
         redirect* nullable redirs = c->redirs;
         assign_item *nullable assigns = NULL, *nullable *nonnull atail = &assigns;
         array_item *nullable arrays = NULL, *nullable *nonnull artail = &arrays;
@@ -3943,6 +3989,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 exn_frame f;
                 f.prev = NULL;
                 f.redir_depth = 0;
+                f.arena_depth = sh->ec.scratch_depth;
                 sh->xs.exn = &f;
                 int st = 0;
                 if (setjmp(f.jb) == 0)
@@ -4038,6 +4085,7 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
                 exn_frame f;
                 f.prev = NULL;
                 f.redir_depth = 0;
+                f.arena_depth = sh->ec.scratch_depth;
                 sh->xs.exn = &f;
                 int st = 0;
                 if (setjmp(f.jb) == 0)
@@ -4609,6 +4657,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->hooks.spawn_ast = spawn_ast_subshell;
         sh->hooks.run_ast_capture = run_ast_capture;
         stinit(&sh->ar.main);
+        stinit(&sh->ec.scratch);
         sh->shopts.globskipdots = 1; /* bash default */
         sh->opts.braceexpand = 1;    /* bash default */
         sh->opts.hashall = 1;        /* bash default */
@@ -4702,6 +4751,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         /* debug switches are read once, not on every command */
         sh->dbg.case_trace = getenv("EVIL_DEBUG_CASE") != NULL;
         sh->dbg.ast_dump = getenv("EVIL_DUMP_AST") != NULL;
+        sh->dbg.scratch_poison = getenv("EVIL_DEBUG_ARENA") != NULL;
 
         /* keep an inherited logical PWD when it names the current directory */
         const char* nullable env_pwd = var_get_str(sh->globals, "PWD");

@@ -394,6 +394,7 @@ int main(int argc, char* nullable* nonnull argv)
         /* EXIT trap */
         exn_frame f;
         f.prev = NULL;
+        f.arena_depth = sh.ec.scratch_depth;
         sh.xs.exn = &f;
         sh.lc.status = status;
         if (setjmp(f.jb) == 0) {

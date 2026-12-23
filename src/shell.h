@@ -23,7 +23,8 @@ typedef struct exn_frame {
         jmp_buf jb;
         struct exn_frame* nullable prev;
         int redir_depth; /* active redirect saves to unwind on catch */
-        int exec_depth;  /* exec nesting at frame entry */
+        int exec_depth; /* exec nesting at frame entry */
+        int arena_depth; /* command-arena depth at frame entry */
         int in_err_trap;
 } exn_frame;
 
@@ -140,6 +141,10 @@ typedef struct exec_ctx {
         int procsub_cap;
         int expand_failed; /* failglob: abandon the current command */
         int pipe_amp;      /* |&: dup 2>&1 after command redirections */
+        /* scratch arena for command-scoped temporaries: the outermost
+         * exec_command() checkpoints it, nested calls share it */
+        arena scratch;
+        int scratch_depth;
 } exec_ctx;
 
 /* a child that was reaped; `wait PID' can be repeated */
@@ -255,8 +260,9 @@ typedef struct cmd_tables {
 
 /* startup debug flags (immutable after init) */
 typedef struct debug_flags {
-        int case_trace; /* EVIL_DEBUG_CASE */
-        int ast_dump;   /* EVIL_DUMP_AST */
+        int case_trace;     /* EVIL_DEBUG_CASE */
+        int ast_dump;       /* EVIL_DUMP_AST */
+        int scratch_poison; /* EVIL_DEBUG_ARENA: poison restored scratch */
 } debug_flags;
 
 /* loop/exec nesting: cleared and restored at function and subshell boundaries */

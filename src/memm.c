@@ -152,6 +152,18 @@ void stflush(STAREA_T* nonnull area)
         }
 }
 
+/* Overwrite every byte a restore to CP would hand back, so a stale pointer
+ * into the discarded region reads poison instead of plausible data. */
+void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
+{
+        (void)area;
+        for (STBLOCK_T* nonnull b = cp.blk; b; b = b->next) {
+                uint8_t* from = b == cp.blk ? cp.ptr : b->body;
+                if (from < b->top)
+                        memset(from, poison, (size_t)(b->top - from));
+        }
+}
+
 always_inline void stdestroy(STAREA_T* nonnull area)
 {
         stfreeblocks(area->blocks);

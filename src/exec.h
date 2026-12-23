@@ -4,6 +4,12 @@
 
 #include "shell.h"
 
+/* per-command scratch arena; NULL outside command execution */
+static inline arena* nullable sh_scratch_arena(shell* nonnull sh)
+{
+        return sh->ec.scratch_depth > 0 ? &sh->ec.scratch : NULL;
+}
+
 void shell_init(shell* nonnull sh, char* nullable* nonnull envp);
 int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);

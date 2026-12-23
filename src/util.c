@@ -228,14 +228,23 @@ void sv_init(strvec* nonnull sv)
         sv->v = NULL;
         sv->len = 0;
         sv->cap = 0;
+        sv->a = NULL;
 }
 
 void sv_push(strvec* nonnull sv, char* nonnull s)
 {
         /* keep one trailing NULL slot so the vector doubles as a C array */
         if (sv->len + 1 >= sv->cap) {
-                sv->cap = sv->cap ? sv->cap * 2 : 8;
-                sv->v = xrealloc(sv->v, sv->cap * sizeof(char*));
+                size_t nc = sv->cap ? sv->cap * 2 : 8;
+                if (sv->a) {
+                        char* nullable* nonnull nv = arena_alloc(sv->a, nc * sizeof(char*));
+                        if (sv->v && sv->len)
+                                memcpy(nv, sv->v, sv->len * sizeof(char*));
+                        sv->v = nv;
+                } else {
+                        sv->v = xrealloc(sv->v, nc * sizeof(char*));
+                }
+                sv->cap = nc;
         }
         sv->v[sv->len++] = s;
         sv->v[sv->len] = NULL;
@@ -250,7 +259,8 @@ void sv_free(strvec* nonnull sv)
 {
         for (size_t i = 0; i < sv->len; i++)
                 free(sv->v[i]);
-        free(sv->v);
+        if (!sv->a)
+                free(sv->v);
         sv_init(sv);
 }
 
