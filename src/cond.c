@@ -161,8 +161,9 @@ static void c_next(cctx* nonnull c)
                         break;
                 }
                 if (!regex && x == '(' && c->p > c->ts && strchr("@+!*?", c->p[-1]) && eg) {
-                        /* extglob group is part of the word */
-                        c->p = scan_skip_group(c->p + 1, c->end, '(', ')');
+                        /* extglob group is part of the word; it is a pattern,
+                         * not shell code, so '#' is not a comment there */
+                        c->p = scan_skip_group_ex(c->p + 1, c->end, '(', ')', 0);
                         continue;
                 }
                 if (!regex && (x == '(' || x == ')' || x == '<' || x == '>'))
