@@ -24,7 +24,6 @@ typedef struct xfields {
         xfield* nullable v;
         size_t len;
         size_t cap;
-        arena* nullable a; /* scratch arena: buffers and v are never freed */
 } xfields;
 
 static void xf_field_init(xfield* nonnull f)
@@ -41,19 +40,12 @@ static void xf_new_field(xfields* nonnull x)
 {
         if (x->len == x->cap) {
                 x->cap = x->cap ? x->cap * 2 : 4;
-                if (x->a) {
-                        xfield* nonnull nv = arena_alloc(x->a, x->cap * sizeof(*x->v));
-                        if (x->len)
-                                memcpy(nv, x->v, x->len * sizeof(*x->v));
-                        x->v = nv;
-                } else {
-                        x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
-                }
+                x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
         }
         xf_field_init(&x->v[x->len++]);
 }
 
-static void xf_grow(xfield* nonnull f, size_t need, arena* nullable a)
+static void xf_grow(xfield* nonnull f, size_t need)
 {
         if (f->len + need + 1 <= f->cap)
                 return;
@@ -61,20 +53,11 @@ static void xf_grow(xfield* nonnull f, size_t need, arena* nullable a)
         size_t nc = f->cap ? f->cap : 32;
         while (nc < f->len + need + 1)
                 nc *= 2;
-        if (a) {
-                char* nonnull buf = arena_alloc(a, nc * 2);
-                if (f->len) {
-                        memcpy(buf, f->buf, f->len);
-                        memcpy(buf + nc, f->buf + old_cap, f->len);
-                }
-                f->buf = buf;
-        } else {
-                f->buf = xrealloc(f->buf, nc * 2);
-                if (old_cap && f->len)
-                        memmove(f->buf + nc, f->buf + old_cap, f->len);
-        }
+        f->buf = xrealloc(f->buf, nc * 2);
         f->s = f->buf;
         f->q = (unsigned char*)f->buf + nc;
+        if (old_cap && f->len)
+                memmove(f->q, f->buf + old_cap, f->len);
         f->cap = nc;
 }
 
@@ -83,7 +66,7 @@ static void xf_putc(xfields* nonnull x, int c, int quoted)
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, 1, x->a);
+        xf_grow(f, 1);
         f->s[f->len] = (char)c;
         f->q[f->len] = (unsigned char)quoted;
         f->len++;
@@ -100,7 +83,7 @@ static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
         size_t n = strlen(s);
-        xf_grow(f, n, x->a);
+        xf_grow(f, n);
         memcpy(f->s + f->len, s, n);
         memset(f->q + f->len, quoted ? 1 : 0, n);
         f->len += n;
@@ -117,7 +100,7 @@ static void xf_putn(xfields* nonnull x, const char* nonnull s, const unsigned ch
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, n, x->a);
+        xf_grow(f, n);
         memcpy(f->s + f->len, s, n);
         memcpy(f->q + f->len, q, n);
         f->len += n;
@@ -143,11 +126,9 @@ static void xf_break(xfields* nonnull x)
 
 static void xf_free(xfields* nonnull x)
 {
-        if (!x->a) {
-                for (size_t i = 0; i < x->len; i++)
-                        free(x->v[i].buf);
-                free(x->v);
-        }
+        for (size_t i = 0; i < x->len; i++)
+                free(x->v[i].buf);
+        free(x->v);
         xfs_init(x);
 }
 
@@ -2388,7 +2369,6 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
 static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, strvec* nonnull out)
 {
         xfields split = {0};
-        split.a = xf->a;
         if (flags & XF_SPLIT) {
                 for (size_t i = 0; i < xf->len; i++)
                         split_one(sh, &xf->v[i], &split);
@@ -2645,7 +2625,6 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
                 /* no IR: only an explicit empty word still yields a field */
                 if (w->explicit_empty) {
                         xfields xf = {0};
-                        xf.a = sh_scratch_arena(sh);
                         xf_new_field(&xf);
                         xf_mark_quoted(&xf);
                         finish_fields(sh, &xf, flags, out);
@@ -2654,7 +2633,6 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
                 return;
         }
         xfields xf = {0};
-        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         if (w->explicit_empty) {
@@ -2676,7 +2654,6 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
         if (!w->parts)
                 return xstrdup(w->explicit_empty ? "" : (w->text ? w->text : ""));
         xfields xf = {0};
-        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = join_vals_all(&xf);
@@ -2755,7 +2732,6 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
         if (!w || !w->parts)
                 return expand_pattern(sh, w ? w->text : "", qmask);
         xfields xf = {0};
-        xf.a = sh_scratch_arena(sh);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = pattern_from_xfields(&xf, qmask);
