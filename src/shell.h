@@ -237,10 +237,12 @@ typedef struct last_cmd {
         char* nullable arg;
 } last_cmd;
 
-/* command namespaces: functions and the hash table (inherited by forks) */
+/* command namespaces: functions, the hash table and disabled builtins
+ * (all inherited by forks) */
 typedef struct cmd_tables {
         func_entry* nullable functions;
         hashed_cmd* nullable hashed;
+        strvec disabled;
 } cmd_tables;
 
 /* startup debug flags (immutable after init) */
@@ -299,6 +301,7 @@ typedef struct shell {
 
         getopts_state getopts;
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
+        strvec dirstack;            /* pushd/popd stack, bottom first */
         debug_flags dbg;
         job_state js;
 

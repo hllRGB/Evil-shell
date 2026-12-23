@@ -2403,7 +2403,7 @@ static int run_command_argv(shell* nonnull sh, int argc, char* nullable* nonnull
 {
         if (argc == 0)
                 return 0;
-        const builtin* nullable bi = find_builtin(argv[0]);
+        const builtin* nullable bi = find_builtin(sh, argv[0]);
         if (bi && bi->special)
                 return bi->fn(sh, argc, argv);
         if (!bypass_functions) {
@@ -2425,7 +2425,7 @@ int sh_run_builtin_argv(shell* nonnull sh, int argc, char* nullable* nonnull arg
 {
         if (argc == 0)
                 return 0;
-        const builtin* nullable bi = find_builtin(argv[0]);
+        const builtin* nullable bi = find_builtin(sh, argv[0]);
         if (!bi) {
                 warnx_("%s: not a shell builtin", argv[0]);
                 return 1;
@@ -3831,7 +3831,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 if (saved)
                         save_stack_restore(&sv);
         } else {
-                const builtin* nullable bi = find_builtin(words.v[0]);
+                const builtin* nullable bi = find_builtin(sh, words.v[0]);
                 int special = bi && bi->special;
                 var_scope* nullable temp = NULL;
                 /* assignments before a special builtin persist only in

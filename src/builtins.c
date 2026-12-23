@@ -2046,7 +2046,7 @@ static const char* nullable command_desc(shell* nonnull sh, const char* nonnull 
                 return "alias";
         if (is_shell_keyword(name))
                 return "keyword";
-        if (find_builtin(name))
+        if (find_builtin(sh, name))
                 return "builtin";
         const char* nullable hp = sh_hash_get(sh, name, 0);
         if (hp) {
@@ -2200,7 +2200,7 @@ static int type_print_all(shell* nonnull sh, const char* nonnull name, int t_mod
                 }
                 found++;
         }
-        if (find_builtin(name)) {
+        if (find_builtin(sh, name)) {
                 if (t_mode)
                         printf("builtin\n");
                 else
@@ -3232,7 +3232,6 @@ int bi_source(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= directories ================= */
 
-static strvec g_dirstack; /* saved directories, bottom first */
 
 static char* nonnull dirs_entry(shell* nonnull sh, const char* nonnull path, int long_form)
 {
@@ -3263,8 +3262,8 @@ static void dirs_list(shell* nonnull sh, strvec* nonnull out)
                 char* nullable cw = getcwd(NULL, 0);
                 sv_push(out, cw ? cw : xstrdup("?"));
         }
-        for (size_t i = g_dirstack.len; i-- > 0;)
-                sv_push(out, xstrdup(g_dirstack.v[i]));
+        for (size_t i = sh->dirstack.len; i-- > 0;)
+                sv_push(out, xstrdup(sh->dirstack.v[i]));
 }
 
 /* keep the DIRSTACK array in sync with the directory list */
@@ -3292,9 +3291,9 @@ void sh_dirstack_from_array(shell* nonnull sh)
         var* nullable v = var_find(sh->scope, "DIRSTACK");
         if (!v || !(v->attrs & V_ARRAY))
                 return;
-        for (size_t i = 0; i < g_dirstack.len; i++)
-                free(g_dirstack.v[i]);
-        g_dirstack.len = 0;
+        for (size_t i = 0; i < sh->dirstack.len; i++)
+                free(sh->dirstack.v[i]);
+        sh->dirstack.len = 0;
         strvec tmp;
         sv_init(&tmp);
         var_array_iter it;
@@ -3305,7 +3304,7 @@ void sh_dirstack_from_array(shell* nonnull sh)
                 if (ai > 0)
                         sv_push(&tmp, xstrdup(av));
         for (size_t i = tmp.len; i-- > 0;)
-                sv_push(&g_dirstack, tmp.v[i]);
+                sv_push(&sh->dirstack, tmp.v[i]);
         free(tmp.v);
 }
 
@@ -3353,9 +3352,9 @@ int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
         }
         if (clear) {
-                for (size_t i = 0; i < g_dirstack.len; i++)
-                        free(g_dirstack.v[i]);
-                g_dirstack.len = 0;
+                for (size_t i = 0; i < sh->dirstack.len; i++)
+                        free(sh->dirstack.v[i]);
+                sh->dirstack.len = 0;
                 dirs_sync(sh);
                 return 0;
         }
@@ -3379,13 +3378,13 @@ int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 }
 
 /* replace the stack with the tail of L (L[0] is the current dir) */
-static void dirs_set_stack(strvec* nonnull l)
+static void dirs_set_stack(shell* nonnull sh, strvec* nonnull l)
 {
-        for (size_t i = 0; i < g_dirstack.len; i++)
-                free(g_dirstack.v[i]);
-        g_dirstack.len = 0;
+        for (size_t i = 0; i < sh->dirstack.len; i++)
+                free(sh->dirstack.v[i]);
+        sh->dirstack.len = 0;
         for (size_t i = l->len; i-- > 1;)
-                sv_push(&g_dirstack, xstrdup(l->v[i]));
+                sv_push(&sh->dirstack, xstrdup(l->v[i]));
 }
 
 static int dirs_apply(shell* nonnull sh, strvec* nonnull l, int do_cd)
@@ -3395,7 +3394,7 @@ static int dirs_apply(shell* nonnull sh, strvec* nonnull l, int do_cd)
                 if (bi_cd(sh, 2, args) != 0)
                         return 1;
         }
-        dirs_set_stack(l);
+        dirs_set_stack(sh, l);
         return 0;
 }
 
@@ -3443,7 +3442,7 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 rotate_left(&l, (size_t)idx);
                 if (no_cd) {
                         /* bash: rotate the stack only, print nothing */
-                        dirs_set_stack(&l);
+                        dirs_set_stack(sh, &l);
                         sv_free(&l);
                         return 0;
                 }
@@ -3473,7 +3472,7 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 if (st)
                         return st;
         } else if (no_cd) {
-                sv_push(&g_dirstack, xstrdup(argv[i]));
+                sv_push(&sh->dirstack, xstrdup(argv[i]));
         } else {
                 const char* nullable pwd = var_get_str(sh->scope, "PWD");
                 char* nullable cw = pwd && *pwd ? xstrdup(pwd) : getcwd(NULL, 0);
@@ -3482,7 +3481,7 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         free(cw);
                         return 1;
                 }
-                sv_push(&g_dirstack, cw ? cw : xstrdup("?"));
+                sv_push(&sh->dirstack, cw ? cw : xstrdup("?"));
         }
         dirs_print(sh, 0, 0);
         return 0;
@@ -3532,7 +3531,7 @@ int bi_popd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                         free(cd_to);
                 }
-                dirs_set_stack(&l);
+                dirs_set_stack(sh, &l);
         } else if (l.len < 2) {
                 warnx_("popd: directory stack empty");
                 sv_free(&l);
@@ -3541,7 +3540,7 @@ int bi_popd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 free(l.v[1]);
                 memmove(l.v + 1, l.v + 2, (l.len - 2) * sizeof(char*));
                 l.len--;
-                dirs_set_stack(&l);
+                dirs_set_stack(sh, &l);
         } else {
                 char* nullable args[2] = {(char*)"popd", l.v[1]};
                 if (bi_cd(sh, 2, args) != 0) {
@@ -3550,7 +3549,7 @@ int bi_popd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
                 memmove(l.v, l.v + 1, (l.len - 1) * sizeof(char*));
                 l.len--;
-                dirs_set_stack(&l);
+                dirs_set_stack(sh, &l);
         }
         sv_free(&l);
         dirs_print(sh, 0, 0);
@@ -3703,29 +3702,27 @@ STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
 STUB(bi_history, "history: history not supported")
 STUB(bi_bind, "bind: line editing not supported")
-static strvec g_disabled;
-
-static int is_disabled(const char* nonnull name)
+static int is_disabled(shell* nonnull sh, const char* nonnull name)
 {
-        for (size_t i = 0; i < g_disabled.len; i++)
-                if (!strcmp(g_disabled.v[i], name))
+        for (size_t i = 0; i < sh->cmds.disabled.len; i++)
+                if (!strcmp(sh->cmds.disabled.v[i], name))
                         return 1;
         return 0;
 }
 
-static void set_disabled(const char* nonnull name, int off)
+static void set_disabled(shell* nonnull sh, const char* nonnull name, int off)
 {
-        for (size_t i = 0; i < g_disabled.len; i++) {
-                if (!strcmp(g_disabled.v[i], name)) {
+        for (size_t i = 0; i < sh->cmds.disabled.len; i++) {
+                if (!strcmp(sh->cmds.disabled.v[i], name)) {
                         if (!off) {
-                                free(g_disabled.v[i]);
-                                g_disabled.v[i] = g_disabled.v[--g_disabled.len];
+                                free(sh->cmds.disabled.v[i]);
+                                sh->cmds.disabled.v[i] = sh->cmds.disabled.v[--sh->cmds.disabled.len];
                         }
                         return;
                 }
         }
         if (off)
-                sv_push(&g_disabled, xstrdup(name));
+                sv_push(&sh->cmds.disabled, xstrdup(name));
 }
 
 static const builtin* nullable find_builtin_raw(const char* nonnull name);
@@ -3734,7 +3731,6 @@ static const builtin* nonnull builtin_table_at(size_t i);
 
 int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        (void)sh;
         int n_mode = 0, a_mode = 0, p_mode = 0, s_mode = 0, f_mode = 0, d_mode = 0;
         int i = 1;
         for (; i < argc; i++) {
@@ -3781,7 +3777,7 @@ int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 for (size_t k = 0; k < builtin_table_size(); k++) {
                         const builtin* nonnull bp = builtin_table_at(k);
                         const char* nonnull nm = bp->name;
-                        int dis = is_disabled(nm);
+                        int dis = is_disabled(sh, nm);
                         if (n_mode) {
                                 if (!dis)
                                         continue;
@@ -3795,7 +3791,7 @@ int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 qsort(names.v, names.len, sizeof(char*), str_ptr_cmp);
                 for (size_t k = 0; k < names.len; k++)
                         printf("enable %s%s\n",
-                               (n_mode || (a_mode && is_disabled(names.v[k]))) ? "-n " : "",
+                               (n_mode || (a_mode && is_disabled(sh, names.v[k]))) ? "-n " : "",
                                names.v[k]);
                 sv_free(&names);
                 return 0;
@@ -3807,7 +3803,7 @@ int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 1;
                         continue;
                 }
-                set_disabled(argv[i], n_mode);
+                set_disabled(sh, argv[i], n_mode);
         }
         return status;
 }
@@ -3902,7 +3898,7 @@ int bi_help(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         const char* nullable doc = help_find(bp->name);
                         const char* nullable nl = doc ? strchr(doc, '\n') : NULL;
                         size_t sl = doc ? (nl ? (size_t)(nl - doc) : strlen(doc)) : strlen(bp->name);
-                        printf("%c %.*s\n", is_disabled(bp->name) ? '*' : ' ',
+                        printf("%c %.*s\n", is_disabled(sh, bp->name) ? '*' : ' ',
                                (int)sl, doc ? doc : bp->name);
                 }
                 return 0;
@@ -4249,9 +4245,9 @@ static const builtin* nullable find_builtin_raw(const char* nonnull name)
         return NULL;
 }
 
-const builtin* nullable find_builtin(const char* nonnull name)
+const builtin* nullable find_builtin(shell* nonnull sh, const char* nonnull name)
 {
-        if (is_disabled(name))
+        if (is_disabled(sh, name))
                 return NULL;
         return find_builtin_raw(name);
 }
