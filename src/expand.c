@@ -1761,7 +1761,9 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                             (inner[r->op_start] == '@' || inner[r->op_start] == '*');
                 if (!opx[0] && !names)
                         sh_expand_error(sh, 1, "bad substitution: ${%s}", inner);
-                if (r->length && opx[0])
+                /* a length expression must end at the closing brace;
+                 * `${#%}` and `${#x#y}` are errors, `${##x}` is not a length */
+                if (r->length)
                         sh_expand_error(sh, 1, "bad substitution: ${%s}", inner);
         }
         char* nullable indirect_name = NULL;
