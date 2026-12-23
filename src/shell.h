@@ -90,6 +90,20 @@ typedef struct trap_entry {
         char* nullable action;
 } trap_entry;
 
+/* signal/trap state: saved and restored at command and subshell boundaries */
+typedef struct trap_state {
+        trap_entry traps[SH_MAX_SIG + 8];
+        int ntrap_entries;
+        volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
+        volatile sig_atomic_t signal_any; /* fast check: any pending signal */
+        int in_trap;
+        int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
+        volatile sig_atomic_t last_signal;
+        int exit_trap_armed; /* caught fatal signals to run EXIT trap */
+        int in_exit_trap;
+        int exit_trap_status; /* status that triggered the EXIT trap */
+} trap_state;
+
 /* reader/parser-facing shell state: the input stack, the line being
  * executed and the input mode. Saved/restored at command boundaries. */
 typedef struct parser_state {
@@ -146,10 +160,8 @@ typedef struct shell {
         job* nullable jobs;
         hashed_cmd* nullable hashed;
 
-        trap_entry traps[SH_MAX_SIG + 8];
-        int ntrap_entries;
-        volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
-        volatile sig_atomic_t signal_any; /* fast check: any pending signal */
+        /* signal and trap state */
+        trap_state ts;
 
         int opt_errexit, opt_nounset, opt_xtrace, opt_verbose, opt_noglob;
         int restricted; /* -r: restricted shell */
@@ -157,10 +169,6 @@ typedef struct shell {
         int opt_hashall;
         int opt_noexec, opt_allexport, opt_posix, opt_monitor, opt_notify;
         int opt_onecmd, opt_noclobber, opt_physical, opt_errtrace, opt_functrace;
-        int in_trap;
-        int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
-        volatile sig_atomic_t last_signal;
-        int exit_trap_armed; /* caught fatal signals to run EXIT trap */
 
         /* process-substitution and other per-command resources */
         exec_ctx ec;
@@ -209,8 +217,6 @@ typedef struct shell {
         int main_frames;   /* FUNCNAME 'main' frames currently pushed */
         int resume_top;    /* resume after arithmetic errors at top-level commands */
         int resume_abort;  /* ... and after assignment-abort errors (file units) */
-        int in_exit_trap;
-        int exit_trap_status; /* status that triggered the EXIT trap */
         pid_t shell_pgid;
         int tty_fd;
         sh_opt_save* nullable opt_saves;

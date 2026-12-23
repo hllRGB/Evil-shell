@@ -681,7 +681,7 @@ int bi_pwd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 int bi_exit(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         /* a bare exit in the EXIT trap keeps the triggering status */
-        int code = sh->in_exit_trap ? sh->exit_trap_status : sh->last_status;
+        int code = sh->ts.in_exit_trap ? sh->ts.exit_trap_status : sh->last_status;
         int idx = 1;
         if (idx < argc && !strcmp(argv[idx], "--"))
                 idx++;
@@ -1362,9 +1362,9 @@ int bi_trap(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                         /* -p/-P show inherited traps even if reset in a subshell */
                         const char* nullable act = NULL;
-                        for (int k = 0; k < sh->ntrap_entries; k++)
-                                if (sh->traps[k].sig == sig) {
-                                        act = sh->traps[k].action;
+                        for (int k = 0; k < sh->ts.ntrap_entries; k++)
+                                if (sh->ts.traps[k].sig == sig) {
+                                        act = sh->ts.traps[k].action;
                                         break;
                                 }
                         if (!act || !*act || act[0] == '-')

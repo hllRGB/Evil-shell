@@ -66,8 +66,8 @@ static int read_one(shell* nonnull sh, bread_reader* nonnull r, char* nonnull c,
                         return -1;
         interrupted:
                 {
-                        int sig = (int)sh->last_signal;
-                        sh->last_signal = 0;
+                        int sig = (int)sh->ts.last_signal;
+                        sh->ts.last_signal = 0;
                         sh_run_pending_traps(sh);
                         if (sig == SIGINT || sig == SIGQUIT || sig == SIGTERM)
                                 return -(128 + sig); /* interrupted by the user */

@@ -416,10 +416,10 @@ static void reset_subshell(shell* nonnull sh)
 {
         /* trapped signals are reset in subshells, but stay visible to
          * `trap -p'; ignored signals stay ignored */
-        for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].action && sh->traps[i].action[0] &&
-                    !(sh->traps[i].sig == TRAP_ERR && sh->opt_errtrace))
-                        sh->traps[i].reset = 1;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].action && sh->ts.traps[i].action[0] &&
+                    !(sh->ts.traps[i].sig == TRAP_ERR && sh->opt_errtrace))
+                        sh->ts.traps[i].reset = 1;
         /* the job list stays visible (`jobs' in a subshell lists it, like
          * bash), but those processes are not children: waitpid fails */
         sh->loop_depth = 0;
@@ -2018,7 +2018,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int pmark = procsub_mark(sh);
         redir_save fsv = {0};
@@ -2071,7 +2071,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 fsaved = 0;
                 if (sh->exn_kind == EXN_RETURN) {
                         st = sh->exn_code;
@@ -2112,12 +2112,12 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         /* RETURN only runs in the scope where it was set (or with -T),
          * and never recursively from inside a trap action */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
-        if (rt && *rt && *rt != '-' && !sh->in_trap &&
+        if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
-                sh->in_trap = 1;
+                sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
-                sh->in_trap = 0;
+                sh->ts.in_trap = 0;
         }
 
         sh->loop_depth = save_loop;
@@ -2149,7 +2149,7 @@ static void arm_exit_trap_signals(shell* nonnull sh, int arm)
         sigemptyset(&sa.sa_mask);
         for (size_t i = 0; i < sizeof(fatal_sigs) / sizeof(fatal_sigs[0]); i++)
                 sigaction(fatal_sigs[i], &sa, NULL);
-        sh->exit_trap_armed = arm;
+        sh->ts.exit_trap_armed = arm;
 }
 
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
@@ -2159,32 +2159,32 @@ void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
                 return;
         }
         int i;
-        for (i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].sig == sig)
+        for (i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].sig == sig)
                         break;
-        if (i == sh->ntrap_entries) {
+        if (i == sh->ts.ntrap_entries) {
                 if (!action)
                         return;
-                if (sh->ntrap_entries >= SH_MAX_SIG + 8) {
+                if (sh->ts.ntrap_entries >= SH_MAX_SIG + 8) {
                         warnx_("trap: too many traps");
                         return;
                 }
-                sh->traps[i].sig = sig;
-                sh->traps[i].action = NULL;
-                sh->ntrap_entries++;
+                sh->ts.traps[i].sig = sig;
+                sh->ts.traps[i].action = NULL;
+                sh->ts.ntrap_entries++;
         }
-        sh->traps[i].set_depth = sh->func_depth;
-        sh->traps[i].reset = 0;
-        free(sh->traps[i].action);
-        sh->traps[i].action = action ? xstrdup(action) : NULL;
+        sh->ts.traps[i].set_depth = sh->func_depth;
+        sh->ts.traps[i].reset = 0;
+        free(sh->ts.traps[i].action);
+        sh->ts.traps[i].action = action ? xstrdup(action) : NULL;
         /* setting a trap in a subshell discards inherited ones (bash) */
-        for (int k = 0; k < sh->ntrap_entries; k++) {
-                if (!sh->traps[k].reset)
+        for (int k = 0; k < sh->ts.ntrap_entries; k++) {
+                if (!sh->ts.traps[k].reset)
                         continue;
-                free(sh->traps[k].action);
-                memmove(&sh->traps[k], &sh->traps[k + 1],
-                        (size_t)(sh->ntrap_entries - k - 1) * sizeof(sh->traps[0]));
-                sh->ntrap_entries--;
+                free(sh->ts.traps[k].action);
+                memmove(&sh->ts.traps[k], &sh->ts.traps[k + 1],
+                        (size_t)(sh->ts.ntrap_entries - k - 1) * sizeof(sh->ts.traps[0]));
+                sh->ts.ntrap_entries--;
                 k--;
         }
         if (sig > 0)
@@ -2196,26 +2196,26 @@ void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
 /* function depth at which SIG's trap was set (-1 if none) */
 int sh_trap_set_depth(shell* nonnull sh, int sig)
 {
-        for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].sig == sig)
-                        return sh->traps[i].set_depth;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].sig == sig)
+                        return sh->ts.traps[i].set_depth;
         return -1;
 }
 
 const char* nullable sh_get_trap(shell* nonnull sh, int sig)
 {
-        for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].sig == sig && !sh->traps[i].reset)
-                        return sh->traps[i].action;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].sig == sig && !sh->ts.traps[i].reset)
+                        return sh->ts.traps[i].action;
         return NULL;
 }
 
 static void trap_handler(int sig)
 {
         if (g_sig_shell && sig >= 0 && sig <= SH_MAX_SIG) {
-                g_sig_shell->signal_pending[sig] = 1;
-                g_sig_shell->signal_any = 1;
-                g_sig_shell->last_signal = sig;
+                g_sig_shell->ts.signal_pending[sig] = 1;
+                g_sig_shell->ts.signal_any = 1;
+                g_sig_shell->ts.last_signal = sig;
         }
 }
 
@@ -2238,17 +2238,17 @@ static void install_signal_trap(shell* nonnull sh, int sig, const char* nullable
 
 void sh_run_pending_traps(shell* nonnull sh)
 {
-        if (sh->in_trap || !sh->signal_any)
+        if (sh->ts.in_trap || !sh->ts.signal_any)
                 return;
-        sh->in_trap = 1;
-        sh->signal_any = 0;
+        sh->ts.in_trap = 1;
+        sh->ts.signal_any = 0;
         for (int sig = 1; sig <= SH_MAX_SIG; sig++) {
-                if (!sh->signal_pending[sig])
+                if (!sh->ts.signal_pending[sig])
                         continue;
-                sh->signal_pending[sig] = 0;
+                sh->ts.signal_pending[sig] = 0;
                 const char* nullable action = sh_get_trap(sh, sig);
                 if (!action || !*action || action[0] == '-') {
-                        if (sh->exit_trap_armed && (!action || action[0] == '-')) {
+                        if (sh->ts.exit_trap_armed && (!action || action[0] == '-')) {
                                 sh_run_exit_trap(sh);
                                 /* re-raise with the default action */
                                 struct sigaction sa;
@@ -2267,7 +2267,7 @@ void sh_run_pending_traps(shell* nonnull sh)
                 }
                 run_trap_text(sh, action);
         }
-        sh->in_trap = 0;
+        sh->ts.in_trap = 0;
 }
 
 void sh_run_exit_trap(shell* nonnull sh)
@@ -2277,22 +2277,22 @@ void sh_run_exit_trap(shell* nonnull sh)
                 return;
         char* nonnull copy = xstrdup(action);
         sh_set_trap(sh, TRAP_EXIT, NULL);
-        int save_in = sh->in_exit_trap;
-        int save_st = sh->exit_trap_status;
-        sh->in_exit_trap = 1;
-        sh->exit_trap_status = sh->last_status;
+        int save_in = sh->ts.in_exit_trap;
+        int save_st = sh->ts.exit_trap_status;
+        sh->ts.in_exit_trap = 1;
+        sh->ts.exit_trap_status = sh->last_status;
         run_trap_text(sh, copy);
-        sh->in_exit_trap = save_in;
-        sh->exit_trap_status = save_st;
+        sh->ts.in_exit_trap = save_in;
+        sh->ts.exit_trap_status = save_st;
         free(copy);
 }
 
 static void run_err_trap(shell* nonnull sh)
 {
         int err_depth = 0;
-        for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].sig == TRAP_ERR)
-                        err_depth = sh->traps[i].set_depth;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].sig == TRAP_ERR)
+                        err_depth = sh->ts.traps[i].set_depth;
         /* the ERR trap is visible only at the depth where it was set
          * (or deeper with errtrace) */
         if (sh->func_depth != err_depth && !sh->opt_errtrace)
@@ -2303,13 +2303,13 @@ static void run_err_trap(shell* nonnull sh)
         int save = sh->last_status;
         int save_ignore = sh->errexit_ignore;
         int save_line = sh->ps.trap_lineno;
-        int save_et = sh->in_err_trap;
+        int save_et = sh->ts.in_err_trap;
         sh->errexit_ignore++;
-        sh->in_err_trap++;
+        sh->ts.in_err_trap++;
         sh->ps.trap_lineno = sh->ps.current_line;
         run_trap_text(sh, action);
         sh->ps.trap_lineno = save_line;
-        sh->in_err_trap = save_et;
+        sh->ts.in_err_trap = save_et;
         sh->errexit_ignore = save_ignore;
         sh->last_status = save;
 }
@@ -2356,14 +2356,14 @@ static int exec_text_at(shell* nonnull sh, const char* nonnull text, int line_ba
 static void run_debug_trap(shell* nonnull sh, int line)
 {
         const char* nullable action = sh_get_trap(sh, TRAP_DEBUG);
-        if (!action || !*action || action[0] == '-' || sh->in_trap)
+        if (!action || !*action || action[0] == '-' || sh->ts.in_trap)
                 return;
         /* like ERR: visible at the depth where it was set, or deeper
          * with functrace (set -T) */
         int dbg_depth = 0;
-        for (int i = 0; i < sh->ntrap_entries; i++)
-                if (sh->traps[i].sig == TRAP_DEBUG)
-                        dbg_depth = sh->traps[i].set_depth;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++)
+                if (sh->ts.traps[i].sig == TRAP_DEBUG)
+                        dbg_depth = sh->ts.traps[i].set_depth;
         if (sh->func_depth != dbg_depth && !sh->opt_functrace &&
             !sh->shopt_extdebug)
                 return;
@@ -2379,9 +2379,9 @@ static void run_debug_trap(shell* nonnull sh, int line)
         sh->argv_alloc = NULL; /* borrowed */
         sh->argv_alloc_len = 0;
         int save = sh->last_status;
-        sh->in_trap = 1;
+        sh->ts.in_trap = 1;
         exec_text_at(sh, action, line > 0 ? line : 1);
-        sh->in_trap = 0;
+        sh->ts.in_trap = 0;
         sh->last_status = save;
         positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
 }
@@ -2619,7 +2619,7 @@ static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int st;
         if (setjmp(f.jb) == 0) {
@@ -2627,7 +2627,7 @@ static int exec_catching_arith(shell* nonnull sh, command* nonnull c)
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 sh->exn = f.prev;
                 if (sh->exn_kind != EXN_ARITH && sh->exn_kind != EXN_ABORT)
                         rethrow(sh);
@@ -2645,7 +2645,7 @@ static int exec_cond(shell* nonnull sh, command* nonnull c)
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int save_ei = sh->errexit_ignore++;
         int st = 0;
@@ -2680,7 +2680,7 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int save_ei = sh->errexit_ignore;
         if (catch_arith)
@@ -2692,7 +2692,7 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 sh->errexit_ignore = save_ei;
                 if (sh->exn_kind == EXN_BREAK) {
                         /* break N with fewer than N loops breaks out of all of
@@ -3368,7 +3368,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int st = 0;
         if (setjmp(f.jb) == 0) {
@@ -3379,7 +3379,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 sh->exec_depth--;
         } else {
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 sh->exn = f.prev;
                 rethrow(sh);
         }
@@ -3405,11 +3405,11 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 set_pipestatus(sh, &st, 1);
         /* inside the ERR trap errexit still applies (bash), but the trap
          * itself is not re-entered */
-        if (check && st != 0 && (!sh->errexit_ignore || sh->in_err_trap)) {
+        if (check && st != 0 && (!sh->errexit_ignore || sh->ts.in_err_trap)) {
                 /* the ERR trap sees this command's line, not the line of
                  * the last command executed inside it (bash) */
                 sh->ps.current_line = c->line;
-                if (err_check && !sh->in_err_trap)
+                if (err_check && !sh->ts.in_err_trap)
                         run_err_trap(sh);
                 if (sh->opt_errexit && sh->exn)
                         sh_throw(sh, EXN_ERREXIT, st, 0);
@@ -3428,14 +3428,14 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, left);
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 sh->exn = f.prev;
                 if (!((sh->exn_kind == EXN_ARITH && sh->resume_top) ||
                       (sh->exn_kind == EXN_ABORT && sh->resume_abort)))
@@ -4183,7 +4183,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int status = 0;
         if (setjmp(f.jb) == 0) {
@@ -4199,7 +4199,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
         } else {
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 switch (sh->exn_kind) {
                 case EXN_EXIT:
                 case EXN_RETURN:
@@ -4278,7 +4278,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         f.prev = sh->exn;
         f.redir_depth = g_save_n;
         f.exec_depth = sh->exec_depth;
-        f.in_err_trap = sh->in_err_trap;
+        f.in_err_trap = sh->ts.in_err_trap;
         sh->exn = &f;
         int save_resume = sh->resume_top;
         int save_abort = sh->resume_abort;
@@ -4347,7 +4347,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                 }
                 unwind_redirects(f.redir_depth);
                 sh->exec_depth = f.exec_depth;
-                sh->in_err_trap = f.in_err_trap;
+                sh->ts.in_err_trap = f.in_err_trap;
                 switch (sh->exn_kind) {
                 case EXN_EXIT:
                 case EXN_RETURN:
@@ -4523,12 +4523,12 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         arr_pop(sh, &avsv);
         /* RETURN trap after a sourced file, when in scope (bash) */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
-        if (rt && *rt && *rt != '-' && !sh->in_trap &&
+        if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->func_depth ||
              sh->opt_functrace || sh->shopt_extdebug)) {
-                sh->in_trap = 1;
+                sh->ts.in_trap = 1;
                 run_trap_text(sh, rt);
-                sh->in_trap = 0;
+                sh->ts.in_trap = 0;
         }
         return st;
 }
