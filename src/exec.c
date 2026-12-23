@@ -440,7 +440,19 @@ static void reset_child_signals(shell* nonnull sh)
         sigprocmask(SIG_SETMASK, &empty, NULL);
 }
 
-static void reset_subshell(shell* nonnull sh)
+/* bash keeps the job table for a plain `jobs' command in a subshell so
+ * that `jobs | grep' still works; every other child starts empty */
+static int runs_jobs_builtin(shell* nonnull sh, command* nonnull c)
+{
+        if (c->type != CMD_SIMPLE || !c->u.simple.elems)
+                return 0;
+        elem* nonnull e = c->u.simple.elems;
+        if (e->type != ELEM_WORD || !e->u.w->text || strcmp(e->u.w->text, "jobs"))
+                return 0;
+        return sh_find_function(sh, "jobs") == NULL;
+}
+
+static void reset_subshell(shell* nonnull sh, int keep_jobs)
 {
         /* trapped signals are reset in subshells, but stay visible to
          * `trap -p'; ignored signals stay ignored */
@@ -448,8 +460,16 @@ static void reset_subshell(shell* nonnull sh)
                 if (sh->ts.traps[i].action && sh->ts.traps[i].action[0] &&
                     !(sh->ts.traps[i].sig == TRAP_ERR && sh->opts.errtrace))
                         sh->ts.traps[i].reset = 1;
-        /* the job list stays visible (`jobs' in a subshell lists it, like
-         * bash), but those processes are not children: waitpid fails */
+        /* bash gives a subshell an empty job table: inherited jobs are not
+         * its children and %N must not shadow jobs created here */
+        if (!keep_jobs) {
+                while (sh->js.jobs) {
+                        job* nonnull j = sh->js.jobs;
+                        sh->js.jobs = j->next;
+                        job_free(j);
+                }
+                sh->js.nreaped = 0; /* inherited statuses are not ours either */
+        }
         sh->nest.loop = 0;
         /* BASH_SUBSHELL counts the subshell nesting level */
         var* nonnull sv = var_set(sh->globals, "BASH_SUBSHELL");
@@ -477,8 +497,10 @@ static void child_exit_trap(shell* nonnull sh, int st)
         sh->xs.exn = save;
 }
 
-static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd) NORETURN;
-static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd)
+static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd,
+                      int pipe_element) NORETURN;
+static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd,
+                      int pipe_element)
 {
         if (in_fd >= 0) {
                 if (in_fd != 0) {
@@ -494,7 +516,8 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         }
         sh->sess.subshell++;
         reset_child_signals(sh);
-        reset_subshell(sh);
+        /* bash's jobs_hack: only a pipeline element keeps the table */
+        reset_subshell(sh, pipe_element && runs_jobs_builtin(sh, c));
         exn_frame f;
         f.prev = NULL;
         sh->xs.exn = &f;
@@ -2469,7 +2492,7 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
         }
         if (pid == 0) {
                 job_pgid_set(sh, 0, 0, 1);
-                child_run(sh, c, -1, -1);
+                child_run(sh, c, -1, -1, 0);
         }
         job_pgid_set(sh, pid, pid, 0);
         add_job(sh, pid, c);
@@ -2606,7 +2629,7 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                                 if (c->u.pipeline.pipe_amp[i])
                                         sh->ec.pipe_amp = 1;
                         }
-                        child_run(sh, c->u.pipeline.cmds[i], -1, -1);
+                        child_run(sh, c->u.pipeline.cmds[i], -1, -1, 1);
                 }
                 pids[i] = pid;
                 job_pgid_set(sh, pid, pgid < 0 ? pid : pgid, 0);
@@ -3187,7 +3210,7 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
                 dup2(from_child[1], 1);
                 close(to_child[0]);
                 close(from_child[1]);
-                child_run(sh, c->u.coproc.body, -1, -1);
+                child_run(sh, c->u.coproc.body, -1, -1, 0);
         }
         close(to_child[0]);
         close(from_child[1]);
@@ -3612,7 +3635,7 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                 if (pid == 0) {
                         if (apply_redirects(sh, c->redirs, NULL) < 0)
                                 _exit(1);
-                        child_run(sh, c->u.group.sub, -1, -1);
+                        child_run(sh, c->u.group.sub, -1, -1, 0);
                 }
                 return wait_for_pid(sh, pid);
         }
@@ -3917,7 +3940,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 if (!sh->shopts.inherit_errexit)
                         sh->opts.errexit = 0;
                 sh->sess.subshell++;
-                reset_subshell(sh);
+                reset_subshell(sh, 0);
                 reset_child_signals(sh);
                 exn_frame f;
                 f.prev = NULL;
@@ -4012,7 +4035,7 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
                         close(out_fd);
                 }
                 sh->sess.subshell++;
-                reset_subshell(sh);
+                reset_subshell(sh, 0);
                 reset_child_signals(sh);
                 exn_frame f;
                 f.prev = NULL;

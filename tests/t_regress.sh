@@ -470,6 +470,10 @@ echo "== coproc fds are close-on-exec =="
 ( coproc { echo hi; }; read -u ${COPROC[0]} x; echo "x=$x"; wait )
 ( coproc { echo hi; }; cat <&${COPROC[0]}; wait )
 
+echo "== subshells start with an empty job table =="
+( sleep 0.2 & ( jobs ); wait )
+( true & sleep 0.2; ( false & true & wait %1; echo "sub=$?"; wait ); wait )
+
 echo "== %N counts from the oldest job =="
 ( false & true & wait %1; echo "st=$?"; wait; echo done )
 ( true & false & wait %1; echo "st=$?"; wait; echo done )
