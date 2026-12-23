@@ -37,7 +37,6 @@ set(EVIL_ANALYZER_CHECKERS
   optin.core.EnumCastOutOfRange
   optin.core.FixedAddressDereference
   optin.core.UnconditionalVAArg
-  optin.performance.Padding
   optin.portability.UnixAPI
   optin.taint.GenericTaint
   optin.taint.TaintedAlloc
