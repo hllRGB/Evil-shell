@@ -1387,6 +1387,13 @@ echo "== cd: logical path edge cases =="
 ( d=$(mktemp -d); cd "$d"; rmdir "$d"; cd /tmp; echo "$(basename "$OLDPWD")"; echo "st=$?" )
 ( cd nonexistent_ZZ/..; echo "st=$?" )
 
+echo "== test: one argument is a truth value"
+( [ = ]; echo "eq=$?" )
+( [ ! ]; echo "bang=$?" )
+( [ '(' ]; echo "paren=$?" )
+( [ ']' ]; echo "bracket=$?" )
+( [ "" ]; echo "empty=$?" )
+
 echo "== test: three arguments with -a/-o"
 ( [ -z -a ] ]; echo "a=$?" )
 ( [ -z -a -a ]; echo "b=$?" )

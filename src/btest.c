@@ -260,6 +260,8 @@ int bi_test(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (ac == 0)
                 return 1;
         const char* nonnull nm = is_bracket ? "[" : "test";
+        if (ac == 1)
+                return av[0][0] ? 0 : 1; /* one argument: true when non-null */
         if (ac == 2) {
                 /* POSIX argument-count rules */
                 if (!strcmp(av[0], "!"))
