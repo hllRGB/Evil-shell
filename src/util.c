@@ -233,28 +233,32 @@ void sv_init(strvec* nonnull sv)
         sv->elems_in_arena = 0;
 }
 
-void sv_push(strvec* nonnull sv, char* nonnull s)
+void sv_reserve(strvec* nonnull sv, size_t extra)
 {
         /* keep one trailing NULL slot so the vector doubles as a C array */
-        if (sv->len + 1 >= sv->cap) {
-                size_t nc = sv->cap ? sv->cap * 2 : 8;
-                if (sv->a) {
-                        char* nullable* nonnull nv = arena_alloc(sv->a, nc * sizeof(char*));
-                        if (sv->v && sv->len)
-                                memcpy(nv, sv->v, sv->len * sizeof(char*));
-                        sv->v = nv;
-                } else {
-                        sv->v = xrealloc(sv->v, nc * sizeof(char*));
-                }
-                sv->cap = nc;
+        size_t need = sv->len + extra + 1;
+        if (need <= sv->cap)
+                return;
+        size_t nc = sv->cap ? sv->cap * 2 : 8;
+        while (nc < need)
+                nc *= 2;
+        if (sv->a) {
+                char* nullable* nonnull nv = arena_alloc(sv->a, nc * sizeof(char*));
+                if (sv->v && sv->len)
+                        memcpy(nv, sv->v, sv->len * sizeof(char*));
+                sv->v = nv;
+        } else {
+                sv->v = xrealloc(sv->v, nc * sizeof(char*));
         }
-        sv->v[sv->len++] = s;
-        sv->v[sv->len] = NULL;
+        sv->cap = nc;
 }
 
-void sv_push_owned(strvec* nonnull sv, char* nonnull s)
+void sv_push(strvec* nonnull sv, char* nonnull s)
 {
-        sv_push(sv, s);
+        if (sv->len + 1 >= sv->cap)
+                sv_reserve(sv, 1);
+        sv->v[sv->len++] = s;
+        sv->v[sv->len] = NULL;
 }
 
 void sv_free(strvec* nonnull sv)

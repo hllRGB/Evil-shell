@@ -19,6 +19,7 @@ typedef struct xfield {
         size_t len;
         size_t cap;
         int has_quoted;
+        int has_glob;
 } xfield;
 
 typedef struct xfields {
@@ -72,6 +73,20 @@ static void xf_grow(xfields* nonnull x, xfield* nonnull f, size_t need)
         f->cap = nc;
 }
 
+/* conservative glob-magic test: '(' covers extglob forms */
+static int glob_candidate_char(unsigned char c)
+{
+        return c == '*' || c == '?' || c == '[' || c == '(';
+}
+
+static int has_glob_candidate(const char* nonnull s, size_t n)
+{
+        for (size_t i = 0; i < n; i++)
+                if (glob_candidate_char((unsigned char)s[i]))
+                        return 1;
+        return 0;
+}
+
 static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
 {
         if (!s || !*s)
@@ -87,26 +102,8 @@ static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
         f->s[f->len] = '\0';
         if (quoted)
                 f->has_quoted = 1;
-}
-
-/* append n bytes with their quote mask in one go */
-static void xf_putn(xfields* nonnull x, const char* nonnull s, const unsigned char* nonnull q, size_t n)
-{
-        if (n == 0)
-                return;
-        if (x->len == 0)
-                xf_new_field(x);
-        xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(x, f, n);
-        memcpy(f->s + f->len, s, n);
-        memcpy(f->q + f->len, q, n);
-        f->len += n;
-        f->s[f->len] = '\0';
-        for (size_t i = 0; i < n; i++)
-                if (q[i] == 1) {
-                        f->has_quoted = 1;
-                        break;
-                }
+        else if (has_glob_candidate(s, n))
+                f->has_glob = 1;
 }
 
 /* append n bytes that all share one quoting state in one go */
@@ -124,6 +121,8 @@ static void xf_put_run(xfields* nonnull x, const char* nonnull s, size_t n, int 
         f->s[f->len] = '\0';
         if (quoted == 1)
                 f->has_quoted = 1;
+        else if (has_glob_candidate(s, n))
+                f->has_glob = 1;
 }
 
 static void xf_mark_quoted(xfields* nonnull x)
@@ -1951,62 +1950,72 @@ static int ifs_is_ws(char c)
         return c == ' ' || c == '\t' || c == '\n';
 }
 
-static void split_one(shell* nonnull sh, xfield* nonnull f, xfields* nonnull out)
+static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, strvec* nonnull out);
+static char* nonnull out_strndup(arena* nullable a, const char* nonnull s, size_t n);
+
+static void emit_slice(shell* nonnull sh, arena* nullable da, const xfield* nonnull f, size_t off, size_t n,
+                       int has_quoted, int has_glob, int do_glob, strvec* nonnull out)
 {
-        const char* nullable s = f->s;
+        if (do_glob && has_glob && !sh->opts.noglob) {
+                xfield view = {0};
+                view.s = f->s ? f->s + off : NULL;
+                view.q = f->q ? f->q + off : NULL;
+                view.len = n;
+                view.has_quoted = has_quoted;
+                view.has_glob = 1;
+                glob_field(sh, da, &view, out);
+                return;
+        }
+        sv_push(out, out_strndup(da, f->s ? f->s + off : "", n));
+}
+
+static void split_one(shell* nonnull sh, arena* nullable da, const xfield* nonnull f, int do_glob,
+                      const char* nonnull ifs, const unsigned char* nullable ifs_tbl, strvec* nonnull out)
+{
+        const char* nonnull s = f->s;
         size_t len = f->len;
-        const char* nonnull ifs = shell_ifs(sh);
         size_t start = 0;
         int ifsp = 0;
         int emitted = 0;
-
-        /* no unquoted separator: the field itself is the result (move it) */
-        size_t sep = len;
-        for (size_t i = 0; i < len; i++) {
-                if (f->q[i] == 0 && s[i] && strchr(ifs, s[i])) {
-                        sep = i;
-                        break;
-                }
-        }
-        if (sep == len) {
-                if (len == 0 && !f->has_quoted)
-                        return;
-                xf_new_field(out);
-                out->v[out->len - 1] = *f;
-                return;
-        }
+        int tok_quoted = 0;
+        int tok_glob = 0;
 
         for (size_t i = 0; i < len; i++) {
-                if (f->q[i] || !s[i] || !strchr(ifs, s[i]))
+                unsigned char qv = f->q[i];
+                unsigned char c = (unsigned char)s[i];
+                int is_sep = qv == 0 && c && (ifs_tbl ? ifs_tbl[c] != 0 : (c == ' ' || c == '\t' || c == '\n'));
+                if (is_sep) {
+                        if (ifs_is_ws((char)c)) {
+                                if (i > start) {
+                                        emit_slice(sh, da, f, start, i - start, tok_quoted, tok_glob, do_glob, out);
+                                        emitted = 1;
+                                }
+                                start = i + 1;
+                                ifsp = 1;
+                        } else {
+                                if (!ifsp) {
+                                        emit_slice(sh, da, f, start, i - start, tok_quoted, tok_glob, do_glob, out);
+                                        emitted = 1;
+                                }
+                                start = i + 1;
+                                ifsp = 0;
+                        }
+                        tok_quoted = 0;
+                        tok_glob = 0;
                         continue;
-                char c = s[i];
-                if (ifs_is_ws(c)) {
-                        if (i > start) {
-                                xf_new_field(out);
-                                xf_putn(out, s + start, f->q + start, i - start);
-                                emitted = 1;
-                        }
-                        start = i + 1;
-                        ifsp = 1;
-                } else {
-                        if (!ifsp) {
-                                xf_new_field(out);
-                                xf_putn(out, s + start, f->q + start, i - start);
-                                emitted = 1;
-                        }
-                        start = i + 1;
-                        ifsp = 0;
                 }
+                if (qv == 1)
+                        tok_quoted = 1;
+                else if (glob_candidate_char(c))
+                        tok_glob = 1;
         }
         if (start < len) {
-                xf_new_field(out);
-                xf_putn(out, s + start, f->q + start, len - start);
+                emit_slice(sh, da, f, start, len - start, tok_quoted, tok_glob, do_glob, out);
                 emitted = 1;
         }
-        if (!emitted && len == 0 && f->has_quoted) {
-                xf_new_field(out);
-                xf_mark_quoted(out);
-        }
+        if (!emitted && len == 0 && f->has_quoted)
+                emit_slice(sh, da, f, 0, 0, 1, 0, do_glob, out);
+        (void)ifs;
 }
 
 /* is the '[' at open a complete POSIX bracket expression? an unmatched '['
@@ -2423,13 +2432,8 @@ static void glob_failed(shell* nonnull sh, arena* nullable a, const char* nonnul
 
 static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, strvec* nonnull out)
 {
-        if (sh->opts.noglob) {
-                sv_push_owned(out, field_literal(a, f));
-                return;
-        }
-        if (f->len == 0) {
-                /* an empty field is not a pattern (e.g. "$empty") */
-                sv_push_owned(out, field_literal(a, f));
+        if (sh->opts.noglob || f->len == 0 || !f->has_glob) {
+                sv_push(out, field_literal(a, f));
                 return;
         }
         int need_walk = (sh->shopts.extglob && field_has_extglob(f)) ||
@@ -2519,17 +2523,19 @@ static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, 
 static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, strvec* nonnull out)
 {
         arena* nullable da = (out->elems_in_arena && out->a) ? out->a : NULL;
+        int do_glob = (flags & XF_GLOB) != 0;
         if (flags & XF_SPLIT) {
-                xfields split = {0};
-                xfs_init(&split, xf->a);
-                for (size_t i = 0; i < xf->len; i++)
-                        split_one(sh, &xf->v[i], &split);
-                for (size_t i = 0; i < split.len; i++) {
-                        if (flags & XF_GLOB)
-                                glob_field(sh, da, &split.v[i], out);
-                        else
-                                sv_push_owned(out, field_literal(da, &split.v[i]));
+                const char* nonnull ifs = shell_ifs(sh);
+                unsigned char ifs_tbl[256];
+                const unsigned char* nullable tbl = NULL;
+                if (!(ifs[0] == ' ' && ifs[1] == '\t' && ifs[2] == '\n' && ifs[3] == '\0')) {
+                        memset(ifs_tbl, 0, sizeof(ifs_tbl));
+                        for (const char* nonnull p = ifs; *p; p++)
+                                ifs_tbl[(unsigned char)*p] = 1;
+                        tbl = ifs_tbl;
                 }
+                for (size_t i = 0; i < xf->len; i++)
+                        split_one(sh, da, &xf->v[i], do_glob, ifs, tbl, out);
                 return;
         }
 
@@ -2539,19 +2545,13 @@ static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, str
                 if (f->len == 0 && !f->has_quoted)
                         continue;
                 any = 1;
-                if (flags & XF_GLOB)
+                if (do_glob && f->has_glob && !sh->opts.noglob)
                         glob_field(sh, da, f, out);
                 else
-                        sv_push_owned(out, field_literal(da, f));
+                        sv_push(out, field_literal(da, f));
         }
-        if (!any) {
-                if (flags & XF_GLOB) {
-                        xfield empty = {0};
-                        glob_field(sh, da, &empty, out);
-                } else {
-                        sv_push_owned(out, out_strdup(da, ""));
-                }
-        }
+        if (!any)
+                sv_push(out, out_strdup(da, ""));
 }
 
 static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, const char* nonnull text, int flags,
@@ -2786,6 +2786,18 @@ void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec
                         arena_restore(&sh->ec.xf_arena, cp);
                 }
                 return;
+        }
+        const word_part* nonnull fp = w->parts;
+        if (!fp->next && fp->type == WE_LITERAL && fp->u.lit.len > 0) {
+                int quoted = fp->quoted;
+                int tilde = !quoted && (flags & XF_TILDE) && fp->u.lit.text[0] == '~';
+                int maybe_glob = !quoted && (flags & XF_GLOB) &&
+                                 has_glob_candidate(fp->u.lit.text, fp->u.lit.len);
+                if (!tilde && !maybe_glob) {
+                        arena* nullable da = (out->elems_in_arena && out->a) ? out->a : NULL;
+                        sv_push(out, out_strndup(da, fp->u.lit.text, fp->u.lit.len));
+                        return;
+                }
         }
         arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
         xfields xf;

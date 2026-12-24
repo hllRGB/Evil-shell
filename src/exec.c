@@ -2511,11 +2511,11 @@ static void run_err_trap(shell* nonnull sh)
 
 /* ================= dispatch ================= */
 
-static int run_command_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv, int bypass_functions)
+static int run_command_argv_bi(shell* nonnull sh, int argc, char* nullable* nonnull argv, int bypass_functions,
+                               const builtin* nullable bi)
 {
         if (argc == 0)
                 return 0;
-        const builtin* nullable bi = find_builtin(sh, argv[0]);
         if (bi && bi->special)
                 return bi->fn(sh, argc, argv);
         if (!bypass_functions) {
@@ -2526,6 +2526,13 @@ static int run_command_argv(shell* nonnull sh, int argc, char* nullable* nonnull
         if (bi)
                 return bi->fn(sh, argc, argv);
         return exec_external(sh, argv);
+}
+
+static int run_command_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv, int bypass_functions)
+{
+        if (argc == 0)
+                return 0;
+        return run_command_argv_bi(sh, argc, argv, bypass_functions, find_builtin(sh, argv[0]));
 }
 
 int sh_run_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv, int bypass_functions)
@@ -2583,9 +2590,10 @@ static void run_debug_trap(shell* nonnull sh, int line)
 
 static int exec_simple(shell* nonnull sh, command* nonnull c);
 
-static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* nonnull argv, redirect* nullable redirs)
+static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* nonnull argv, redirect* nullable redirs,
+                               const builtin* nullable bi)
 {
-        int is_exec = argc > 0 && !strcmp(argv[0], "exec");
+        int is_exec = argc > 0 && argv[0][0] == 'e' && !strcmp(argv[0], "exec");
         redir_save sv = {0};
         int saved = 0;
         if (apply_redirects(sh, redirs, &sv) < 0) {
@@ -2602,7 +2610,7 @@ static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* non
                 save_stack_push(&sv);
                 saved = 1;
         }
-        int st = run_command_argv(sh, argc, argv, 0);
+        int st = run_command_argv_bi(sh, argc, argv, 0, bi);
         if (saved) {
                 save_stack_restore(&sv);
         } else if (sv.v) {
@@ -2655,11 +2663,23 @@ static void set_pipestatus(shell* nonnull sh, const int* nonnull sts, int n)
 {
         var* nonnull v = hot_var_get(sh->scope, &hv_pipestatus, "PIPESTATUS");
         char buf[32];
-        /* the common repeat case: same single status, keep the array as is */
+        /* common case: one-element array, update the string in place */
         if (n == 1 && (v->attrs & V_ARRAY) && !(v->attrs & (V_ASSOC | V_READONLY)) &&
-            v->array_len == 1 && !v->sparse && v->array[0] &&
-            strcmp(v->array[0], status_text(buf, sts[0])) == 0)
+            v->array_len == 1 && !v->sparse && v->array[0]) {
+                const char* nonnull ns = status_text(buf, sts[0]);
+                char* nonnull old = v->array[0];
+                if (strcmp(old, ns) == 0)
+                        return;
+                size_t nl = strlen(ns);
+                if (nl <= strlen(old)) {
+                        memcpy(old, ns, nl + 1);
+                } else {
+                        v->array[0] = xstrdup(ns);
+                        free(old);
+                }
+                v->assigned = 1;
                 return;
+        }
         if (v->attrs & V_ARRAY) {
                 var_array_clear(v);
         } else if (v->attrs & V_ASSOC) {
@@ -3160,8 +3180,13 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         st = 1;
                         break;
                 }
-                free(lv->value);
-                lv->value = xstrdup(words.v[i]);
+                size_t nl = strlen(words.v[i]);
+                if (lv->value && strlen(lv->value) >= nl)
+                        memcpy(lv->value, words.v[i], nl + 1);
+                else {
+                        free(lv->value);
+                        lv->value = xstrdup(words.v[i]);
+                }
                 if (!c->u.for_cmd.body)
                         continue;
                 int save_ld5 = sh->nest.loop;
@@ -4023,7 +4048,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                         var* nullable v = var_find(sh->scope, ai->name);
                         ai->allow_ro = !(v && (v->attrs & V_READONLY));
                 }
-                st = exec_argv_redirected(sh, (int)words.len, words.v, redirs);
+                st = exec_argv_redirected(sh, (int)words.len, words.v, redirs, bi);
                 for (array_item* nullable ai = arrays; ai; ai = ai->next)
                         if (ai->after_command)
                                 arr_st |= apply_array_item(sh, ai, NULL);
