@@ -3891,10 +3891,15 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
         run_debug_trap(sh, c->line);
+        char* nullable words_small[8];
         strvec words;
         sv_init(&words);
         words.a = sh_scratch_arena(sh);
         words.elems_in_arena = words.a != NULL;
+        if (words.a) {
+                words.v = words_small;
+                words.cap = sizeof(words_small) / sizeof(words_small[0]);
+        }
         redirect* nullable redirs = c->redirs;
         assign_item *nullable assigns = NULL, *nullable *nonnull atail = &assigns;
         array_item *nullable arrays = NULL, *nullable *nonnull artail = &arrays;
@@ -4088,8 +4093,13 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         /* $_ is the last argument, or empty for an assignment-only command */
         const char* nonnull na = words.len ? words.v[words.len - 1] : "";
         if (!sh->lc.arg || strcmp(sh->lc.arg, na)) {
-                free(sh->lc.arg);
-                sh->lc.arg = xstrdup(na);
+                size_t nl = strlen(na);
+                if (sh->lc.arg && strlen(sh->lc.arg) >= nl)
+                        memcpy(sh->lc.arg, na, nl + 1);
+                else {
+                        free(sh->lc.arg);
+                        sh->lc.arg = xstrdup(na);
+                }
         }
         {
                 var* nonnull uv = hot_var_get(sh->scope, &hv_underscore, "_");

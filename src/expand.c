@@ -166,8 +166,42 @@ static size_t itoa_buf(char* nonnull buf, intmax_t v)
 
 static const char* nonnull shell_ifs(shell* nonnull sh)
 {
-        const char* nullable v = var_get_str(sh->scope, "IFS");
-        return v ? v : " \t\n";
+        /* cache the binding; in-place value changes keep the same var* */
+        static var_scope* cached_scope;
+        static var* cached_v;
+        static unsigned long cached_gen;
+        static int cached;
+        var_scope* nonnull scope = sh->scope;
+        if (!cached || cached_scope != scope || cached_gen != var_generation()) {
+                cached_v = var_find(scope, "IFS");
+                cached_scope = scope;
+                cached_gen = var_generation();
+                cached = 1;
+        }
+        var* nullable v = cached_v;
+        if (v && !(v->attrs & (V_NAMEREF | V_ARRAY | V_ASSOC)))
+                return v->value ? v->value : " \t\n";
+        const char* nullable s = var_get_str(scope, "IFS");
+        return s ? s : " \t\n";
+}
+
+static int default_ifs(const char* nonnull ifs)
+{
+        return ifs[0] == ' ' && ifs[1] == '\t' && ifs[2] == '\n' && ifs[3] == '\0';
+}
+
+static int value_has_ifs(const char* nonnull s, size_t n, const char* nonnull ifs)
+{
+        if (default_ifs(ifs)) {
+                for (size_t i = 0; i < n; i++)
+                        if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n')
+                                return 1;
+                return 0;
+        }
+        for (size_t i = 0; i < n; i++)
+                if (s[i] && strchr(ifs, (int)(unsigned char)s[i]))
+                        return 1;
+        return 0;
 }
 
 /* every byte a single-byte character: the multibyte helpers degenerate */
@@ -1023,6 +1057,39 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
 }
 
 /* ================= parameter expansion ================= */
+
+/* fast lookup for a plain scalar $name or ${name} with no operators.
+ * Special/dynamic names, arrays, namerefs and unset vars fall back to the
+ * full parameter path. */
+static int plain_scalar_lookup(shell* nonnull sh, const word_part* nonnull part, const char** nonnull out)
+{
+        if (!part->u.param.name || !part->u.param.name[0] || part->u.param.sub ||
+            part->u.param.length || part->u.param.indirect || part->u.param.op_start < part->u.param.len)
+                return 0;
+        const char* nonnull name = part->u.param.name;
+        unsigned char c0 = (unsigned char)name[0];
+        int alpha0 = (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_';
+        if (!alpha0)
+                return 0;
+        for (const char* nonnull q = name + 1; *q; q++) {
+                unsigned char c = (unsigned char)*q;
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
+                        return 0;
+        }
+        if (c0 == '_' && name[1] == '\0')
+                return 0;
+        if (c0 >= 'A' && c0 <= 'Z') {
+                if (!strcmp(name, "LINENO") || !strcmp(name, "BASHOPTS") || !strcmp(name, "SHELLOPTS") ||
+                    !strcmp(name, "RANDOM") || !strcmp(name, "SECONDS") || !strcmp(name, "BASH_ARGC") ||
+                    !strcmp(name, "BASH_ARGV"))
+                        return 0;
+        }
+        var* nullable v = var_find_raw(sh->scope, name);
+        if (!v || (v->attrs & (V_NAMEREF | V_ARRAY | V_ASSOC)) || !v->value)
+                return 0;
+        *out = v->value;
+        return 1;
+}
 
 static void check_nounset(expctx* nonnull e, const char* nonnull name, const char* nullable inner, size_t n,
                           size_t op_start, pval* nonnull v, int at, int star);
@@ -1886,6 +1953,13 @@ static void expand_param_part(expctx* nonnull e, const word_part* nonnull part)
                 sh_expand_error(e->sh, 1, "bad substitution: ${}");
         if (!part->u.param.name || !part->u.param.name[0])
                 sh_expand_error(e->sh, 1, "bad substitution: ${%s}", part->u.param.text);
+        const char* nullable sval = NULL;
+        if (plain_scalar_lookup(e->sh, part, &sval)) {
+                xf_puts(e->xf, sval, e->in_dq);
+                if (e->in_dq)
+                        xf_mark_quoted(e->xf);
+                return;
+        }
         pref r;
         memset(&r, 0, sizeof(r));
         if (part->u.param.name)
@@ -2769,6 +2843,79 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
         }
 }
 
+#define SW_MAX_PARTS 16
+
+typedef struct {
+        const char* nonnull p;
+        size_t n;
+} sw_piece;
+
+/* concatenated literals and plain scalar parameters that produce a single
+ * literal field: build it once in the output arena, skipping xfields */
+static int expand_simple_word_fast(shell* nonnull sh, const word* nonnull w, int flags, strvec* nonnull out)
+{
+        sw_piece pieces[SW_MAX_PARTS];
+        size_t np = 0;
+        size_t total = 0;
+        const char* nullable ifs = NULL;
+        int need_ifs = (flags & XF_SPLIT) != 0;
+        int do_glob = (flags & XF_GLOB) && !sh->opts.noglob;
+
+        for (const word_part* nullable p = w->parts; p; p = p->next) {
+                const char* s;
+                size_t n;
+                if (p->type == WE_LITERAL) {
+                        s = p->u.lit.text;
+                        n = p->u.lit.len;
+                        if (!p->quoted) {
+                                if ((flags & XF_TILDE) && n > 0 && s[0] == '~')
+                                        return 0;
+                                if (do_glob && has_glob_candidate(s, n))
+                                        return 0;
+                        }
+                } else if (p->type == WE_PARAM) {
+                        const char* val = NULL;
+                        if (!plain_scalar_lookup(sh, p, &val))
+                                return 0;
+                        s = val;
+                        n = strlen(val);
+                        if (!p->quoted) {
+                                if (do_glob && has_glob_candidate(s, n))
+                                        return 0;
+                                if (need_ifs && n > 0) {
+                                        if (!ifs)
+                                                ifs = shell_ifs(sh);
+                                        if (value_has_ifs(s, n, ifs))
+                                                return 0;
+                                }
+                        }
+                } else {
+                        return 0;
+                }
+                if (n == 0)
+                        continue;
+                if (np == SW_MAX_PARTS)
+                        return 0;
+                pieces[np].p = s;
+                pieces[np].n = n;
+                np++;
+                total += n;
+        }
+        if (np == 0)
+                return 0;
+
+        arena* nullable da = (out->elems_in_arena && out->a) ? out->a : NULL;
+        char* nonnull res = da ? arena_alloc(da, total + 1) : xmalloc(total + 1);
+        size_t k = 0;
+        for (size_t i = 0; i < np; i++) {
+                memcpy(res + k, pieces[i].p, pieces[i].n);
+                k += pieces[i].n;
+        }
+        res[k] = '\0';
+        sv_push(out, res);
+        return 1;
+}
+
 void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec* nonnull out)
 {
         if (!w)
@@ -2799,6 +2946,8 @@ void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec
                         return;
                 }
         }
+        if (expand_simple_word_fast(sh, w, flags, out))
+                return;
         arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
         xfields xf;
         xfs_init(&xf, &sh->ec.xf_arena);

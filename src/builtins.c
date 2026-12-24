@@ -4296,11 +4296,41 @@ static const builtin* nullable find_builtin_raw(const char* nonnull name)
         return NULL;
 }
 
+#define BI_CACHE_N 32
+#define BI_CACHE_NAME 32
+
+typedef struct {
+        char name[BI_CACHE_NAME];
+        const builtin* nullable bi;
+} bi_cache_ent;
+
+static bi_cache_ent bi_cache[BI_CACHE_N];
+
+static const builtin* nullable find_builtin_cached(const char* nonnull name)
+{
+        unsigned char c0 = (unsigned char)name[0];
+        if (!c0)
+                return NULL;
+        unsigned char c1 = (unsigned char)name[1];
+        bi_cache_ent* nonnull e = &bi_cache[(c0 * 33u + c1) & (BI_CACHE_N - 1)];
+        if (e->bi && strcmp(e->name, name) == 0)
+                return e->bi;
+        const builtin* nullable bi = find_builtin_raw(name);
+        if (bi) {
+                size_t n = strlen(name);
+                if (n < BI_CACHE_NAME) {
+                        memcpy(e->name, name, n + 1);
+                        e->bi = bi;
+                }
+        }
+        return bi;
+}
+
 const builtin* nullable find_builtin(const shell* nonnull sh, const char* nonnull name)
 {
         if (is_disabled(sh, name))
                 return NULL;
-        return find_builtin_raw(name);
+        return find_builtin_cached(name);
 }
 
 void shopt_all(const shell* nonnull sh, strvec* nonnull out)
