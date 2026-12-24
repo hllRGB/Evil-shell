@@ -11,80 +11,65 @@
 
 /* ================= xfields ================= */
 
-#define XF_INLINE 64
+#define XF_INIT_CAP 32
 
 typedef struct xfield {
-        char* nullable buf; /* heap backing when heap: s = buf, q = buf + cap */
         char* nullable s;
         unsigned char* nullable q;
         size_t len;
         size_t cap;
         int has_quoted;
-        int heap; /* buf owns the storage; otherwise small/qsmall do */
-        char small[XF_INLINE];
-        unsigned char qsmall[XF_INLINE];
 } xfield;
 
 typedef struct xfields {
         xfield* nullable v;
         size_t len;
         size_t cap;
+        arena* nonnull a;
 } xfields;
 
-static void xf_field_init(xfield* nonnull f)
+static arena* nonnull xf_arena(shell* nonnull sh)
 {
-        memset(f, 0, sizeof(*f));
+        return &sh->ec.xf_arena;
 }
 
-static void xfs_init(xfields* nonnull x)
+static void xfs_init(xfields* nonnull x, arena* nonnull a)
 {
-        memset(x, 0, sizeof(*x));
+        x->v = NULL;
+        x->len = 0;
+        x->cap = 0;
+        x->a = a;
 }
 
 static void xf_new_field(xfields* nonnull x)
 {
         if (x->len == x->cap) {
-                x->cap = x->cap ? x->cap * 2 : 4;
-                x->v = xrealloc(x->v, x->cap * sizeof(*x->v));
-                /* fields with inline storage point into themselves: rebase */
-                for (size_t i = 0; i < x->len; i++)
-                        if (!x->v[i].heap && x->v[i].s) {
-                                x->v[i].s = x->v[i].small;
-                                x->v[i].q = x->v[i].qsmall;
-                        }
+                size_t nc = x->cap ? x->cap * 2 : 4;
+                xfield* nullable nv = arena_alloc(x->a, nc * sizeof(*nv));
+                if (x->len)
+                        memcpy(nv, x->v, x->len * sizeof(*nv));
+                x->v = nv;
+                x->cap = nc;
         }
-        xf_field_init(&x->v[x->len++]);
+        memset(&x->v[x->len++], 0, sizeof(xfield));
 }
 
-static void xf_grow(xfield* nonnull f, size_t need)
+static void xf_grow(xfields* nonnull x, xfield* nonnull f, size_t need)
 {
         if (f->len + need + 1 <= f->cap)
                 return;
-        size_t nc = f->cap ? f->cap : XF_INLINE;
+        size_t nc = f->cap ? f->cap * 2 : XF_INIT_CAP;
         while (nc < f->len + need + 1)
                 nc *= 2;
-        if (!f->heap && nc <= XF_INLINE) { /* stays on the struct */
-                f->cap = nc;
-                f->s = f->small;
-                f->q = f->qsmall;
-                return;
-        }
-        char* nonnull nb = xrealloc(f->heap ? f->buf : NULL, nc * 2);
-        char* nonnull nq = nb + nc;
+        char* nonnull ns = arena_alloc(x->a, nc * 2);
+        unsigned char* nonnull nq = (unsigned char*)(ns + nc);
         if (f->len) {
-                if (f->heap) {
-                        /* s stays at nb; only the q half moves */
-                        memmove(nq, nb + f->cap, f->len);
-                } else {
-                        memcpy(nb, f->small, f->len);
-                        memcpy(nq, f->qsmall, f->len);
-                }
+                memcpy(ns, f->s, f->len);
+                memcpy(nq, f->q, f->len);
         }
-        f->buf = nb;
-        f->s = nb;
-        f->q = (unsigned char*)nq;
+        f->s = ns;
+        f->q = nq;
         f->cap = nc;
-        f->heap = 1;
 }
 
 static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
@@ -95,7 +80,7 @@ static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
         size_t n = strlen(s);
-        xf_grow(f, n);
+        xf_grow(x, f, n);
         memcpy(f->s + f->len, s, n);
         memset(f->q + f->len, quoted ? 1 : 0, n);
         f->len += n;
@@ -112,7 +97,7 @@ static void xf_putn(xfields* nonnull x, const char* nonnull s, const unsigned ch
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, n);
+        xf_grow(x, f, n);
         memcpy(f->s + f->len, s, n);
         memcpy(f->q + f->len, q, n);
         f->len += n;
@@ -132,7 +117,7 @@ static void xf_put_run(xfields* nonnull x, const char* nonnull s, size_t n, int 
         if (x->len == 0)
                 xf_new_field(x);
         xfield* nonnull f = &x->v[x->len - 1];
-        xf_grow(f, n);
+        xf_grow(x, f, n);
         memcpy(f->s + f->len, s, n);
         memset(f->q + f->len, quoted, n); /* 2 = glob-active literal */
         f->len += n;
@@ -155,11 +140,8 @@ static void xf_break(xfields* nonnull x)
 
 static void xf_free(xfields* nonnull x)
 {
-        for (size_t i = 0; i < x->len; i++)
-                if (x->v[i].heap)
-                        free(x->v[i].buf);
-        free(x->v);
-        xfs_init(x);
+        /* all storage lives in the expansion arena, reclaimed by arena_restore */
+        xfs_init(x, x->a);
 }
 
 /* ================= small helpers ================= */
@@ -237,18 +219,8 @@ static char* nonnull join_vals(char* nonnull* nullable v, size_t n, const char* 
 
 static char* nonnull join_vals_all(xfields* nonnull x)
 {
-        if (x->len == 1) {
-                /* single field: hand its buffer over instead of copying */
-                xfield* nonnull f = &x->v[0];
-                if (!f->s)
-                        return xstrdup("");
-                if (!f->heap)
-                        return xstrndup(f->s, f->len);
-                char* nonnull r = f->buf;
-                f->buf = f->s = NULL;
-                f->q = NULL;
-                return r;
-        }
+        if (x->len == 1 && !x->v[0].s)
+                return xstrdup("");
         strbuf b;
         sb_init(&b);
         for (size_t i = 0; i < x->len; i++) {
@@ -1999,15 +1971,7 @@ static void split_one(shell* nonnull sh, xfield* nonnull f, xfields* nonnull out
                 if (len == 0 && !f->has_quoted)
                         return;
                 xf_new_field(out);
-                xfield* nonnull nf = &out->v[out->len - 1];
-                *nf = *f;
-                if (!f->heap && f->s) { /* inline storage: rebind to the new home */
-                        memcpy(nf->small, f->small, f->len + 1);
-                        memcpy(nf->qsmall, f->qsmall, f->len);
-                        nf->s = nf->small;
-                        nf->q = nf->qsmall;
-                }
-                memset(f, 0, sizeof(*f));
+                out->v[out->len - 1] = *f;
                 return;
         }
 
@@ -2087,12 +2051,29 @@ static int has_glob_chars(xfield* nonnull f)
         return 0;
 }
 
-static char* nonnull field_literal(xfield* nonnull f)
+/* delivery arena: NULL means the caller owns heap strings */
+static char* nonnull out_strdup(arena* nullable a, const char* nonnull s)
 {
-        return xstrndup(f->s ? f->s : "", f->len);
+        return a ? arena_strdup(a, s) : xstrdup(s);
 }
 
-static char* nonnull make_glob_pattern(xfield* nonnull f)
+static char* nonnull out_strndup(arena* nullable a, const char* nonnull s, size_t n)
+{
+        return a ? arena_strndup(a, s, n) : xstrndup(s, n);
+}
+
+static void out_strfree(arena* nullable a, void* nullable p)
+{
+        if (!a)
+                free(p);
+}
+
+static char* nonnull field_literal(arena* nullable a, xfield* nonnull f)
+{
+        return out_strndup(a, f->s ? f->s : "", f->len);
+}
+
+static char* nonnull make_glob_pattern(arena* nullable a, xfield* nonnull f)
 {
         strbuf b;
         sb_init(&b);
@@ -2106,7 +2087,9 @@ static char* nonnull make_glob_pattern(xfield* nonnull f)
                         sb_putc(&b, c);
                 }
         }
-        return sb_finish(&b);
+        char* nonnull r = a ? arena_strndup(a, b.s ? b.s : "", b.len) : sb_finish(&b);
+        sb_free(&b);
+        return r;
 }
 
 static int field_has_extglob(const xfield* nonnull f)
@@ -2119,8 +2102,8 @@ static int field_has_extglob(const xfield* nonnull f)
 }
 
 /* recursive pathname expansion with our own pattern matcher (extglob) */
-static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigned char* nonnull q,
-                      const char* nonnull dir, strvec* nonnull out, int depth);
+static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable pat,
+                      const unsigned char* nonnull q, const char* nonnull dir, strvec* nonnull out, int depth);
 
 /* GLOBIGNORE: colon-separated pattern list. Setting it (even to an empty
  * value) also turns on dot matching, like bash. */
@@ -2188,7 +2171,7 @@ static int globignore_ok(shell* nonnull sh, const char* nonnull name, const char
 }
 
 /* drop ignored matches in out[from..] */
-static void globignore_filter(shell* nonnull sh, strvec* nonnull out, size_t from)
+static void globignore_filter(shell* nonnull sh, arena* nullable a, strvec* nonnull out, size_t from)
 {
         const char* nullable gi = var_get_str(sh->scope, "GLOBIGNORE");
         if (!gi || !*gi)
@@ -2198,7 +2181,7 @@ static void globignore_filter(shell* nonnull sh, strvec* nonnull out, size_t fro
                 if (globignore_ok(sh, out->v[i], gi))
                         out->v[w++] = out->v[i];
                 else
-                        free(out->v[i]);
+                        out_strfree(a, out->v[i]);
         }
         out->len = w;
         if (out->v)
@@ -2215,19 +2198,25 @@ static int glob_dir_entry_ok(shell* nonnull sh, const char* nonnull nm)
 }
 
 /* path in DIR for entry NM ("/x" for the root) */
-static char* nonnull glob_join(const char* nonnull dir, const char* nonnull nm, int slash)
+static char* nonnull glob_join(arena* nullable a, const char* nonnull dir, const char* nonnull nm, int slash)
 {
-        strbuf b;
-        sb_init(&b);
+        size_t dl = strlen(dir), nl = strlen(nm);
+        int sep = *dir && strcmp(dir, "/") != 0;
+        size_t len = dl + (sep ? 1 : 0) + nl + (slash ? 1 : 0);
+        char* nonnull r = a ? arena_alloc(a, len + 1) : xmalloc(len + 1);
+        size_t k = 0;
         if (*dir) {
-                sb_puts(&b, dir);
-                if (strcmp(dir, "/"))
-                        sb_putc(&b, '/');
+                memcpy(r, dir, dl);
+                k = dl;
+                if (sep)
+                        r[k++] = '/';
         }
-        sb_puts(&b, nm);
+        memcpy(r + k, nm, nl);
+        k += nl;
         if (slash)
-                sb_putc(&b, '/');
-        return sb_finish(&b);
+                r[k++] = '/';
+        r[k] = '\0';
+        return r;
 }
 
 /* recurse into real (non-symlink) directories */
@@ -2240,17 +2229,22 @@ static int glob_recurse_ok(const char* nonnull path)
 }
 
 /* ** as the last component: DIR itself (as DIR/) and everything below */
-static void globstar_all(shell* nonnull sh, const char* nonnull dir, strvec* nonnull out, int depth, int include_self)
+static void globstar_all(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                         strvec* nonnull out, int depth, int include_self)
 {
         if (depth > 32)
                 return;
+        arena* nullable ta = a ? xf_arena(sh) : NULL;
         if (include_self && *dir) {
-                strbuf b;
-                sb_init(&b);
-                sb_puts(&b, dir);
-                if (strcmp(dir, "/"))
-                        sb_putc(&b, '/');
-                sv_push_owned(out, sb_finish(&b));
+                size_t dl = strlen(dir);
+                int sep = strcmp(dir, "/") != 0;
+                size_t len = dl + (sep ? 1 : 0);
+                char* nonnull r = a ? arena_alloc(a, len + 1) : xmalloc(len + 1);
+                memcpy(r, dir, dl);
+                if (sep)
+                        r[dl] = '/';
+                r[len] = '\0';
+                sv_push_owned(out, r);
         }
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d)
@@ -2259,22 +2253,23 @@ static void globstar_all(shell* nonnull sh, const char* nonnull dir, strvec* non
         while ((de = readdir(d))) {
                 if (!glob_dir_entry_ok(sh, de->d_name))
                         continue;
-                char* nonnull full = glob_join(dir, de->d_name, 0);
-                sv_push(out, xstrdup(full));
+                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
+                sv_push_owned(out, out_strdup(a, full));
                 if (glob_recurse_ok(full))
-                        globstar_all(sh, full, out, depth + 1, 0);
-                free(full);
+                        globstar_all(sh, a, full, out, depth + 1, 0);
+                out_strfree(ta, full);
         }
         closedir(d);
 }
 
 /* ** followed by more pattern: try the rest here and in every subdir */
-static void globstar_walk(shell* nonnull sh, const char* nonnull dir, const char* nonnull rest,
+static void globstar_walk(shell* nonnull sh, arena* nullable a, const char* nonnull dir, const char* nonnull rest,
                           const unsigned char* nonnull rq, strvec* nonnull out, int depth)
 {
         if (depth > 32)
                 return;
-        glob_walk(sh, rest, rq, dir, out, depth + 1);
+        arena* nullable ta = a ? xf_arena(sh) : NULL;
+        glob_walk(sh, a, rest, rq, dir, out, depth + 1);
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d)
                 return;
@@ -2282,19 +2277,20 @@ static void globstar_walk(shell* nonnull sh, const char* nonnull dir, const char
         while ((de = readdir(d))) {
                 if (!glob_dir_entry_ok(sh, de->d_name))
                         continue;
-                char* nonnull full = glob_join(dir, de->d_name, 0);
+                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
                 if (glob_recurse_ok(full))
-                        globstar_walk(sh, full, rest, rq, out, depth + 1);
-                free(full);
+                        globstar_walk(sh, a, full, rest, rq, out, depth + 1);
+                out_strfree(ta, full);
         }
         closedir(d);
 }
 
 /* recursive ** with a trailing slash: every directory below DIR */
-static void globstar_dirs(shell* nonnull sh, const char* nonnull dir, strvec* nonnull out, int depth)
+static void globstar_dirs(shell* nonnull sh, arena* nullable a, const char* nonnull dir, strvec* nonnull out, int depth)
 {
         if (depth > 32)
                 return;
+        arena* nullable ta = a ? xf_arena(sh) : NULL;
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d)
                 return;
@@ -2302,53 +2298,54 @@ static void globstar_dirs(shell* nonnull sh, const char* nonnull dir, strvec* no
         while ((de = readdir(d))) {
                 if (!glob_dir_entry_ok(sh, de->d_name))
                         continue;
-                char* nonnull full = glob_join(dir, de->d_name, 0);
+                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
                 struct stat st;
                 /* symlinked directories are listed but not entered */
                 if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
-                        char* nonnull sl = glob_join(dir, de->d_name, 1);
+                        char* nonnull sl = glob_join(a, dir, de->d_name, 1);
                         sv_push_owned(out, sl);
                         if (glob_recurse_ok(full))
-                                globstar_dirs(sh, full, out, depth + 1);
+                                globstar_dirs(sh, a, full, out, depth + 1);
                 }
-                free(full);
+                out_strfree(ta, full);
         }
         closedir(d);
 }
 
-static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigned char* nonnull q, const char* nonnull dir,
-                      strvec* nonnull out, int depth)
+static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable pat,
+                      const unsigned char* nonnull q, const char* nonnull dir, strvec* nonnull out, int depth)
 {
         if (!pat || depth > 32)
                 return;
+        arena* nullable ta = a ? xf_arena(sh) : NULL;
         const char* nullable slash = strchr(pat, '/');
         size_t clen = slash ? (size_t)(slash - pat) : strlen(pat);
         if (clen == 0) {
                 if (slash)
-                        glob_walk(sh, slash + 1, q + 1, "/", out, depth + 1);
+                        glob_walk(sh, a, slash + 1, q + 1, "/", out, depth + 1);
                 return;
         }
         if (clen == 2 && sh->shopts.globstar && !strncmp(pat, "**", 2)) {
                 /* recursive ** component */
                 if (!slash) {
-                        globstar_all(sh, dir, out, depth, 1);
+                        globstar_all(sh, a, dir, out, depth, 1);
                 } else if (slash[1] == 0) {
-                        globstar_dirs(sh, dir, out, depth);
+                        globstar_dirs(sh, a, dir, out, depth);
                 } else {
-                        globstar_walk(sh, dir, slash + 1, q + clen + 1, out, depth);
+                        globstar_walk(sh, a, dir, slash + 1, q + clen + 1, out, depth);
                 }
                 return;
         }
         const char* nullable rest = slash ? slash + 1 : NULL;
-        char* nonnull comp = xstrndup(pat, clen);
-        unsigned char* nonnull cq = xmalloc(clen + 1);
+        char* nonnull comp = out_strndup(ta, pat, clen);
+        unsigned char* nonnull cq = ta ? arena_alloc(ta, clen + 1) : xmalloc(clen + 1);
         memcpy(cq, q, clen);
         cq[clen] = 0;
 
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d) {
-                free(comp);
-                free(cq);
+                out_strfree(ta, comp);
+                out_strfree(ta, cq);
                 return;
         }
         struct dirent* nullable de;
@@ -2377,38 +2374,40 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
                                 }
                 int m;
                 if (sh->shopts.nocaseglob && magic) {
-                        char* nonnull lc = xstrdup(comp);
-                        char* nonnull ln = xstrdup(nm);
+                        char* nonnull lc = out_strdup(ta, comp);
+                        char* nonnull ln = out_strdup(ta, nm);
                         for (char* nonnull z = lc; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
                         for (char* nonnull z = ln; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
                         m = sh->shopts.extglob ? sh_match_extglob(lc, cq, ln)
                                                : sh_match(lc, cq, ln);
-                        free(lc);
-                        free(ln);
+                        out_strfree(ta, lc);
+                        out_strfree(ta, ln);
                 } else {
                         m = sh->shopts.extglob ? sh_match_extglob(comp, cq, nm)
                                                : sh_match(comp, cq, nm);
                 }
                 if (!m)
                         continue;
-                char* nonnull full = glob_join(dir, nm, 0);
+                char* nonnull full = glob_join(ta, dir, nm, 0);
                 if (rest) {
                         struct stat st;
                         if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
-                                glob_walk(sh, rest, q + clen + 1, full, out, depth + 1);
-                        free(full);
+                                glob_walk(sh, a, rest, q + clen + 1, full, out, depth + 1);
+                        out_strfree(ta, full);
                 } else {
-                        sv_push_owned(out, full);
+                        sv_push_owned(out, out_strdup(a, full));
+                        out_strfree(ta, full);
                 }
         }
         closedir(d);
-        free(comp);
-        free(cq);
+        out_strfree(ta, comp);
+        out_strfree(ta, cq);
 }
 
-static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonnull f, strvec* nonnull out)
+static void glob_failed(shell* nonnull sh, arena* nullable a, const char* nonnull pat,
+                        xfield* nonnull f, strvec* nonnull out)
 {
         if (sh->shopts.failglob) {
                 warnx_("no match: %s", pat);
@@ -2417,19 +2416,19 @@ static void glob_failed(shell* nonnull sh, const char* nonnull pat, xfield* nonn
         } else if (sh->shopts.nullglob) {
                 /* nothing */
         } else {
-                sv_push_owned(out, field_literal(f));
+                sv_push_owned(out, field_literal(a, f));
         }
 }
 
-static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out)
+static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, strvec* nonnull out)
 {
         if (sh->opts.noglob) {
-                sv_push_owned(out, field_literal(f));
+                sv_push_owned(out, field_literal(a, f));
                 return;
         }
         if (f->len == 0) {
                 /* an empty field is not a pattern (e.g. "$empty") */
-                sv_push_owned(out, field_literal(f));
+                sv_push_owned(out, field_literal(a, f));
                 return;
         }
         int need_walk = (sh->shopts.extglob && field_has_extglob(f)) ||
@@ -2446,27 +2445,29 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
                                 f->q[i] = 0;
                 strvec res;
                 sv_init(&res);
-                glob_walk(sh, f->s, f->q, "", &res, 0);
+                res.a = a;
+                res.elems_in_arena = a != NULL;
+                glob_walk(sh, a, f->s, f->q, "", &res, 0);
                 if (res.len)
                         qsort(res.v, res.len, sizeof(char*), str_ptr_cmp);
-                globignore_filter(sh, &res, 0);
+                globignore_filter(sh, a, &res, 0);
                 if (res.len == 0) {
-                        char* nonnull lit = field_literal(f);
-                        glob_failed(sh, lit, f, out);
-                        free(lit);
-                        free(res.v);
+                        char* nonnull lit = field_literal(a, f);
+                        glob_failed(sh, a, lit, f, out);
+                        out_strfree(a, lit);
                 } else {
                         for (size_t i = 0; i < res.len; i++)
                                 sv_push_owned(out, res.v[i]);
-                        free(res.v);
+                        res.len = 0; /* elements transferred to out */
                 }
+                sv_free(&res);
                 return;
         }
         if (!has_glob_chars(f)) {
-                sv_push_owned(out, field_literal(f));
+                sv_push_owned(out, field_literal(a, f));
                 return;
         }
-        char* nonnull pat = make_glob_pattern(f);
+        char* nonnull pat = make_glob_pattern(a, f);
         glob_t g;
         memset(&g, 0, sizeof(g));
         int flags = 0;
@@ -2477,6 +2478,8 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
         int r = glob(pat, flags, NULL, &g);
         strvec res;
         sv_init(&res);
+        res.a = a;
+        res.elems_in_arena = a != NULL;
         if (r == 0) {
                 for (size_t i = 0; i < g.gl_pathc; i++) {
                         const char* nonnull p = g.gl_pathv[i];
@@ -2490,63 +2493,64 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
                                 if (l >= 3 && !strcmp(p + l - 3, "/.."))
                                         continue;
                         }
-                        sv_push(&res, xstrdup(p));
+                        sv_push_owned(&res, out_strdup(a, p));
                 }
                 globfree(&g);
         }
-        globignore_filter(sh, &res, 0);
+        globignore_filter(sh, a, &res, 0);
         if (r != 0 || res.len == 0) {
                 if (r == 0 || r == GLOB_NOMATCH) {
-                        glob_failed(sh, pat, f, out);
+                        glob_failed(sh, a, pat, f, out);
                 } else {
-                        sv_push_owned(out, field_literal(f));
+                        sv_push_owned(out, field_literal(a, f));
                 }
         } else {
                 for (size_t i = 0; i < res.len; i++)
                         sv_push_owned(out, res.v[i]);
+                res.len = 0; /* elements transferred to out */
         }
-        free(res.v);
-        free(pat);
+        sv_free(&res);
+        out_strfree(a, pat);
 }
 
 /* ================= public API ================= */
 
 static void finish_fields(shell* nonnull sh, xfields* nonnull xf, int flags, strvec* nonnull out)
 {
-        xfields split = {0};
+        arena* nullable da = (out->elems_in_arena && out->a) ? out->a : NULL;
         if (flags & XF_SPLIT) {
+                xfields split = {0};
+                xfs_init(&split, xf->a);
                 for (size_t i = 0; i < xf->len; i++)
                         split_one(sh, &xf->v[i], &split);
-        } else {
-                int any = 0;
-                for (size_t i = 0; i < xf->len; i++) {
-                        xfield* nonnull f = &xf->v[i];
-                        if (f->len == 0 && !f->has_quoted)
-                                continue;
-                        any = 1;
-                        if (flags & XF_GLOB) {
-                                glob_field(sh, f, out);
-                        } else {
-                                sv_push_owned(out, field_literal(f));
-                        }
-                }
-                if (!any) {
-                        if (flags & XF_GLOB) {
-                                xfield empty = {0};
-                                glob_field(sh, &empty, out);
-                        } else {
-                                sv_push(out, xstrdup(""));
-                        }
+                for (size_t i = 0; i < split.len; i++) {
+                        if (flags & XF_GLOB)
+                                glob_field(sh, da, &split.v[i], out);
+                        else
+                                sv_push_owned(out, field_literal(da, &split.v[i]));
                 }
                 return;
         }
-        for (size_t i = 0; i < split.len; i++) {
+
+        int any = 0;
+        for (size_t i = 0; i < xf->len; i++) {
+                xfield* nonnull f = &xf->v[i];
+                if (f->len == 0 && !f->has_quoted)
+                        continue;
+                any = 1;
                 if (flags & XF_GLOB)
-                        glob_field(sh, &split.v[i], out);
+                        glob_field(sh, da, f, out);
                 else
-                        sv_push_owned(out, field_literal(&split.v[i]));
+                        sv_push_owned(out, field_literal(da, f));
         }
-        xf_free(&split);
+        if (!any) {
+                if (flags & XF_GLOB) {
+                        xfield empty = {0};
+                        glob_field(sh, da, &empty, out);
+                } else {
+                        sv_push_owned(out, out_strdup(da, ""));
+                }
+        }
 }
 
 static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, const char* nonnull text, int flags,
@@ -2771,15 +2775,20 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
         if (!w->parts) {
                 /* no IR: only an explicit empty word still yields a field */
                 if (w->explicit_empty) {
-                        xfields xf = {0};
+                        arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
+                        xfields xf;
+                        xfs_init(&xf, &sh->ec.xf_arena);
                         xf_new_field(&xf);
                         xf_mark_quoted(&xf);
                         finish_fields(sh, &xf, flags, out);
                         xf_free(&xf);
+                        arena_restore(&sh->ec.xf_arena, cp);
                 }
                 return;
         }
-        xfields xf = {0};
+        arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
+        xfields xf;
+        xfs_init(&xf, &sh->ec.xf_arena);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         if (w->explicit_empty) {
@@ -2792,6 +2801,7 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
         }
         finish_fields(sh, &xf, flags, out);
         xf_free(&xf);
+        arena_restore(&sh->ec.xf_arena, cp);
 }
 
 char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
@@ -2827,11 +2837,14 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
                         return r;
                 }
         }
-        xfields xf = {0};
+        arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
+        xfields xf;
+        xfs_init(&xf, &sh->ec.xf_arena);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = join_vals_all(&xf);
         xf_free(&xf);
+        arena_restore(&sh->ec.xf_arena, cp);
         return r;
 }
 
@@ -2929,11 +2942,14 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
                 *qmask = q;
                 return r;
         }
-        xfields xf = {0};
+        arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
+        xfields xf;
+        xfs_init(&xf, &sh->ec.xf_arena);
         expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
         expand_parts(&e, w->parts);
         char* nonnull r = pattern_from_xfields(&xf, qmask);
         xf_free(&xf);
+        arena_restore(&sh->ec.xf_arena, cp);
         return r;
 }
 

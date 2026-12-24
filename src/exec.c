@@ -1189,6 +1189,7 @@ static char* nullable expand_redirect_target(shell* nonnull sh, word* nonnull w,
         strvec v;
         sv_init(&v);
         v.a = sh_scratch_arena(sh);
+        v.elems_in_arena = v.a != NULL;
         int flags = XF_TILDE;
         if (split)
                 flags |= XF_SPLIT | XF_GLOB;
@@ -1439,6 +1440,8 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                 case REDIR_HERESTR: {
                         strvec v;
                         sv_init(&v);
+                        v.a = sh_scratch_arena(sh);
+                        v.elems_in_arena = v.a != NULL;
                         expand_word_ir(sh, r->target, XF_TILDE, &v);
                         strbuf b;
                         sb_init(&b);
@@ -3070,6 +3073,8 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
         }
         strvec words;
         sv_init(&words);
+        words.a = sh_scratch_arena(sh);
+        words.elems_in_arena = words.a != NULL;
         if (c->u.for_cmd.has_in) {
                 for (word_list* nullable w = c->u.for_cmd.words; w; w = w->next)
                         expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
@@ -3174,6 +3179,8 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
 {
         strvec wv;
         sv_init(&wv);
+        wv.a = sh_scratch_arena(sh);
+        wv.elems_in_arena = wv.a != NULL;
         expand_word_ir(sh, c->u.case_cmd.word, XF_TILDE, &wv);
         /* multiple words (e.g. $@) are joined with spaces (bash) */
         strbuf subj;
@@ -3566,8 +3573,11 @@ int exec_command(shell* nonnull sh, command* nullable c)
          * commands reuse it and must leave the restore to this frame */
         int scratch_outer = sh->ec.scratch_depth == 0;
         arena_checkpoint scratch_cp = {0};
-        if (scratch_outer)
+        arena_checkpoint xf_cp = {0};
+        if (scratch_outer) {
                 scratch_cp = arena_save(&sh->ec.scratch);
+                xf_cp = arena_save(&sh->ec.xf_arena);
+        }
         exn_frame f;
         exn_push(sh, &f);
         sh->ec.scratch_depth++;
@@ -3582,14 +3592,18 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 sh->nest.exec = f.exec_depth;
                 sh->ts.in_err_trap = f.in_err_trap;
                 sh->ec.scratch_depth = f.arena_depth;
-                if (f.arena_depth == 0)
+                if (f.arena_depth == 0) {
                         scratch_restore(sh, scratch_cp);
+                        arena_restore(&sh->ec.xf_arena, xf_cp);
+                }
                 sh->xs.exn = f.prev;
                 rethrow(sh);
         }
         sh->ec.scratch_depth--;
-        if (scratch_outer)
+        if (scratch_outer) {
                 scratch_restore(sh, scratch_cp);
+                arena_restore(&sh->ec.xf_arena, xf_cp);
+        }
         sh->xs.exn = f.prev;
         int check = c->type != CMD_ANDOR && c->type != CMD_LIST &&
                     c->type != CMD_NEGATE;
@@ -3837,6 +3851,17 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
 
 /* ================= simple command ================= */
 
+static void sv_push_take(strvec* nonnull sv, char* nonnull s)
+{
+        if (sv->a) {
+                char* nonnull r = arena_strdup(sv->a, s);
+                free(s);
+                sv_push_owned(sv, r);
+        } else {
+                sv_push_owned(sv, s);
+        }
+}
+
 static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
@@ -3844,6 +3869,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         strvec words;
         sv_init(&words);
         words.a = sh_scratch_arena(sh);
+        words.elems_in_arena = words.a != NULL;
         redirect* nullable redirs = c->redirs;
         assign_item *nullable assigns = NULL, *nullable *nonnull atail = &assigns;
         array_item *nullable arrays = NULL, *nullable *nonnull artail = &arrays;
@@ -3866,7 +3892,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                         if (c->assign_ok) {
                                 /* let the declaration builtin see the name so
                                  * attributes (-a/-A/...) are applied first */
-                                sv_push(&words, xstrdup(ai->name));
+                                sv_push_take(&words, xstrdup(ai->name));
                         }
                         continue;
                 }
@@ -3886,7 +3912,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                                 sb_init(&b);
                                 sb_putn(&b, w->text, (size_t)(eq - w->text) + 1);
                                 sb_puts(&b, rhs);
-                                sv_push_owned(&words, sb_finish(&b));
+                                sv_push_take(&words, sb_finish(&b));
                                 free(rhs);
                                 continue;
                         }
@@ -4885,6 +4911,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->hooks.run_ast_capture = run_ast_capture;
         stinit(&sh->ar.main);
         stinit(&sh->ec.scratch);
+        stinit_size(&sh->ec.xf_arena, 512);
         sh->shopts.globskipdots = 1; /* bash default */
         sh->opts.braceexpand = 1;    /* bash default */
         sh->opts.hashall = 1;        /* bash default */

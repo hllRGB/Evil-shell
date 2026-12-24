@@ -147,6 +147,9 @@ typedef struct exec_ctx {
          * exec_command() checkpoints it, nested calls share it */
         arena scratch;
         int scratch_depth;
+        /* temp scratch for one word expansion: checkpointed per expansion,
+         * reused across words and reclaimed at the outermost command */
+        arena xf_arena;
 } exec_ctx;
 
 /* a child that was reaped; `wait PID' can be repeated */

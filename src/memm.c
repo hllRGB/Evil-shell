@@ -38,10 +38,15 @@ nodiscard static STBLOCK_T* nonnull stnewblk(size_t size)
 // ----------------------------------------------------------------------------------------------------
 
 /* initialize an embedded arena (the caller owns the STAREA_T storage) */
+void stinit_size(STAREA_T* nonnull area, size_t size)
+{
+        area->lastblock = area->blocks = stnewblk(size);
+        area->flush_size = size;
+}
+
 void stinit(STAREA_T* nonnull area)
 {
-        area->lastblock = area->blocks = stnewblk(STALLOC_BLOCK_SIZE);
-        area->flush_size = STALLOC_BLOCK_SIZE;
+        stinit_size(area, STALLOC_BLOCK_SIZE);
 }
 
 /* release every block an embedded arena owns and leave it empty.
@@ -93,13 +98,17 @@ nodiscard STCHECKPOINT_T stcheckpoint(STAREA_T* nonnull area)
 
 void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp)
 {
+        STBLOCK_T* nonnull old = area->lastblock;
         area->lastblock = cp.blk;
         area->lastblock->top = cp.ptr;
-        /* blocks after the checkpoint are empty again (top == body), which
-         * is what stalloc's reuse check relies on */
+        if (old == cp.blk)
+                return;
+        /* blocks after old are already empty from an earlier rewind/flush */
         auto theblock = area->lastblock->next;
         while (theblock) {
                 theblock->top = theblock->body;
+                if (theblock == old)
+                        break;
                 theblock = theblock->next;
         }
 }

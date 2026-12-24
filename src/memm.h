@@ -27,6 +27,7 @@ typedef struct stcp_str {
 
 /* embedded-arena lifecycle: init allocates the first block, clear frees it */
 void stinit(STAREA_T* nonnull area);
+void stinit_size(STAREA_T* nonnull area, size_t size);
 void stclear(STAREA_T* nonnull area);
 nodiscard void* nonnull stalloc(STAREA_T* nonnull area, size_t size);
 void stflush(STAREA_T* nonnull area);

@@ -229,6 +229,7 @@ void sv_init(strvec* nonnull sv)
         sv->len = 0;
         sv->cap = 0;
         sv->a = NULL;
+        sv->elems_in_arena = 0;
 }
 
 void sv_push(strvec* nonnull sv, char* nonnull s)
@@ -257,8 +258,9 @@ void sv_push_owned(strvec* nonnull sv, char* nonnull s)
 
 void sv_free(strvec* nonnull sv)
 {
-        for (size_t i = 0; i < sv->len; i++)
-                free(sv->v[i]);
+        if (!sv->elems_in_arena)
+                for (size_t i = 0; i < sv->len; i++)
+                        free(sv->v[i]);
         if (!sv->a)
                 free(sv->v);
         sv_init(sv);
