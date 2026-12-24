@@ -2083,7 +2083,10 @@ int bi_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         /* -p: use the standard utility PATH */
         char dbuf[256];
-        size_t dl = confstr(_CS_PATH, dbuf, sizeof(dbuf));
+        size_t dl = 0;
+#ifdef _CS_PATH
+        dl = confstr(_CS_PATH, dbuf, sizeof(dbuf));
+#endif
         char* nullable save_path = NULL;
         if (p_mode) {
                 var* nullable pv = var_find(sh->scope, "PATH");
@@ -2200,7 +2203,8 @@ static int type_print_all(shell* nonnull sh, const char* nonnull name, int t_mod
         }
         const char* nullable pe = var_get_str(sh->scope, "PATH");
         char* nonnull copy = xstrdup(pe ? pe : "");
-        for (char* nullable dir = strtok(copy, ":"); dir; dir = strtok(NULL, ":")) {
+        char* nullable tok = NULL;
+        for (char* nullable dir = strtok_r(copy, ":", &tok); dir; dir = strtok_r(NULL, ":", &tok)) {
                 if (!*dir)
                         dir = ".";
                 strbuf b;

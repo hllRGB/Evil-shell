@@ -2414,8 +2414,13 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
                 sv_push_owned(out, field_literal(f));
                 return;
         }
-        if ((sh->shopts.extglob && field_has_extglob(f)) || sh->shopts.nocaseglob ||
-            sh->shopts.globstar) {
+        int need_walk = (sh->shopts.extglob && field_has_extglob(f)) ||
+                        sh->shopts.nocaseglob || sh->shopts.globstar;
+#ifndef GLOB_PERIOD
+        if (sh->shopts.dotglob || globignore_set(sh))
+                need_walk = 1;
+#endif
+        if (need_walk) {
                 /* the walker only knows 0/1: literal source text is
                  * glob-active, i.e. unquoted */
                 for (size_t i = 0; i < f->len; i++)
@@ -2447,8 +2452,10 @@ static void glob_field(shell* nonnull sh, xfield* nonnull f, strvec* nonnull out
         glob_t g;
         memset(&g, 0, sizeof(g));
         int flags = 0;
+#ifdef GLOB_PERIOD
         if (sh->shopts.dotglob || globignore_set(sh))
                 flags |= GLOB_PERIOD;
+#endif
         int r = glob(pat, flags, NULL, &g);
         strvec res;
         sv_init(&res);
