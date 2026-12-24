@@ -218,7 +218,7 @@ static void reap_children(shell* nonnull sh)
 }
 
 /* render one redirection back to text */
-static void render_redirect(strbuf* nonnull b, redirect* nonnull r)
+static void render_redirect(strbuf* nonnull b, const redirect* nonnull r)
 {
         if (r->fd >= 0)
                 sb_printf(b, "%d", r->fd);
@@ -269,20 +269,20 @@ static void cmd_sep(strbuf* nonnull b)
                 sb_putc(b, ' ');
 }
 
-static void cmd_render(strbuf* nonnull b, command* nullable c)
+static void cmd_render(strbuf* nonnull b, const command* nullable c)
 {
         if (!c)
                 return;
         switch (c->type) {
         case CMD_SIMPLE:
-                for (elem* nullable e = c->u.simple.elems; e; e = e->next) {
+                for (const elem* nullable e = c->u.simple.elems; e; e = e->next) {
                         cmd_sep(b);
                         if (e->type == ELEM_WORD)
                                 sb_puts(b, e->u.w->text);
                         else
                                 sb_printf(b, "%s=(...)", e->u.arr.name);
                 }
-                for (redirect* nullable r = c->redirs; r; r = r->next) {
+                for (const redirect* nullable r = c->redirs; r; r = r->next) {
                         cmd_sep(b);
                         render_redirect(b, r);
                 }
@@ -374,7 +374,7 @@ static void cmd_render(strbuf* nonnull b, command* nullable c)
         }
 }
 
-static char* nonnull command_to_text(command* nullable c)
+static char* nonnull command_to_text(const command* nullable c)
 {
         strbuf b;
         sb_init(&b);
@@ -384,7 +384,7 @@ static char* nonnull command_to_text(command* nullable c)
 
 /* resolve a job spec: %N, %+, %-, %%, %?string, %string (the % is
  * optional). Returns NULL if nothing matches. */
-job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec)
+job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec)
 {
         if (!spec)
                 return NULL;
@@ -416,7 +416,7 @@ job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec)
 }
 
 /* %N: N counts from the oldest job, like bash */
-job* nullable sh_job_by_number(shell* nonnull sh, int n)
+job* nullable sh_job_by_number(const shell* nonnull sh, int n)
 {
         int total = 0;
         for (job* nullable j = sh->js.jobs; j; j = j->next)
@@ -430,7 +430,7 @@ job* nullable sh_job_by_number(shell* nonnull sh, int n)
 }
 
 /* the %N of a job: N counts from the oldest job, like bash */
-int sh_job_number(shell* nonnull sh, job* nonnull target)
+int sh_job_number(const shell* nonnull sh, const job* nonnull target)
 {
         int total = 0, at = -1, k = 0;
         for (job* nullable j = sh->js.jobs; j; j = j->next, k++) {
@@ -449,9 +449,9 @@ static void add_job(shell* nonnull sh, pid_t pid, command* nullable c)
         if (j->pgid < 0)
                 j->pgid = pid;
         /* prefer the source text captured at parse time */
-        j->cmd = !c ? xstrdup("")
+        j->cmd = !c            ? xstrdup("")
                  : c->src_text ? xstrdup(c->src_text)
-                                : command_to_text(c);
+                               : command_to_text(c);
         j->next = sh->js.jobs;
         sh->js.jobs = j;
 }
@@ -744,7 +744,7 @@ void sh_hash_clear(shell* nonnull sh)
         }
 }
 
-hashed_cmd* nullable sh_hash_list(shell* nonnull sh)
+hashed_cmd* nullable sh_hash_list(const shell* nonnull sh)
 {
         return sh->cmds.hashed;
 }
@@ -1678,7 +1678,7 @@ int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* n
 }
 
 /* names a restricted shell refuses to assign or unset (bash) */
-int sh_restricted_name(shell* nonnull sh, const char* nonnull name)
+int sh_restricted_name(const shell* nonnull sh, const char* nonnull name)
 {
         if (!sh->opts.restricted)
                 return 0;
@@ -1935,7 +1935,7 @@ static void free_array_items(array_item* nullable a)
 
 /* ================= functions ================= */
 
-func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name)
+func_entry* nullable sh_find_function(const shell* nonnull sh, const char* nonnull name)
 {
         for (func_entry* nullable f = sh->cmds.functions; f; f = f->next)
                 if (!strcmp(f->name, name))
@@ -2379,7 +2379,7 @@ void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
 }
 
 /* function depth at which SIG's trap was set (-1 if none) */
-int sh_trap_set_depth(shell* nonnull sh, int sig)
+int sh_trap_set_depth(const shell* nonnull sh, int sig)
 {
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].sig == sig)
@@ -2387,7 +2387,7 @@ int sh_trap_set_depth(shell* nonnull sh, int sig)
         return -1;
 }
 
-const char* nullable sh_get_trap(shell* nonnull sh, int sig)
+const char* nullable sh_get_trap(const shell* nonnull sh, int sig)
 {
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].sig == sig && !sh->ts.traps[i].reset)
@@ -4129,7 +4129,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
         close(fds[1]);
         strbuf b;
         sb_init(&b);
-        char buf[4096];
+        char buf[8192];
         for (;;) {
                 ssize_t n = read(fds[0], buf, sizeof(buf));
                 if (n < 0 && errno == EINTR)
@@ -4564,7 +4564,7 @@ int sh_run_top(shell* nonnull sh, const char* nonnull text, int resume_top_level
  * stack to the parser buffer */
 typedef struct reader_ctx {
         shell* nonnull sh;
-        input_source* nullable limit;
+        const input_source* nullable limit;
         strbuf chunk;
         int eof;
 } reader_ctx;
@@ -4730,7 +4730,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
 }
 
 /* Read and run commands from the input stack until LIMIT is reached. */
-int sh_run_input(shell* nonnull sh, input_source* nullable limit)
+int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
 {
         reader_ctx rc = {.sh = sh, .limit = limit};
         sb_init(&rc.chunk);
@@ -5064,7 +5064,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         }
 }
 
-char* nonnull sh_command_to_text(command* nullable c)
+char* nonnull sh_command_to_text(const command* nullable c)
 {
         return command_to_text(c);
 }

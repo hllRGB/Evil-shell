@@ -38,8 +38,8 @@ typedef struct strvec {
         char* nullable* nullable v;
         size_t len;
         size_t cap;
-        arena* nullable a;       /* scratch arena: the v array is not freed */
-        int elems_in_arena;      /* element strings live in the arena */
+        arena* nullable a;  /* scratch arena: the v array is not freed */
+        int elems_in_arena; /* element strings live in the arena */
 } strvec;
 
 void sv_init(strvec* nonnull sv);

@@ -37,13 +37,11 @@ void input_push_fd(input_source * nullable * nonnull stack, int fd);
 void input_pop(input_source * nullable * nonnull stack);
 /* free the whole stack */
 
-
 /* Append the next line (including its newline, if any) to OUT.
  * Returns the number of bytes appended, or -1 at end of input.
  * With a non-NULL LIMIT, never reads from LIMIT or below it. */
 ssize_t input_getline_until(input_source * nullable * nonnull stack,
-                            input_source* nullable limit, strbuf* nonnull out);
-
+                            const input_source* nullable limit, strbuf* nonnull out);
 
 /* Give unconsumed buffered bytes back to every seekable fd source.
  * Call before running a command that may read the same fd. */

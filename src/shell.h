@@ -23,7 +23,7 @@ typedef struct exn_frame {
         jmp_buf jb;
         struct exn_frame* nullable prev;
         int redir_depth; /* active redirect saves to unwind on catch */
-        int exec_depth; /* exec nesting at frame entry */
+        int exec_depth;  /* exec nesting at frame entry */
         int arena_depth; /* command-arena depth at frame entry */
         int in_err_trap;
 } exn_frame;
@@ -118,7 +118,7 @@ typedef struct trap_state {
         int in_err_trap; /* running the ERR trap: no recursion, errexit applies */
         volatile sig_atomic_t last_signal;
         volatile sig_atomic_t sigchld; /* a child died: reap at the next boundary */
-        int exit_trap_armed; /* caught fatal signals to run EXIT trap */
+        int exit_trap_armed;           /* caught fatal signals to run EXIT trap */
         int in_exit_trap;
         int exit_trap_status; /* status that triggered the EXIT trap */
 } trap_state;
@@ -131,9 +131,9 @@ typedef struct parser_state {
         int mode_c;                   /* -c: command string */
         int mode_s;                   /* -s / stdin input */
         int script_mode;              /* running a script file (not -c/stdin) */
-        int current_line;  /* line of the command being executed */
-        int last_cmd_line; /* line of the last command that ran */
-        int trap_lineno;   /* $LINENO inside a trap: the triggering line */
+        int current_line;             /* line of the command being executed */
+        int last_cmd_line;            /* line of the last command that ran */
+        int trap_lineno;              /* $LINENO inside a trap: the triggering line */
 } parser_state;
 
 /* per-command execution context: resources owned by the running command */

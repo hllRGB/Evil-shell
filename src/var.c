@@ -75,7 +75,7 @@ static void sparse_rehash(var_sparse* nonnull sp, size_t ncap)
         sp->used = sp->count;
 }
 
-static sparse_node* nullable sparse_find(var* nonnull v, intmax_t idx)
+static sparse_node* nullable sparse_find(const var* nonnull v, intmax_t idx)
 {
         var_sparse* nullable sp = v->sparse;
         if (!sp || !sp->cap)
@@ -244,7 +244,7 @@ static void sparse_flush(var* nonnull v)
         sp->dirty = 0;
 }
 
-char* nullable var_array_get(var* nonnull v, intmax_t idx)
+char* nullable var_array_get(const var* nonnull v, intmax_t idx)
 {
         if (idx < 0)
                 idx += var_array_max(v) + 1;
@@ -285,7 +285,7 @@ void var_array_clear(var* nonnull v)
         v->sparse = NULL;
 }
 
-intmax_t var_array_max(var* nonnull v)
+intmax_t var_array_max(const var* nonnull v)
 {
         intmax_t m = v->array_len ? (intmax_t)v->array_len - 1 : -1;
         if (v->sparse && v->sparse->max_idx > m)
@@ -293,7 +293,7 @@ intmax_t var_array_max(var* nonnull v)
         return m;
 }
 
-size_t var_array_count(var* nonnull v)
+size_t var_array_count(const var* nonnull v)
 {
         size_t n = 0;
         for (size_t i = 0; i < v->array_len; i++)
@@ -377,7 +377,7 @@ void scope_free(var_scope* nullable s)
 /* find NAME in one scope; HH is hash_str(NAME), computed once by the caller
  * so a scope-chain walk does not re-hash at every level */
 static var* nullable var_find_local_hashed(var_scope* nullable s, const char* nonnull name,
-                                          unsigned long hh)
+                                           unsigned long hh)
 {
         if (!s)
                 return NULL;
@@ -696,7 +696,7 @@ static void assoc_hash_rebuild(var* nonnull v)
                 v->assoc_hash[assoc_hash_slot(v, v->assoc[i].key)] = i + 1;
 }
 
-char* nullable var_assoc_get(var* nonnull v, const char* nonnull key)
+char* nullable var_assoc_get(const var* nonnull v, const char* nonnull key)
 {
         if (v->assoc_hash) {
                 size_t i = assoc_hash_slot(v, key);

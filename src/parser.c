@@ -2037,7 +2037,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
                         p->al.casepat = 0; /* the clause body is normal code */
-                        advance(p);           /* closing ) */
+                        advance(p);        /* closing ) */
                         break;
                 }
                 perror_tok(p, &p->tok, "expected `|' or `)' in case pattern");
@@ -2992,7 +2992,7 @@ static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
 /* parse a list under SP's error target; 0 when an exception was caught.
  * The setjmp lives in this frame so SP stays defined after a longjmp. */
 static int parse_list_catch(parser* nonnull sp, const stopset* nullable ss,
-                           command * nullable * nonnull out)
+                            command * nullable * nonnull out)
 {
         if (setjmp(sp->jb) == 0) {
                 *out = parse_list(sp, ss);
@@ -3800,7 +3800,7 @@ void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*n
 
 /* setjmp in its own frame: P and OK stay defined after a longjmp */
 static word* nullable compile_word_catch(parser* nonnull p, const char* nonnull text, size_t len, int flags,
-                                        int* nonnull ok)
+                                         int* nonnull ok)
 {
         if (setjmp(p->jb) == 0) {
                 *ok = 1;
@@ -3847,7 +3847,7 @@ command* nullable parse_script(parser* nonnull p)
         return c;
 }
 
-const char* nonnull parser_error(parser* nonnull p)
+const char* nonnull parser_error(const parser* nonnull p)
 {
         return p->err.msg[0] ? p->err.msg : "syntax error";
 }

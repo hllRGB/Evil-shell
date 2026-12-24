@@ -56,7 +56,7 @@ typedef struct var {
         size_t* nullable assoc_hash; /* key -> index+1, open addressing */
         size_t assoc_hcap;
         int attrs;
-        int assigned;     /* array/assoc got a compound assignment */
+        int assigned;       /* array/assoc got a compound assignment */
         unsigned long id;   /* unique per var, guards stale pointers */
         unsigned long hash; /* hash_str(name): compare before strcmp */
         struct var* nullable next;
@@ -98,12 +98,12 @@ char* nullable var_get_str(var_scope* nullable s, const char* nonnull name);
 int var_is_set(var_scope* nullable s, const char* nonnull name);
 
 void var_array_set(var* nonnull v, size_t idx, const char* nonnull val);
-char* nullable var_array_get(var* nonnull v, intmax_t idx);
+char* nullable var_array_get(const var* nonnull v, intmax_t idx);
 void var_array_unset(var* nonnull v, intmax_t idx);
 /* drop every element (dense prefix and sparse tail) */
 void var_array_clear(var* nonnull v);
-intmax_t var_array_max(var* nonnull v);
-size_t var_array_count(var* nonnull v);
+intmax_t var_array_max(const var* nonnull v);
+size_t var_array_count(const var* nonnull v);
 
 /* iterate set elements in ascending index order */
 typedef struct var_array_iter {
@@ -115,7 +115,7 @@ void var_array_iter_init(var_array_iter* nonnull it, var* nonnull v);
 int var_array_iter_next(var_array_iter* nonnull it, intmax_t* nonnull idx,
                         char* nonnull* nonnull val);
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val);
-char* nullable var_assoc_get(var* nonnull v, const char* nonnull key);
+char* nullable var_assoc_get(const var* nonnull v, const char* nonnull key);
 /* remove every element (attributes are kept) */
 void var_assoc_clear(var* nonnull v);
 /* remove one element by key */

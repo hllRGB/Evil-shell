@@ -79,7 +79,7 @@ static ssize_t fd_getline(input_source* nonnull s, strbuf* nonnull out)
 }
 
 ssize_t input_getline_until(input_source * nullable * nonnull stack,
-                            input_source* nullable limit, strbuf* nonnull out)
+                            const input_source* nullable limit, strbuf* nonnull out)
 {
         for (;;) {
                 input_source* nullable s = *stack;

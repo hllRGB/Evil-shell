@@ -1090,7 +1090,7 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 /* state-only options live in one list but two namespaces: `set -o history'
  * and `shopt history' must not see each other's entries */
 static int* nullable extra_opt_ptr_kind(shell* nonnull sh, const char* nonnull name, int kind,
-                                       int create)
+                                        int create)
 {
         for (extra_opt* nullable e = sh->extra_opts; e; e = e->next)
                 if (e->kind == kind && !strcmp(e->name, name))
@@ -1479,7 +1479,7 @@ static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
 }
 
 /* bash remembers the status of already-reaped children */
-int sh_reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st)
+int sh_reaped_lookup(const shell* nonnull sh, pid_t pid, int* nonnull st)
 {
         for (int i = 0; i < sh->js.nreaped; i++)
                 if (sh->js.reaped[i].pid == pid) {
@@ -1714,7 +1714,8 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         const char* nullable nm = signal_display_name(k, nbuf, sizeof(nbuf));
                                         if (!nm)
                                                 continue;
-                                        fputs(first ? "" : " ", stdout); fputs(nm, stdout);
+                                        fputs(first ? "" : " ", stdout);
+                                        fputs(nm, stdout);
                                         first = 0;
                                 }
                                 putchar(10);
@@ -1833,7 +1834,7 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= getopts ================= */
 
-getopts_state sh_getopts_save(shell* nonnull sh)
+getopts_state sh_getopts_save(const shell* nonnull sh)
 {
         return sh->getopts;
 }
@@ -3279,7 +3280,6 @@ int bi_source(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= directories ================= */
 
-
 static char* nonnull dirs_entry(shell* nonnull sh, const char* nonnull path, int long_form)
 {
         if (!long_form) {
@@ -3751,7 +3751,7 @@ STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
 STUB(bi_history, "history: history not supported")
 STUB(bi_bind, "bind: line editing not supported")
-static int is_disabled(shell* nonnull sh, const char* nonnull name)
+static int is_disabled(const shell* nonnull sh, const char* nonnull name)
 {
         for (size_t i = 0; i < sh->cmds.disabled.len; i++)
                 if (!strcmp(sh->cmds.disabled.v[i], name))
@@ -4296,17 +4296,17 @@ static const builtin* nullable find_builtin_raw(const char* nonnull name)
         return NULL;
 }
 
-const builtin* nullable find_builtin(shell* nonnull sh, const char* nonnull name)
+const builtin* nullable find_builtin(const shell* nonnull sh, const char* nonnull name)
 {
         if (is_disabled(sh, name))
                 return NULL;
         return find_builtin_raw(name);
 }
 
-void shopt_all(shell* nonnull sh, strvec* nonnull out)
+void shopt_all(const shell* nonnull sh, strvec* nonnull out)
 {
         for (size_t k = 0; k < sizeof(shopt_defs) / sizeof(shopt_defs[0]); k++)
-                if (*(int*)((char*)&sh->shopts + shopt_defs[k].offset))
+                if (*(const int*)((const char*)&sh->shopts + shopt_defs[k].offset))
                         sv_push(out, xstrdup(shopt_defs[k].name));
         for (extra_opt* nullable e = sh->extra_opts; e; e = e->next)
                 if (e->kind == 0 && e->on)

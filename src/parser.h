@@ -95,7 +95,7 @@ typedef struct token {
         size_t start;
         size_t end;
         int line;
-        int quoted;          /* WORD contains quote or backslash */
+        int quoted;             /* WORD contains quote or backslash */
         sub_ref* nullable subs; /* scanned substitutions inside text */
         size_t nsubs;
 } token;
@@ -129,10 +129,10 @@ typedef struct heredoc_state {
         size_t n, cap;
         char* nonnull* nullable bodies;
         size_t bn, bcap;
-        size_t taken;    /* bodies handed to the parser */
-        int expect;      /* the next word is a heredoc delimiter */
-        int strip;       /* <<- */
-        int incomplete;  /* a body hit end of input: more may come */
+        size_t taken;   /* bodies handed to the parser */
+        int expect;     /* the next word is a heredoc delimiter */
+        int strip;      /* <<- */
+        int incomplete; /* a body hit end of input: more may come */
 } heredoc_state;
 
 typedef struct lexer {
@@ -144,7 +144,7 @@ typedef struct lexer {
         int line;
         size_t line_pos;
 
-        heredoc_state hd;    /* pending delimiters and gathered bodies */
+        heredoc_state hd; /* pending delimiters and gathered bodies */
 
         int funsub_mode;     /* inside \${ command; }: leading '}' is its own word */
         int no_comment;      /* inside [[ ]]: '#' is an ordinary word char */
@@ -169,7 +169,7 @@ typedef struct lexer {
  * Owned by the outermost parse and shared with all nested parsers; the
  * token refs index into it so each substitution is parsed exactly once. */
 typedef struct sub_table {
-        command* nullable* nullable v;
+        command * nullable * nullable v;
         size_t n, cap;
 } sub_table;
 
@@ -249,11 +249,11 @@ typedef struct parser {
         redirect * nullable * nullable hdq;
         size_t hdq_len;
         size_t hdq_cap;
-        int depth;                /* current compound nesting */
-        int nest_max;             /* EVIL_NEST_MAX, default 5000 */
-        token_mask lexer_mask;    /* tokens the caller accepts */
-        token_mask term_mask;     /* tokens that end the current construct */
-        sub_table* nullable subs; /* shared, owned by the outermost parse */
+        int depth;                     /* current compound nesting */
+        int nest_max;                  /* EVIL_NEST_MAX, default 5000 */
+        token_mask lexer_mask;         /* tokens the caller accepts */
+        token_mask term_mask;          /* tokens that end the current construct */
+        sub_table* nullable subs;      /* shared, owned by the outermost parse */
         sub_ref* nullable sub_pending; /* refs collected for the current word */
         size_t sub_npending, sub_pending_cap;
 
@@ -283,15 +283,15 @@ void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull sr
 command* nullable parse_script(parser* nonnull p);
 /* parse one line's worth of commands (a compound may span lines) */
 command* nullable parse_one(parser* nonnull p);
-const char* nonnull parser_error(parser* nonnull p);
+const char* nonnull parser_error(const parser* nonnull p);
 
 /* word compilation flags (brace already handled by the caller) */
-#define WCF_PROCSUB 0x01   /* allow <( ) >( ) */
-#define WCF_TILDE 0x02     /* tilde expansion at word start */
-#define WCF_ASSIGN 0x04    /* tilde also after ':' and '=' */
-#define WCF_PARAM_ARG 0x08 /* inside ${...}: backslash stays literal unless quoting a special char */
-#define WCF_REPL 0x10      /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
-#define WCF_HEREDOC 0x20   /* heredoc body: double-quote-like, no quote syntax */
+#define WCF_PROCSUB 0x01      /* allow <( ) >( ) */
+#define WCF_TILDE 0x02        /* tilde expansion at word start */
+#define WCF_ASSIGN 0x04       /* tilde also after ':' and '=' */
+#define WCF_PARAM_ARG 0x08    /* inside ${...}: backslash stays literal unless quoting a special char */
+#define WCF_REPL 0x10         /* ${x/pat/rep}: keep \\& and \\\\ for the replacement */
+#define WCF_HEREDOC 0x20      /* heredoc body: double-quote-like, no quote syntax */
 #define WCF_PARAM_DQWORD 0x40 /* ${...} word arg (not a pattern) inside double quotes */
 
 /* compile a runtime string (no brace expansion) into word IR. Returns NULL
@@ -300,6 +300,6 @@ word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull 
                                           size_t len, int extglob, int flags,
                                           int* nonnull ok);
 /* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
-void ast_dump(command* nullable c, FILE* nonnull out);
+void ast_dump(const command* nullable c, FILE* nonnull out);
 
 #endif

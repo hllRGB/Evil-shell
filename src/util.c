@@ -1,10 +1,11 @@
 // vim: set sw=8 ts=8 et:
 #include "util.h"
 
+#include "common.h"
 #include "exec.h"
 #include "shell.h"
 
-char* nonnull xstrdup(const char* nonnull s)
+nodiscard char* nonnull xstrdup(const char* nonnull s)
 {
         char* nullable p = strdup(s);
         if (!p)
@@ -12,7 +13,7 @@ char* nonnull xstrdup(const char* nonnull s)
         return p;
 }
 
-char* nonnull xstrndup(const char* nonnull s, size_t n)
+nodiscard char* nonnull xstrndup(const char* nonnull s, size_t n)
 {
         char* nullable p = strndup(s, n);
         if (!p)
@@ -103,17 +104,17 @@ void arena_init(arena* nonnull a)
         stinit(a);
 }
 
-void* nonnull arena_alloc(arena* nonnull a, size_t n)
+nodiscard void* nonnull arena_alloc(arena* nonnull a, size_t n)
 {
         return stalignalloc(a, n, (uint8_t)_Alignof(max_align_t));
 }
 
-char* nonnull arena_strdup(arena* nonnull a, const char* nonnull s)
+nodiscard char* nonnull arena_strdup(arena* nonnull a, const char* nonnull s)
 {
         return arena_strndup(a, s, strlen(s));
 }
 
-char* nonnull arena_strndup(arena* nonnull a, const char* nonnull s, size_t n)
+nodiscard char* nonnull arena_strndup(arena* nonnull a, const char* nonnull s, size_t n)
 {
         char* nonnull p = stalloc(a, n + 1);
         memcpy(p, s, n);
@@ -131,7 +132,7 @@ void arena_destroy(arena* nonnull a)
         stclear(a);
 }
 
-arena_checkpoint arena_save(arena* nonnull a)
+nodiscard arena_checkpoint arena_save(arena* nonnull a)
 {
         return stcheckpoint(a);
 }
@@ -205,7 +206,7 @@ void sb_printf(strbuf* nonnull b, const char* nonnull fmt, ...)
         b->len += (size_t)n;
 }
 
-char* nonnull sb_finish(strbuf* nonnull b)
+nodiscard char* nonnull sb_finish(strbuf* nonnull b)
 {
         if (!b->s)
                 return xstrdup("");
@@ -268,7 +269,7 @@ void sv_free(strvec* nonnull sv)
 
 /* ---- multibyte ---- */
 
-size_t mb_char_bytes(const char* nonnull s)
+nodiscard size_t mb_char_bytes(const char* nonnull s)
 {
         if (!*s || !MB_CUR_MAX)
                 return *s ? 1 : 0;
@@ -282,7 +283,7 @@ size_t mb_char_bytes(const char* nonnull s)
         return r;
 }
 
-size_t mb_str_len(const char* nonnull s)
+nodiscard size_t mb_str_len(const char* nonnull s)
 {
         size_t n = 0;
         if (!s)
@@ -294,7 +295,7 @@ size_t mb_str_len(const char* nonnull s)
         return n;
 }
 
-size_t mb_byte_off(const char* nonnull s, size_t char_idx)
+nodiscard size_t mb_byte_off(const char* nonnull s, size_t char_idx)
 {
         size_t off = 0;
         while (char_idx-- && s[off])
@@ -304,7 +305,7 @@ size_t mb_byte_off(const char* nonnull s, size_t char_idx)
 
 /* ---- escape decoding ---- */
 
-char* nonnull decode_escapes(const char* nonnull s)
+nodiscard char* nonnull decode_escapes(const char* nonnull s)
 {
         strbuf b;
         sb_init(&b);
@@ -433,7 +434,7 @@ char* nonnull decode_escapes(const char* nonnull s)
         return sb_finish(&b);
 }
 
-char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end, const char* nonnull* nonnull out_end)
+nodiscard char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end, const char* nonnull* nonnull out_end)
 {
         strbuf b;
         sb_init(&b);
@@ -515,7 +516,7 @@ char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end, cons
         return sb_finish(&b);
 }
 
-char* nonnull str_tolower_dup(const char* nonnull s)
+nodiscard char* nonnull str_tolower_dup(const char* nonnull s)
 {
         strbuf b;
         sb_init(&b);
@@ -544,12 +545,12 @@ char* nonnull str_tolower_dup(const char* nonnull s)
         return sb_finish(&b);
 }
 
-int str_ptr_cmp(const void* nonnull a, const void* nonnull b)
+nodiscard int str_ptr_cmp(const void* nonnull a, const void* nonnull b)
 {
         return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
-char* nullable path_search_next(const char* nonnull path, const char* nullable* nonnull cursor, const char* nonnull name)
+nodiscard char* nullable path_search_next(const char* nonnull path, const char* nullable* nonnull cursor, const char* nonnull name)
 {
         const char* nullable p = *cursor;
         if (!p)

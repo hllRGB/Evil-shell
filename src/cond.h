@@ -17,6 +17,6 @@ cond_node* nullable cond_parse(arena* nonnull a, const char* nonnull start,
                                const char* nonnull* nonnull err);
 
 /* Evaluate a parsed [[ ]] IR. Returns 0/1, or 2 after a regex error. */
-int cond_eval_node(shell* nonnull sh, cond_node* nonnull n);
+int cond_eval_node(shell* nonnull sh, const cond_node* nonnull n);
 
 #endif

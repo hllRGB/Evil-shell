@@ -15,7 +15,7 @@ int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);
 /* run the input stack until LIMIT is the top source (NULL = empty).
  * Stops at `exit' and leaves the exception for the caller. */
-int sh_run_input(shell* nonnull sh, input_source* nullable limit);
+int sh_run_input(shell* nonnull sh, const input_source* nullable limit);
 /* push TEXT as a STRING input source, run it, then pop back to LIMIT */
 int sh_run_string_input(shell* nonnull sh, const char* nonnull text);
 /* one text unit with a fresh exception frame (restores the outer frame) */
@@ -34,20 +34,20 @@ int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* n
                    intmax_t idx, int append, const char* nonnull val);
 void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
-const char* nullable sh_get_trap(shell* nonnull sh, int sig);
-int sh_trap_set_depth(shell* nonnull sh, int sig);
+const char* nullable sh_get_trap(const shell* nonnull sh, int sig);
+int sh_trap_set_depth(const shell* nonnull sh, int sig);
 /* names a restricted shell refuses to assign or unset (bash) */
-int sh_restricted_name(shell* nonnull sh, const char* nonnull name);
-func_entry* nullable sh_find_function(shell* nonnull sh, const char* nonnull name);
+int sh_restricted_name(const shell* nonnull sh, const char* nonnull name);
+func_entry* nullable sh_find_function(const shell* nonnull sh, const char* nonnull name);
 int sh_unset_function(shell* nonnull sh, const char* nonnull name);
-void sh_print_func_def(func_entry* nonnull f);
+void sh_print_func_def(const func_entry* nonnull f);
 /* command hash table (the hash builtin) */
 char* nullable sh_hash_get(shell* nonnull sh, const char* nonnull name, int bump);
 void sh_hash_insert(shell* nonnull sh, const char* nonnull name,
                     const char* nonnull path);
 int sh_hash_remove(shell* nonnull sh, const char* nonnull name);
 void sh_hash_clear(shell* nonnull sh);
-hashed_cmd* nullable sh_hash_list(shell* nonnull sh);
+hashed_cmd* nullable sh_hash_list(const shell* nonnull sh);
 /* find name in PATH and add it to the hash; 0 on success */
 int sh_hash_path(shell* nonnull sh, const char* nonnull name);
 int sh_parse_and_exec(shell* nonnull sh, const char* nonnull text, int interactive_mode);
@@ -64,16 +64,16 @@ void sh_args_init(shell* nonnull sh);
 /* a coprocess was reaped: close fds and unset NAME/NAME_PID */
 void sh_coproc_reap(shell* nonnull sh, job* nonnull j);
 /* %N job lookup: N counts from the oldest job */
-job* nullable sh_job_by_number(shell* nonnull sh, int n);
+job* nullable sh_job_by_number(const shell* nonnull sh, int n);
 /* the %N of a job (0 when it is not in the table) */
-int sh_job_number(shell* nonnull sh, job* nonnull target);
+int sh_job_number(const shell* nonnull sh, const job* nonnull target);
 /* full job spec: %N, %+, %-, %%, %?str, %str */
-job* nullable sh_job_by_spec(shell* nonnull sh, const char* nonnull spec);
+job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec);
 void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
 int sh_job_bg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg(shell* nonnull sh, job* nonnull j);
 /* render a command AST back to text (used by declare -f and jobs) */
-char* nonnull sh_command_to_text(command* nullable c);
+char* nonnull sh_command_to_text(const command* nullable c);
 /* `local -': save/restore shell options around a function */
 void sh_save_options(shell* nonnull sh);
 void sh_restore_options(shell* nonnull sh);

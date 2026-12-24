@@ -76,7 +76,7 @@ static void dump_word(FILE* nonnull o, const word* nonnull w)
                 fputs(" empty", o);
 }
 
-static void dump_redirs(FILE* nonnull o, redirect* nullable r, int d)
+static void dump_redirs(FILE* nonnull o, const redirect* nullable r, int d)
 {
         for (; r; r = r->next) {
                 ind(o, d);
@@ -97,7 +97,7 @@ static void dump_redirs(FILE* nonnull o, redirect* nullable r, int d)
         }
 }
 
-static void dump_words(FILE* nonnull o, word_list* nullable wl, int d)
+static void dump_words(FILE* nonnull o, const word_list* nullable wl, int d)
 {
         for (; wl; wl = wl->next) {
                 ind(o, d);
@@ -107,9 +107,9 @@ static void dump_words(FILE* nonnull o, word_list* nullable wl, int d)
         }
 }
 
-static void dump_cmd(FILE* nonnull o, command* nullable c, int d);
+static void dump_cmd(FILE* nonnull o, const command* nullable c, int d);
 
-static void dump_body(FILE* nonnull o, command* nullable c, int d)
+static void dump_body(FILE* nonnull o, const command* nullable c, int d)
 {
         if (c)
                 dump_cmd(o, c, d);
@@ -125,7 +125,7 @@ static const char* nonnull conn_name(conn_type t)
                                                        : ";";
 }
 
-static void dump_cmd(FILE* nonnull o, command* nullable c, int d)
+static void dump_cmd(FILE* nonnull o, const command* nullable c, int d)
 {
         ind(o, d);
         if (!c) {
@@ -135,7 +135,7 @@ static void dump_cmd(FILE* nonnull o, command* nullable c, int d)
         switch (c->type) {
         case CMD_SIMPLE:
                 fputs("(simple\n", o);
-                for (elem* nullable e = c->u.simple.elems; e; e = e->next) {
+                for (const elem* nullable e = c->u.simple.elems; e; e = e->next) {
                         if (e->type == ELEM_WORD) {
                                 ind(o, d + 1);
                                 fputs("(word ", o);
@@ -145,7 +145,7 @@ static void dump_cmd(FILE* nonnull o, command* nullable c, int d)
                                 ind(o, d + 1);
                                 fprintf(o, "(array %s%s\n", e->u.arr.name,
                                         e->u.arr.append ? " +=" : " =");
-                                for (word_list* nullable wl = e->u.arr.values; wl; wl = wl->next) {
+                                for (const word_list* nullable wl = e->u.arr.values; wl; wl = wl->next) {
                                         ind(o, d + 2);
                                         dump_word(o, wl->w);
                                         fputc('\n', o);
@@ -236,7 +236,7 @@ static void dump_cmd(FILE* nonnull o, command* nullable c, int d)
                 fputs("(case ", o);
                 dump_word(o, c->u.case_cmd.word);
                 fputc('\n', o);
-                for (case_clause* nullable cl = c->u.case_cmd.clauses; cl; cl = cl->next) {
+                for (const case_clause* nullable cl = c->u.case_cmd.clauses; cl; cl = cl->next) {
                         ind(o, d + 1);
                         fprintf(o, "(clause term=%s\n",
                                 cl->term == 1 ? ";&" : cl->term == 2 ? ";;&"
@@ -279,7 +279,7 @@ static void dump_cmd(FILE* nonnull o, command* nullable c, int d)
         fputs(")\n", o);
 }
 
-void ast_dump(command* nullable c, FILE* nonnull out)
+void ast_dump(const command* nullable c, FILE* nonnull out)
 {
         dump_cmd(out, c, 0);
 }

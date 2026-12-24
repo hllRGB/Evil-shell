@@ -1066,14 +1066,14 @@ static int top_level_colon(const char* nonnull s, size_t n, size_t from)
         return -1;
 }
 
-static char* nonnull oparg_string(expctx* nonnull e, word* nullable argword, const char* nonnull fallback, size_t n)
+static char* nonnull oparg_string(expctx* nonnull e, const word* nullable argword, const char* nonnull fallback, size_t n)
 {
         (void)fallback;
         (void)n;
         return expand_word_to_string_ir(e->sh, argword);
 }
 
-static char* nonnull oparg_pattern(expctx* nonnull e, word* nullable argword, const char* nonnull fallback, size_t n,
+static char* nonnull oparg_pattern(expctx* nonnull e, const word* nullable argword, const char* nonnull fallback, size_t n,
                                    unsigned char* nonnull* nonnull q)
 {
         (void)fallback;
@@ -1369,10 +1369,11 @@ char* nonnull sh_prompt_expand(shell* nonnull sh, const char* nonnull s)
         return sb_finish(&b);
 }
 
-static void expand_parts(expctx* nonnull e, word_part* nullable parts);
+static void expand_parts(expctx* nonnull e, const word_part* nullable parts);
 
-static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull inner, size_t n, word* nullable argword,
-                      word* nullable replword, pval* nonnull v, int* nonnull at, int* nonnull star, int* nonnull emitted)
+static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull inner, size_t n,
+                      const word* nullable argword, const word* nullable replword, pval* nonnull v,
+                      int* nonnull at, int* nonnull star, int* nonnull emitted)
 {
         shell* nonnull sh = e->sh;
         char op[3] = {0};
@@ -1880,7 +1881,7 @@ static void copy_into(char* nonnull dst, size_t cap, const char* nonnull src)
         dst[l] = 0;
 }
 
-static void expand_param_part(expctx* nonnull e, word_part* nonnull part)
+static void expand_param_part(expctx* nonnull e, const word_part* nonnull part)
 {
         if (part->u.param.len == 0)
                 sh_expand_error(e->sh, 1, "bad substitution: ${}");
@@ -2657,7 +2658,7 @@ static char* nonnull read_file_strip_newlines(const char* nonnull path, int* non
         return r;
 }
 
-static void expand_parts(expctx* nonnull e, word_part* nullable parts)
+static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
 {
         for (; parts; parts = parts->next) {
                 int save = e->in_dq;
@@ -2678,7 +2679,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
                         if (parts->nofork && e->sh->hooks.run_ast_capture) {
                                 char* nullable res = NULL;
                                 e->sh->hooks.run_ast_capture(e->sh, parts->u.cmdsub.ast,
-                                                            parts->valsub, &res);
+                                                             parts->valsub, &res);
                                 /* later expansions on the same command line see
                                  * the funsub's status as $? (bash) */
                                 if (!parts->valsub && e->sh->lc.subst >= 0)
@@ -2768,7 +2769,7 @@ static void expand_parts(expctx* nonnull e, word_part* nullable parts)
         }
 }
 
-void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonnull out)
+void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec* nonnull out)
 {
         if (!w)
                 return;
@@ -2804,7 +2805,7 @@ void expand_word_ir(shell* nonnull sh, word* nullable w, int flags, strvec* nonn
         arena_restore(&sh->ec.xf_arena, cp);
 }
 
-char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
+char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w)
 {
         if (!w)
                 return xstrdup("");
@@ -2814,7 +2815,7 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, word* nullable w)
                 return xstrndup(w->parts->u.lit.text, w->parts->u.lit.len);
         if (!w->parts->next && w->parts->type == WE_PARAM) {
                 /* plain ${name}: skip the field machinery entirely */
-                word_part* nonnull p = w->parts;
+                const word_part* nonnull p = w->parts;
                 const char* nonnull nm = p->u.param.name;
                 if (p->u.param.len && nm && nm[0] && !p->u.param.sub && !p->u.param.length &&
                     !p->u.param.indirect && p->u.param.op_start >= p->u.param.len &&
@@ -2914,14 +2915,14 @@ char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsign
         return r;
 }
 
-char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned char* nonnull* nonnull qmask)
+char* nonnull expand_pattern_word(shell* nonnull sh, const word* nullable w, unsigned char* nonnull* nonnull qmask)
 {
         if (!w || !w->parts)
                 return expand_pattern(sh, w ? w->text : "", qmask);
         /* all-literal parts: the field would be their concatenation */
         size_t total = 0;
         int all_lit = 1;
-        for (word_part* nullable p = w->parts; p; p = p->next) {
+        for (const word_part* nullable p = w->parts; p; p = p->next) {
                 if (p->type != WE_LITERAL) {
                         all_lit = 0;
                         break;
@@ -2932,7 +2933,7 @@ char* nonnull expand_pattern_word(shell* nonnull sh, word* nullable w, unsigned 
                 char* nonnull r = xmalloc(total + 1);
                 unsigned char* nonnull q = xmalloc(total + 1);
                 size_t k = 0;
-                for (word_part* nullable p = w->parts; p; p = p->next) {
+                for (const word_part* nullable p = w->parts; p; p = p->next) {
                         memcpy(r + k, p->u.lit.text, p->u.lit.len);
                         memset(q + k, p->quoted ? 1 : 0, p->u.lit.len);
                         k += p->u.lit.len;

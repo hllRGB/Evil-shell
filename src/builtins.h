@@ -10,9 +10,9 @@ typedef struct builtin {
         int special;
 } builtin;
 
-const builtin* nullable find_builtin(shell* nonnull sh, const char* nonnull name);
+const builtin* nullable find_builtin(const shell* nonnull sh, const char* nonnull name);
 /* append all enabled shopt option names (for $BASHOPTS) */
-void shopt_all(shell* nonnull sh, strvec* nonnull out);
+void shopt_all(const shell* nonnull sh, strvec* nonnull out);
 /* enable bash's default shopt options (called from shell_init) */
 void shopt_init_defaults(shell* nonnull sh);
 /* apply options by name (for inherited BASHOPTS/SHELLOPTS) */
@@ -33,11 +33,11 @@ void sh_dirstack_from_array(shell* nonnull sh);
 const char* nullable sh_alias_lookup(const char* nonnull name);
 
 /* getopts internal state, saved around function calls with local OPTIND */
-getopts_state sh_getopts_save(shell* nonnull sh);
+getopts_state sh_getopts_save(const shell* nonnull sh);
 void sh_getopts_restore(shell* nonnull sh, getopts_state gs);
 
 /* cache of reaped child statuses, so `wait PID' can be repeated */
-int sh_reaped_lookup(shell* nonnull sh, pid_t pid, int* nonnull st);
+int sh_reaped_lookup(const shell* nonnull sh, pid_t pid, int* nonnull st);
 void sh_reaped_add(shell* nonnull sh, pid_t pid, int st);
 
 #endif

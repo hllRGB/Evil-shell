@@ -2,6 +2,7 @@
 /* evil shell 内存管理 (ported from legacy sh-dev) */
 
 #include "memm.h"
+#include "common.h"
 
 static void memory_abort(const char* nonnull name)
 {
@@ -105,7 +106,7 @@ void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp)
                 return;
         /* blocks after old are already empty from an earlier rewind/flush */
         auto theblock = area->lastblock->next;
-        while (theblock) {
+        while (UNLIKELY(theblock)) {
                 theblock->top = theblock->body;
                 if (theblock == old)
                         break;

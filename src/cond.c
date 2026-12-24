@@ -600,7 +600,7 @@ typedef struct ectx {
         int error;
 } ectx;
 
-static int cn_eval(cond_node* nonnull n, ectx* nonnull e)
+static int cn_eval(const cond_node* nonnull n, ectx* nonnull e)
 {
         shell* nonnull sh = e->sh;
         switch (n->type) {
@@ -681,7 +681,7 @@ static int cn_eval(cond_node* nonnull n, ectx* nonnull e)
         return 0;
 }
 
-int cond_eval_node(shell* nonnull sh, cond_node* nonnull n)
+int cond_eval_node(shell* nonnull sh, const cond_node* nonnull n)
 {
         ectx e = {sh, 0};
         int v = cn_eval(n, &e);

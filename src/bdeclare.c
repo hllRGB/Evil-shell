@@ -414,7 +414,7 @@ static int valid_ref_target(const char* nullable s)
         return *s == 0;
 }
 
-void sh_print_func_def(func_entry* nonnull f)
+void sh_print_func_def(const func_entry* nonnull f)
 {
         if (f->source_text) {
                 /* original definition text, kept out of the parser arena */

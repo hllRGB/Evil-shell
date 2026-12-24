@@ -574,7 +574,7 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
 /* pure sequence at top level: fill the final string array directly, no
  * res/piece intermediate. NULL when the body is not a sequence. */
 static char* nonnull* nullable seq_direct(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n,
-                                         size_t* nonnull n_out)
+                                          size_t* nonnull n_out)
 {
         SEQSPEC_T sp;
         if (!seq_parse(a, s, n, &sp))
