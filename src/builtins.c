@@ -511,10 +511,13 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 const char* nonnull base = exp ? exp : d;
                                 strbuf b;
                                 sb_init(&b);
-                                if (*base)
-                                        sb_printf(&b, "%s/%s", base, dir);
-                                else
+                                if (*base) {
+                                        sb_puts(&b, base);
+                                        sb_putc(&b, '/');
+                                        sb_puts(&b, dir);
+                                } else {
                                         sb_puts(&b, dir); /* empty element = current dir */
+                                }
                                 if (access(b.s, X_OK) == 0) {
                                         target = sb_finish(&b);
                                         print = 1;
@@ -539,10 +542,13 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (!physical) {
                 strbuf b;
                 sb_init(&b);
-                if (target[0] == '/')
+                if (target[0] == '/') {
                         sb_puts(&b, target);
-                else
-                        sb_printf(&b, "%s/%s", oldpwd ? oldpwd : "/", target);
+                } else {
+                        sb_puts(&b, oldpwd ? oldpwd : "/");
+                        sb_putc(&b, '/');
+                        sb_puts(&b, target);
+                }
                 char* nonnull abs = sb_finish(&b);
                 /* bash canonicalizes only an existing path (canonpath
                  * PATH_CHECKEXISTS): `cd x/..' fails when x does not exist */
@@ -558,10 +564,13 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 if (dv && *dv) {
                         strbuf b;
                         sb_init(&b);
-                        if (dv[0] == '/')
+                        if (dv[0] == '/') {
                                 sb_puts(&b, dv);
-                        else
-                                sb_printf(&b, "%s/%s", oldpwd ? oldpwd : "/", dv);
+                        } else {
+                                sb_puts(&b, oldpwd ? oldpwd : "/");
+                                sb_putc(&b, '/');
+                                sb_puts(&b, dv);
+                        }
                         char* nonnull abs = sb_finish(&b);
                         char* nonnull nl = physical ? xstrdup(abs) : canon_logical(abs);
                         free(abs);

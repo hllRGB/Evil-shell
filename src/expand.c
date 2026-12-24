@@ -164,11 +164,23 @@ static void xf_free(xfields* nonnull x)
 
 /* ================= small helpers ================= */
 
-static char* nonnull itoa_s(intmax_t v)
+/* format V as decimal into BUF (at least 24 bytes), return length */
+static size_t itoa_buf(char* nonnull buf, intmax_t v)
 {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%jd", v);
-        return xstrdup(buf);
+        char tmp[24];
+        char* end = tmp + sizeof(tmp);
+        char* p = end - 1;
+        *p = '\0';
+        uintmax_t u = v < 0 ? (uintmax_t)(-(v + 1)) + 1 : (uintmax_t)v;
+        do {
+                *--p = (char)('0' + u % 10);
+                u /= 10;
+        } while (u);
+        if (v < 0)
+                *--p = '-';
+        size_t n = (size_t)(end - 1 - p);
+        memcpy(buf, p, n + 1);
+        return n;
 }
 
 static const char* nonnull shell_ifs(shell* nonnull sh)
@@ -597,8 +609,8 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 /* always dynamic: the line of the command being executed,
                  * or the triggering line inside a trap */
                 int line = sh->ps.trap_lineno > 0 ? sh->ps.trap_lineno : sh->ps.current_line;
-                char lbuf[32];
-                snprintf(lbuf, sizeof(lbuf), "%d", line > 0 ? line : 0);
+                char lbuf[24];
+                itoa_buf(lbuf, line > 0 ? line : 0);
                 pval_push(&r, lbuf);
                 return r;
         }
@@ -635,21 +647,27 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 return r;
         }
         if (!sub) {
+                char ibuf[24];
                 if (!strcmp(name, "?")) {
-                        pval_push(&r, itoa_s(sh->lc.status));
+                        itoa_buf(ibuf, sh->lc.status);
+                        pval_push(&r, ibuf);
                         return r;
                 }
                 if (!strcmp(name, "$")) {
-                        pval_push(&r, itoa_s(sh->proc.pid));
+                        itoa_buf(ibuf, sh->proc.pid);
+                        pval_push(&r, ibuf);
                         return r;
                 }
                 if (!strcmp(name, "!")) {
-                        if (sh->lc.bg_pid > 0)
-                                pval_push(&r, itoa_s(sh->lc.bg_pid));
+                        if (sh->lc.bg_pid > 0) {
+                                itoa_buf(ibuf, sh->lc.bg_pid);
+                                pval_push(&r, ibuf);
+                        }
                         return r;
                 }
                 if (!strcmp(name, "#")) {
-                        pval_push(&r, itoa_s(sh->cf.argc));
+                        itoa_buf(ibuf, sh->cf.argc);
+                        pval_push(&r, ibuf);
                         return r;
                 }
                 if (!strcmp(name, "-")) {
@@ -679,11 +697,13 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 /* RANDOM and SECONDS stay dynamic even when assigned */
                 if (!strcmp(name, "RANDOM")) {
                         sh->rand_state = sh->rand_state * 1103515245u + 12345u;
-                        pval_push(&r, itoa_s((sh->rand_state >> 16) & 0x7fff));
+                        itoa_buf(ibuf, (sh->rand_state >> 16) & 0x7fff);
+                        pval_push(&r, ibuf);
                         return r;
                 }
                 if (!strcmp(name, "SECONDS")) {
-                        pval_push(&r, itoa_s((intmax_t)(time(NULL) - sh->start_time)));
+                        itoa_buf(ibuf, (intmax_t)(time(NULL) - sh->start_time));
+                        pval_push(&r, ibuf);
                         return r;
                 }
                 var* nullable v = var_find(sh->scope, name);
@@ -693,23 +713,28 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                                 return r;
                         }
                         if (!strcmp(name, "PPID")) {
-                                pval_push(&r, itoa_s(getppid()));
+                                itoa_buf(ibuf, getppid());
+                                pval_push(&r, ibuf);
                                 return r;
                         }
                         if (!strcmp(name, "BASHPID")) {
-                                pval_push(&r, itoa_s(getpid()));
+                                itoa_buf(ibuf, getpid());
+                                pval_push(&r, ibuf);
                                 return r;
                         }
                         if (!strcmp(name, "UID")) {
-                                pval_push(&r, itoa_s(getuid()));
+                                itoa_buf(ibuf, getuid());
+                                pval_push(&r, ibuf);
                                 return r;
                         }
                         if (!strcmp(name, "EUID")) {
-                                pval_push(&r, itoa_s(geteuid()));
+                                itoa_buf(ibuf, geteuid());
+                                pval_push(&r, ibuf);
                                 return r;
                         }
                         if (!strcmp(name, "EPOCHSECONDS")) {
-                                pval_push(&r, itoa_s((intmax_t)time(NULL)));
+                                itoa_buf(ibuf, (intmax_t)time(NULL));
+                                pval_push(&r, ibuf);
                                 return r;
                         }
                 }
@@ -1782,8 +1807,8 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                         char* nonnull el;
                                         var_array_iter_init(&it, av);
                                         while (var_array_iter_next(&it, &ai, &el)) {
-                                                char buf[32];
-                                                snprintf(buf, sizeof(buf), "%jd", ai);
+                                                char buf[24];
+                                                itoa_buf(buf, ai);
                                                 pval_push_idx(&keys, buf, ai);
                                         }
                                 } else if (av->value) {
@@ -1855,10 +1880,10 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, const char* nonnull in
         check_nounset(e, name, inner, n, r->op_start, v, *at, *star);
 
         if (r->length) {
-                char lbuf[32];
+                char lbuf[24];
                 intmax_t num = (*at || *star) ? (intmax_t)v->n
                                               : (intmax_t)str_char_len(v->n ? v->v[0] : "");
-                snprintf(lbuf, sizeof(lbuf), "%jd", num);
+                itoa_buf(lbuf, num);
                 xf_puts(e->xf, lbuf, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
@@ -1939,11 +1964,11 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
         if (err)
                 sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
         free(exp);
-        char* nonnull s = itoa_s(val);
-        xf_puts(e->xf, s, e->in_dq);
+        char sbuf[24];
+        itoa_buf(sbuf, val);
+        xf_puts(e->xf, sbuf, e->in_dq);
         if (e->in_dq)
                 xf_mark_quoted(e->xf);
-        free(s);
 }
 
 /* ================= splitting / globbing ================= */
@@ -2194,12 +2219,14 @@ static char* nonnull glob_join(const char* nonnull dir, const char* nonnull nm, 
 {
         strbuf b;
         sb_init(&b);
-        if (!*dir)
-                sb_printf(&b, "%s%s", nm, slash ? "/" : "");
-        else if (!strcmp(dir, "/"))
-                sb_printf(&b, "/%s%s", nm, slash ? "/" : "");
-        else
-                sb_printf(&b, "%s/%s%s", dir, nm, slash ? "/" : "");
+        if (*dir) {
+                sb_puts(&b, dir);
+                if (strcmp(dir, "/"))
+                        sb_putc(&b, '/');
+        }
+        sb_puts(&b, nm);
+        if (slash)
+                sb_putc(&b, '/');
         return sb_finish(&b);
 }
 
@@ -2220,10 +2247,9 @@ static void globstar_all(shell* nonnull sh, const char* nonnull dir, strvec* non
         if (include_self && *dir) {
                 strbuf b;
                 sb_init(&b);
-                if (!strcmp(dir, "/"))
-                        sb_puts(&b, "/");
-                else
-                        sb_printf(&b, "%s/", dir);
+                sb_puts(&b, dir);
+                if (strcmp(dir, "/"))
+                        sb_putc(&b, '/');
                 sv_push_owned(out, sb_finish(&b));
         }
         DIR* nullable d = opendir(*dir ? dir : ".");
@@ -2367,15 +2393,7 @@ static void glob_walk(shell* nonnull sh, const char* nullable pat, const unsigne
                 }
                 if (!m)
                         continue;
-                strbuf pb;
-                sb_init(&pb);
-                if (!*dir)
-                        sb_puts(&pb, nm);
-                else if (!strcmp(dir, "/"))
-                        sb_printf(&pb, "/%s", nm);
-                else
-                        sb_printf(&pb, "%s/%s", dir, nm);
-                char* nonnull full = sb_finish(&pb);
+                char* nonnull full = glob_join(dir, nm, 0);
                 if (rest) {
                         struct stat st;
                         if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))

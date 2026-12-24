@@ -499,7 +499,10 @@ char* nonnull var_nameref_target(var_scope* nonnull s, const char* nonnull name)
         if (sub && *sub) {
                 strbuf b;
                 sb_init(&b);
-                sb_printf(&b, "%s[%s]", n ? n : "", sub);
+                sb_puts(&b, n ? n : "");
+                sb_putc(&b, '[');
+                sb_puts(&b, sub);
+                sb_putc(&b, ']');
                 free(n);
                 free(sub);
                 return sb_finish(&b);
