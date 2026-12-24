@@ -9,6 +9,21 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
+# POSIX/system header availability checks (advisory; sources are not guarded yet).
+include(CheckIncludeFile)
+set(EVIL_HEADERS
+  assert.h ctype.h dirent.h errno.h fcntl.h fnmatch.h glob.h grp.h
+  inttypes.h limits.h locale.h math.h poll.h pwd.h regex.h setjmp.h
+  signal.h stdarg.h stdbool.h stddef.h stdint.h stdio.h stdlib.h
+  string.h strings.h sys/mman.h sys/resource.h sys/stat.h sys/time.h
+  sys/times.h sys/types.h sys/wait.h termios.h time.h unistd.h
+  wchar.h wctype.h)
+foreach(hdr IN LISTS EVIL_HEADERS)
+  string(MAKE_C_IDENTIFIER "HAVE_${hdr}" var)
+  string(TOUPPER "${var}" var)
+  check_include_file("${hdr}" ${var})
+endforeach()
+
 file(GLOB EVIL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 
 add_executable(evil ${EVIL_SOURCES})
