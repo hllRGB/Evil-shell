@@ -91,9 +91,12 @@ foreach(t ${EVIL_TESTS})
 endforeach()
 add_custom_target(check DEPENDS ${EVIL_CHECK_TARGETS})
 
-# bash's own test suite (needs the unpacked bash source in ref/)
+# bash's own test suite (vendored under tests/bash/)
 add_custom_target(check-bash
-  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bash_suite.sh $<TARGET_FILE:evil>
+  COMMAND ${CMAKE_COMMAND} -E env
+          BASH_SUITE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/bash
+          BASH_SUITE_SUPPORT=${CMAKE_CURRENT_SOURCE_DIR}/tests/bash/support
+          bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bash_suite.sh $<TARGET_FILE:evil>
   DEPENDS evil
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running bash's own test suite against evil"

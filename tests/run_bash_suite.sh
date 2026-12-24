@@ -1,10 +1,9 @@
 #!/bin/bash
 # Run bash's own test suite against evil.
 #
-# The suite is taken from the unpacked bash source (ref/bash/tests), which is
-# gitignored: unpack bash with `eb bash unpack` first. Each `run-*' script
-# starts the shell under test via $THIS_SH and diffs its output against the
-# expected `.right' file.
+# The suite is vendored under tests/bash/ (from bash's own tests). Each
+# `run-*' script starts the shell under test via $THIS_SH and diffs its output
+# against the expected `.right' file.
 #
 # usage: run_bash_suite.sh <evil-binary> [name ...]   (name = run- suffix)
 # env:
@@ -23,9 +22,9 @@ case $evil in
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
-suite=${BASH_SUITE_DIR:-$here/../ref/bash/tests}
+suite=${BASH_SUITE_DIR:-$here/bash}
 if [ ! -d "$suite" ]; then
-	echo "bash test suite not found at $suite (unpack bash into ref/ first)"
+	echo "bash test suite not found at $suite"
 	exit 2
 fi
 
@@ -34,7 +33,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # build the helper programs the suite expects (recho, zecho, printenv, xcase)
-helper_src=${BASH_SUITE_SUPPORT:-$here/../ref/bash/support}
+helper_src=${BASH_SUITE_SUPPORT:-$here/bash/support}
 if [ -d "$helper_src" ]; then
 	mkdir -p "$tmp/bin"
 	for h in recho zecho printenv xcase; do
@@ -50,7 +49,9 @@ export THIS_SH=$evil
 export BASH_TSTOUT=$tmp/tstout
 export BUILD_DIR=$tmp
 
-cd "$suite" || exit 2
+# run in a scratch copy: some tests create files in the suite directory
+cp -a "$suite" "$tmp/suite" || exit 2
+cd "$tmp/suite" || exit 2
 
 if [ $# -gt 0 ]; then
 	tests=""
