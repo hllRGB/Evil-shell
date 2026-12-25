@@ -26,10 +26,25 @@ typedef struct {
 
 static vcache_ent vcache[VC_N];
 static unsigned long var_gen = 1; /* 0 is never valid */
+static unsigned long vc_gen = 1;  /* vcache generation */
 
 static void var_bump(void)
 {
         var_gen++;
+}
+
+static inline unsigned vcache_slot(unsigned long hh)
+{
+        return (unsigned)((hh ^ (hh >> 7)) & (VC_N - 1));
+}
+
+/* invalidate only cached lookups for one binding name */
+static void vcache_drop_name(unsigned long hh, const char* nonnull name)
+{
+        vcache_ent* nonnull e = &vcache[vcache_slot(hh)];
+        if (e->gen == vc_gen && e->v && e->hash == hh &&
+            strcmp(e->v->name, name) == 0)
+                e->gen = 0;
 }
 
 unsigned long var_generation(void)
@@ -361,6 +376,7 @@ void scope_free(var_scope* nullable s)
 {
         if (!s)
                 return;
+        vc_gen++;   /* cached vars in this scope may disappear */
         var_bump(); /* bindings in this scope disappear */
         for (size_t i = 0; i < s->nbuckets; i++) {
                 var* nullable v = s->buckets[i];
@@ -405,14 +421,14 @@ var* nullable var_find_raw(var_scope* nullable s, const char* nonnull name)
         if (!s)
                 return NULL;
         unsigned long hh = hash_str(name);
-        vcache_ent* nonnull e = &vcache[(hh ^ (hh >> 7)) & (VC_N - 1)];
-        if (e->gen == var_gen && e->scope == s && e->hash == hh && e->v &&
+        vcache_ent* nonnull e = &vcache[vcache_slot(hh)];
+        if (e->gen == vc_gen && e->scope == s && e->hash == hh && e->v &&
             strcmp(e->v->name, name) == 0)
                 return e->v;
         for (var_scope* q = s; q; q = q->parent) {
                 var* nullable v = var_find_local_hashed(q, name, hh);
                 if (v) {
-                        *e = (vcache_ent){s, v, hh, var_gen};
+                        *e = (vcache_ent){s, v, hh, vc_gen};
                         return v;
                 }
         }
@@ -550,7 +566,8 @@ var* nonnull var_create(var_scope* nonnull s, const char* nonnull name)
         v->next = s->buckets[h];
         s->buckets[h] = v;
         s->count++;
-        var_bump(); /* a new binding may shadow a cached one */
+        vcache_drop_name(hh, name); /* a new binding may shadow a cached one */
+        var_bump();
         return v;
 }
 
@@ -591,9 +608,10 @@ void var_remove(var_scope* nullable s, const char* nonnull name)
                         *pp = v->next;
                         if (s->cache == v)
                                 s->cache = NULL;
+                        vcache_drop_name(hh, name); /* a cached binding was removed */
                         var_free(v);
                         s->count--;
-                        var_bump(); /* a cached binding was removed */
+                        var_bump();
                         return;
                 }
                 pp = &(*pp)->next;
