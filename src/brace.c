@@ -600,29 +600,44 @@ static char* nonnull* nullable seq_direct(BRACE_CTX_T* nonnull a, const char* no
 
 static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top);
 
-static void br_concat_into(BRACE_CTX_T* nonnull a, BRACE_LIST_T* nonnull out, const BRACE_LIST_T* nonnull x,
-                           const BRACE_LIST_T* nonnull y)
+/* Cartesian concatenation of XS x YS into DST (already sized by caller).
+ * Piece storage for all products is one arena block; an empty side is the
+ * identity, matching bash array_concat. */
+static void br_concat_lists(BRACE_CTX_T* nonnull a, BRACE_RES_T* nonnull dst,
+                            const BRACE_LIST_T* nonnull xs, const BRACE_LIST_T* nonnull ys)
 {
-        /* bash array_concat: a single empty element counts as "nothing" */
-        if (x->n == 1 && br_res_is_empty(&x->v[0])) {
-                for (size_t i = 0; i < y->n; i++)
-                        out->v[out->n++] = y->v[i];
-                return;
+        size_t npieces = 0;
+        for (size_t i = 0; i < xs->n; i++) {
+                const BRACE_RES_T* nonnull x = &xs->v[i];
+                int xe = br_res_is_empty(x);
+                for (size_t j = 0; j < ys->n; j++) {
+                        const BRACE_RES_T* nonnull y = &ys->v[j];
+                        if (!xe && !br_res_is_empty(y))
+                                npieces += x->n + y->n;
+                }
         }
-        if (y->n == 1 && br_res_is_empty(&y->v[0])) {
-                for (size_t i = 0; i < x->n; i++)
-                        out->v[out->n++] = x->v[i];
-                return;
-        }
-        for (size_t i = 0; i < x->n; i++) {
-                for (size_t j = 0; j < y->n; j++) {
-                        BRACE_RES_T* nonnull r = br_res_new(a, x->v[i].n + y->v[j].n);
-                        size_t k = 0;
-                        for (size_t m = 0; m < x->v[i].n; m++)
-                                r->v[k++] = x->v[i].v[m];
-                        for (size_t m = 0; m < y->v[j].n; m++)
-                                r->v[k++] = y->v[j].v[m];
-                        out->v[out->n++] = *r;
+        BRACE_PIECE_T* nullable block = npieces
+                ? br_alloc(a, npieces * sizeof(BRACE_PIECE_T)) : NULL;
+        size_t k = 0;
+        for (size_t i = 0; i < xs->n; i++) {
+                const BRACE_RES_T* nonnull x = &xs->v[i];
+                int xe = br_res_is_empty(x);
+                for (size_t j = 0; j < ys->n; j++) {
+                        const BRACE_RES_T* nonnull y = &ys->v[j];
+                        if (xe) {
+                                dst[k++] = *y;
+                                continue;
+                        }
+                        if (br_res_is_empty(y)) {
+                                dst[k++] = *x;
+                                continue;
+                        }
+                        BRACE_RES_T* nonnull r = &dst[k++];
+                        r->n = x->n + y->n;
+                        r->v = block;
+                        block += r->n;
+                        memcpy(r->v, x->v, x->n * sizeof(BRACE_PIECE_T));
+                        memcpy(r->v + x->n, y->v, y->n * sizeof(BRACE_PIECE_T));
                 }
         }
 }
@@ -804,16 +819,8 @@ static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonn
                 size_t total = pre->n * mid->n;
                 pm = br_alloc(a, sizeof(BRACE_LIST_T));
                 pm->v = br_alloc(a, (total ? total : 1) * sizeof(BRACE_RES_T));
-                pm->n = 0;
-                for (size_t i = 0; i < pre->n; i++) {
-                        BRACE_LIST_T one = {&pre->v[i], 1};
-                        for (size_t j = 0; j < mid->n; j++) {
-                                BRACE_LIST_T t2 = {&mid->v[j], 1};
-                                BRACE_LIST_T o2 = {pm->v, pm->n};
-                                br_concat_into(a, &o2, &one, &t2);
-                                pm->n = o2.n;
-                        }
-                }
+                pm->n = total;
+                br_concat_lists(a, pm->v, pre, mid);
                 mid_nonempty = false; /* unknown without inspecting */
         }
 
@@ -830,13 +837,8 @@ static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonn
                 size_t total2 = pm->n * post->n;
                 out = br_alloc(a, sizeof(BRACE_LIST_T));
                 out->v = br_alloc(a, (total2 ? total2 : 1) * sizeof(BRACE_RES_T));
-                out->n = 0;
-                for (size_t i = 0; i < pm->n; i++) {
-                        BRACE_LIST_T one = {&pm->v[i], 1};
-                        BRACE_LIST_T o2 = {out->v, out->n};
-                        br_concat_into(a, &o2, &one, post);
-                        out->n = o2.n;
-                }
+                out->n = total2;
+                br_concat_lists(a, out->v, pm, post);
         }
         /* prune only at top level: recursive empty candidates still take
          * part in the cartesian product. Every sequence term is non-empty,

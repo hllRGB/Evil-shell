@@ -3535,6 +3535,12 @@ static int compile_special(unsigned char ch, int flags, int in_dq)
         return 0;
 }
 
+/* superset of compile_special(): any of these forces the general path */
+static const unsigned char cw_special_tbl[256] = {
+        ['\\'] = 1, ['\''] = 1, ['"'] = 1, ['`'] = 1, ['$'] = 1,
+        ['<'] = 1, ['>'] = 1, ['~'] = 1, [':'] = 1, ['='] = 1,
+};
+
 static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* nonnull end)
 {
         while (s < end) {
@@ -3723,6 +3729,32 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags)
 {
         int in_dq = (flags & (WCF_HEREDOC | WCF_PARAM_DQWORD)) ? 1 : 0;
+        if (len > 0) {
+                size_t i = 0;
+                while (i < len && !cw_special_tbl[(unsigned char)text[i]])
+                        i++;
+                if (i == len) {
+                        /* one literal part in a single arena allocation */
+                        size_t poff = (sizeof(word) + _Alignof(word_part) - 1) &
+                                      ~(_Alignof(word_part) - 1);
+                        size_t toff = poff + sizeof(word_part);
+                        unsigned char* nonnull mem = arena_alloc(p->a, toff + len + 1);
+                        word* nonnull w = (word*)(void*)mem;
+                        memset(w, 0, sizeof(*w));
+                        word_part* nonnull part = (word_part*)(void*)(mem + poff);
+                        memset(part, 0, sizeof(*part));
+                        char* nonnull txt = (char*)(void*)(mem + toff);
+                        memcpy(txt, text, len);
+                        txt[len] = '\0';
+                        w->text = txt;
+                        part->type = WE_LITERAL;
+                        part->quoted = (unsigned)in_dq;
+                        part->u.lit.text = txt;
+                        part->u.lit.len = len;
+                        w->parts = part;
+                        return w;
+                }
+        }
         if ((flags & WCF_TILDE) && !(flags & (WCF_ASSIGN | WCF_PARAM_ARG | WCF_HEREDOC | WCF_REPL)) &&
             word_assignment_eq_n(text, len))
                 flags |= WCF_LIKELY_ASSIGN;
