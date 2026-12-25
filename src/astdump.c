@@ -1,6 +1,8 @@
 // vim: set sw=8 ts=8 et:
 /* Debug printer for the command AST (EVIL_DUMP_AST=1). Not a product
  * feature: the format is for humans and golden snapshots only. */
+#include "common.h"
+#if EVIL_ENABLE_DEBUG
 #include "parser.h"
 
 static void ind(FILE* nonnull o, int d)
@@ -283,3 +285,4 @@ void ast_dump(const command* nullable c, FILE* nonnull out)
 {
         dump_cmd(out, c, 0);
 }
+#endif /* EVIL_ENABLE_DEBUG */

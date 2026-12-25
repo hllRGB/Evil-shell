@@ -134,6 +134,7 @@ void stflush(STAREA_T* nonnull area)
         }
 }
 
+#if EVIL_ENABLE_DEBUG
 /* Overwrite every byte a restore to CP would hand back, so a stale pointer
  * into the discarded region reads poison instead of plausible data. */
 void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
@@ -145,6 +146,7 @@ void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
                         memset(from, poison, (size_t)(b->top - from));
         }
 }
+#endif
 
 nodiscard always_inline void* nonnull xmalloc(size_t size)
 {

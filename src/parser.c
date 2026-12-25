@@ -2914,6 +2914,7 @@ static word_part* nonnull cw_emit(cwctx* nonnull c, we_type t)
 
 /* ---- sub-AST table (shared by nested parsers) ---- */
 
+#if EVIL_ENABLE_DEBUG
 /* EVIL_DEBUG_SUB: parse statistics at exit (diagnostics only) */
 static int sub_dbg = -1;
 static unsigned long sub_parse_n;
@@ -2932,6 +2933,7 @@ static int sub_debug(void)
         }
         return sub_dbg;
 }
+#endif
 
 static size_t sub_table_mark(parser* nonnull p)
 {
@@ -3017,8 +3019,10 @@ static int parse_list_catch(parser* nonnull sp, const stopset* nullable ss,
 static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                          size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out)
 {
+#if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
+#endif
         arena_checkpoint cp = arena_save(p->a);
         size_t table_n = sub_table_mark(p);
         parser sp;
@@ -3069,8 +3073,10 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
 static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                                 size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+#if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
+#endif
         arena_checkpoint cp = arena_save(p->a);
         size_t table_n = sub_table_mark(p);
         parser sp;
@@ -3106,8 +3112,10 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
 static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
                               size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+#if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
+#endif
         arena_checkpoint cp = arena_save(p->a);
         size_t table_n = sub_table_mark(p);
         parser sp;
@@ -3176,8 +3184,10 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
 static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
                                      size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+#if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
+#endif
         arena_checkpoint cp = arena_save(p->a);
         size_t table_n = sub_table_mark(p);
         parser sp;

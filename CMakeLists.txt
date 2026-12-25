@@ -9,6 +9,13 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
+if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+  set(EVIL_ENABLE_DEBUG_DEFAULT OFF)
+else()
+  set(EVIL_ENABLE_DEBUG_DEFAULT ON)
+endif()
+option(EVIL_ENABLE_DEBUG "Include internal debug helpers" ${EVIL_ENABLE_DEBUG_DEFAULT})
+
 # POSIX/system header availability checks (advisory; sources are not guarded yet).
 include(CheckIncludeFile)
 set(EVIL_HEADERS
@@ -25,6 +32,9 @@ foreach(hdr IN LISTS EVIL_HEADERS)
 endforeach()
 
 file(GLOB EVIL_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+if(NOT EVIL_ENABLE_DEBUG)
+  list(REMOVE_ITEM EVIL_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/astdump.c)
+endif()
 
 add_executable(evil ${EVIL_SOURCES})
 target_include_directories(evil PRIVATE src)
@@ -33,6 +43,11 @@ target_compile_options(evil PRIVATE
   -Wnullability -Wno-nullability-completeness
   -fno-omit-frame-pointer)
 target_link_libraries(evil PRIVATE m)
+if(EVIL_ENABLE_DEBUG)
+  target_compile_definitions(evil PRIVATE EVIL_ENABLE_DEBUG=1)
+else()
+  target_compile_definitions(evil PRIVATE EVIL_ENABLE_DEBUG=0)
+endif()
 
 option(EVIL_ENABLE_HELP "Include the help builtin and builtin help texts" ON)
 if(EVIL_ENABLE_HELP)
@@ -77,7 +92,9 @@ foreach(chk ${EVIL_ANALYZER_CHECKERS})
 endforeach()
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
-          ${EVIL_ANALYZER_ARGS} -std=gnu23 -DEVIL_ENABLE_HELP=$<BOOL:${EVIL_ENABLE_HELP}> -Isrc ${EVIL_SOURCES}
+          ${EVIL_ANALYZER_ARGS} -std=gnu23
+          -DEVIL_ENABLE_HELP=$<BOOL:${EVIL_ENABLE_HELP}>
+          -DEVIL_ENABLE_DEBUG=$<BOOL:${EVIL_ENABLE_DEBUG}> -Isrc ${EVIL_SOURCES}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running clang static analyzer"
   VERBATIM)
