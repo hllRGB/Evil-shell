@@ -565,6 +565,8 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
         }
 }
 
+static void exn_push_child(shell* nonnull sh, exn_frame* nonnull f);
+
 /* run a locally-set EXIT trap before leaving a child process */
 static void child_exit_trap(shell* nonnull sh, int st)
 {
@@ -573,11 +575,8 @@ static void child_exit_trap(shell* nonnull sh, int st)
                 return;
         sh->lc.status = st;
         exn_frame f2;
-        f2.prev = NULL;
-        f2.redir_depth = g_save_n;
-        f2.arena_depth = sh->ec.scratch_depth;
         exn_frame* nullable save = sh->xs.exn;
-        sh->xs.exn = &f2;
+        exn_push_child(sh, &f2);
         if (setjmp(f2.jb) == 0)
                 sh_run_exit_trap(sh);
         sh->xs.exn = save;
@@ -605,9 +604,7 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         /* bash's jobs_hack: only a pipeline element keeps the table */
         reset_subshell(sh, pipe_element && runs_jobs_builtin(sh, c));
         exn_frame f;
-        f.prev = NULL;
-        f.arena_depth = sh->ec.scratch_depth;
-        sh->xs.exn = &f;
+        exn_push_child(sh, &f);
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, c);
@@ -1187,6 +1184,15 @@ static void exn_push(shell* nonnull sh, exn_frame* nonnull f)
         sh->xs.exn = f;
 }
 
+/* root frame for a forked child: ignore inherited handlers, but keep the
+ * inherited redirect depth so only redirects opened in the child unwind */
+static void exn_push_child(shell* nonnull sh, exn_frame* nonnull f)
+{
+        sh->xs.exn = NULL;
+        exn_push(sh, f);
+        f->prev = NULL;
+}
+
 /* after a longjmp: restore the snapshot and unlink the frame */
 static void exn_unwind(shell* nonnull sh, exn_frame* nonnull f)
 {
@@ -1265,6 +1271,55 @@ static int noclobber_check(shell* nonnull sh, const char* nonnull name)
         return 0;
 }
 
+typedef struct redir_file_spec {
+        int flags;
+        int def_fd;
+        int noclobber;
+} redir_file_spec;
+
+static int redir_file_spec_lookup(redir_type type, redir_file_spec* nonnull spec)
+{
+        switch (type) {
+        case REDIR_IN:
+                *spec = (redir_file_spec){O_RDONLY, 0, 0};
+                return 1;
+        case REDIR_OUT:
+        case REDIR_OUT_ERR:
+                *spec = (redir_file_spec){O_WRONLY | O_CREAT | O_TRUNC, 1, 1};
+                return 1;
+        case REDIR_APPEND:
+        case REDIR_APPEND_ERR:
+                *spec = (redir_file_spec){O_WRONLY | O_CREAT | O_APPEND, 1, 0};
+                return 1;
+        case REDIR_RDWR:
+                *spec = (redir_file_spec){O_RDWR | O_CREAT, 0, 0};
+                return 1;
+        case REDIR_CLOBBER:
+                *spec = (redir_file_spec){O_WRONLY | O_CREAT | O_TRUNC, 1, 0};
+                return 1;
+        default:
+                return 0;
+        }
+}
+
+static int redir_install_memfd(shell* nonnull sh, redir_save* nullable sv, int target,
+                               char* nonnull content)
+{
+        target = target < 0 ? 0 : target;
+        save_fd(sv, target);
+        int fd = memfd_content(content);
+        free(content);
+        if (fd < 0)
+                return -1;
+        if (redirect_to(sh, sv, fd, target) < 0) {
+                close(fd);
+                return -1;
+        }
+        if (fd != target)
+                close(fd);
+        return 0;
+}
+
 static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* nullable sv)
 {
         if (r)
@@ -1288,46 +1343,41 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                         }
                 }
                 int target = r->fd;
-                int fd = -1;
-                switch (r->type) {
-                case REDIR_IN:
-                case REDIR_OUT:
-                case REDIR_APPEND:
-                case REDIR_RDWR:
-                case REDIR_CLOBBER: {
+                redir_file_spec spec;
+                if (redir_file_spec_lookup(r->type, &spec)) {
                         char* nullable name = expand_redirect_target(sh, r->target, 1);
                         if (!name)
                                 return -1;
-                        int flags;
-                        if (r->type == REDIR_IN) {
-                                flags = O_RDONLY;
-                                target = target < 0 ? 0 : target;
-                        } else if (r->type == REDIR_OUT) {
-                                flags = O_WRONLY | O_CREAT | O_TRUNC;
-                                if (noclobber_check(sh, name) < 0) {
-                                        free(name);
-                                        return -1;
-                                }
-                                target = target < 0 ? 1 : target;
-                        } else if (r->type == REDIR_APPEND) {
-                                flags = O_WRONLY | O_CREAT | O_APPEND;
-                                target = target < 0 ? 1 : target;
-                        } else if (r->type == REDIR_RDWR) {
-                                flags = O_RDWR | O_CREAT;
-                                target = target < 0 ? 0 : target;
-                        } else {
-                                flags = O_WRONLY | O_CREAT | O_TRUNC;
-                                target = target < 0 ? 1 : target;
+                        if (spec.noclobber && noclobber_check(sh, name) < 0) {
+                                free(name);
+                                return -1;
                         }
-                        /* save before open: open may return the target fd itself */
-                        save_fd(sv, target);
-                        fd = open(name, flags | O_CLOEXEC, 0666);
+                        int out_err = r->type == REDIR_OUT_ERR || r->type == REDIR_APPEND_ERR;
+                        if (out_err) {
+                                save_fd(sv, 1);
+                                save_fd(sv, 2);
+                        } else {
+                                target = target < 0 ? spec.def_fd : target;
+                                /* save before open: open may return the target fd itself */
+                                save_fd(sv, target);
+                        }
+                        int fd = open(name, spec.flags | O_CLOEXEC, 0666);
                         if (fd < 0) {
                                 warnx_("%s: %s", name, strerror(errno));
                                 free(name);
                                 return -1;
                         }
                         free(name);
+                        if (out_err) {
+                                if (redirect_to(sh, sv, fd, 1) < 0 ||
+                                    redirect_to(sh, sv, fd == 1 ? 1 : fd, 2) < 0) {
+                                        close(fd);
+                                        return -1;
+                                }
+                                if (fd > 2)
+                                        close(fd);
+                                continue;
+                        }
                         if (r->fd_var) {
                                 int nfd = fcntl(fd, F_DUPFD, 10);
                                 close(fd);
@@ -1336,7 +1386,7 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                                 char nbuf[16];
                                 snprintf(nbuf, sizeof(nbuf), "%d", nfd);
                                 assign_name_value(sh, r->fd_var, nbuf);
-                                break;
+                                continue;
                         }
                         if (redirect_to(sh, sv, fd, target) < 0) {
                                 close(fd);
@@ -1344,35 +1394,9 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                         }
                         if (fd != target)
                                 close(fd);
-                        break;
+                        continue;
                 }
-                case REDIR_OUT_ERR:
-                case REDIR_APPEND_ERR: {
-                        char* nullable name = expand_redirect_target(sh, r->target, 1);
-                        if (!name)
-                                return -1;
-                        if (r->type == REDIR_OUT_ERR && noclobber_check(sh, name) < 0) {
-                                free(name);
-                                return -1;
-                        }
-                        int flags = O_WRONLY | O_CREAT | (r->type == REDIR_APPEND_ERR ? O_APPEND : O_TRUNC);
-                        save_fd(sv, 1);
-                        save_fd(sv, 2);
-                        int ofd = open(name, flags | O_CLOEXEC, 0666);
-                        if (ofd < 0) {
-                                warnx_("%s: %s", name, strerror(errno));
-                                free(name);
-                                return -1;
-                        }
-                        free(name);
-                        if (redirect_to(sh, sv, ofd, 1) < 0 || redirect_to(sh, sv, ofd == 1 ? 1 : ofd, 2) < 0) {
-                                close(ofd);
-                                return -1;
-                        }
-                        if (ofd > 2)
-                                close(ofd);
-                        break;
-                }
+                switch (r->type) {
                 case REDIR_DUP_OUT:
                 case REDIR_DUP_IN: {
                         char* nullable name = expand_redirect_target(sh, r->target, 1);
@@ -1444,18 +1468,8 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                                 body = expand_word_to_string_ir(sh, r->hdoc_ir);
                         else
                                 body = xstrdup(""); /* resolve always sets IR or error */
-                        target = target < 0 ? 0 : target;
-                        save_fd(sv, target);
-                        fd = memfd_content(body);
-                        free(body);
-                        if (fd < 0)
+                        if (redir_install_memfd(sh, sv, target, body) < 0)
                                 return -1;
-                        if (redirect_to(sh, sv, fd, target) < 0) {
-                                close(fd);
-                                return -1;
-                        }
-                        if (fd != target)
-                                close(fd);
                         break;
                 }
                 case REDIR_HERESTR: {
@@ -1474,20 +1488,12 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                         sb_putc(&b, '\n');
                         sv_free(&v);
                         char* nonnull content = sb_finish(&b);
-                        target = target < 0 ? 0 : target;
-                        save_fd(sv, target);
-                        fd = memfd_content(content);
-                        free(content);
-                        if (fd < 0)
+                        if (redir_install_memfd(sh, sv, target, content) < 0)
                                 return -1;
-                        if (redirect_to(sh, sv, fd, target) < 0) {
-                                close(fd);
-                                return -1;
-                        }
-                        if (fd != target)
-                                close(fd);
                         break;
                 }
+                default:
+                        break;
                 }
         }
         return 0;
@@ -1515,6 +1521,16 @@ typedef struct array_item {
         int allow_ro;
         struct array_item* nullable next;
 } array_item;
+
+static void assign_item_materialize(shell* nonnull sh, assign_item* nonnull ai)
+{
+        if (!ai->value) {
+                if (ai->rhs)
+                        ai->value = expand_word_to_string_ir(sh, ai->rhs);
+                else
+                        ai->value = expand_assignment_value(sh, ai->rhs_text);
+        }
+}
 
 static const char* nullable assignment_eq(const char* nonnull s)
 {
@@ -1727,12 +1743,7 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
                 sh->getopts.assigned = 1;
         /* expand the RHS now: earlier assignments on the same command line
          * are already visible (bash expands and assigns left to right) */
-        if (!ai->value) {
-                if (ai->rhs)
-                        ai->value = expand_word_to_string_ir(sh, ai->rhs);
-                else
-                        ai->value = expand_assignment_value(sh, ai->rhs_text);
-        }
+        assign_item_materialize(sh, ai);
         char* nullable rsub = NULL;
         const char* nullable eff_sub = ai->sub;
         var* nullable v = NULL;
@@ -2876,9 +2887,8 @@ static int exec_cond(shell* nonnull sh, command* nonnull c)
         if (setjmp(f.jb) == 0) {
                 st = exec_catching_arith(sh, c);
         } else {
-                unwind_redirects(f.redir_depth);
+                exn_unwind(sh, &f);
                 sh->xs.errexit_ignore = save_ei;
-                sh->xs.exn = f.prev;
                 rethrow(sh);
         }
         sh->xs.errexit_ignore = save_ei;
@@ -2953,6 +2963,16 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         return res;
 }
 
+/* run one loop command level; a rethrow skips the decrement */
+static int run_loop_cmd(shell* nonnull sh, command* nonnull body, int* nonnull st, int catch_arith)
+{
+        int save = sh->nest.loop;
+        sh->nest.loop++;
+        int res = run_loop_body(sh, body, st, catch_arith);
+        sh->nest.loop = save;
+        return res;
+}
+
 static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
 {
         int st = 0;
@@ -2960,10 +2980,7 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                 /* the condition is part of the loop: break/continue work
                  * there too (bash increments loop_level for the test) */
                 int cs = 0;
-                int save_ld1 = sh->nest.loop;
-                sh->nest.loop++;
-                int lr = run_loop_body(sh, c->u.loop.cond, &cs, 1);
-                sh->nest.loop = save_ld1; /* a rethrow skips the decrement */
+                int lr = run_loop_cmd(sh, c->u.loop.cond, &cs, 1);
                 if (lr == 1)
                         break;
                 if (until ? (cs == 0) : (cs != 0))
@@ -2972,10 +2989,7 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                         continue; /* continue in the test skips the body (bash) */
                 if (!c->u.loop.body)
                         continue;
-                int save_ld2 = sh->nest.loop;
-                sh->nest.loop++;
-                lr = run_loop_body(sh, c->u.loop.body, &st, 0);
-                sh->nest.loop = save_ld2;
+                lr = run_loop_cmd(sh, c->u.loop.body, &st, 0);
                 if (lr == 1)
                         break;
         }
@@ -3093,10 +3107,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                         break;
                         }
                         if (c->u.for_cmd.body) {
-                                int save_ld3 = sh->nest.loop;
-                                sh->nest.loop++;
-                                int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                                sh->nest.loop = save_ld3;
+                                int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
                                 if (brk == 1)
                                         break;
                         }
@@ -3185,10 +3196,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                         : xstrdup("");
                         if (!c->u.for_cmd.body)
                                 continue;
-                        int save_ld4 = sh->nest.loop;
-                        sh->nest.loop++;
-                        int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                        sh->nest.loop = save_ld4;
+                        int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
                         if (brk == 1)
                                 break;
                 }
@@ -3212,10 +3220,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 }
                 if (!c->u.for_cmd.body)
                         continue;
-                int save_ld5 = sh->nest.loop;
-                sh->nest.loop++;
-                int brk = run_loop_body(sh, c->u.for_cmd.body, &st, 0);
-                sh->nest.loop = save_ld5;
+                int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
                 if (brk == 1)
                         break;
         }
@@ -3867,14 +3872,10 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                 return exec_command(sh, c->u.group.sub);
         }
         case CMD_IF:
-                return exec_compound(sh, c);
         case CMD_WHILE:
-                return exec_compound(sh, c);
         case CMD_UNTIL:
-                return exec_compound(sh, c);
         case CMD_FOR:
         case CMD_SELECT:
-                return exec_compound(sh, c);
         case CMD_CASE:
                 return exec_compound(sh, c);
         case CMD_FUNCTION:
@@ -3984,12 +3985,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 for (assign_item* nullable ai = assigns; ai; ai = ai->next) {
                         /* expand here so the trace shows the value, not
                          * "(null)"; apply_assign reuses the cached value */
-                        if (!ai->value) {
-                                if (ai->rhs)
-                                        ai->value = expand_word_to_string_ir(sh, ai->rhs);
-                                else
-                                        ai->value = expand_assignment_value(sh, ai->rhs_text);
-                        }
+                        assign_item_materialize(sh, ai);
                         if (!first)
                                 fputc(' ', stderr);
                         fprintf(stderr, "%s=%s", ai->name, ai->value);
@@ -4164,10 +4160,7 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
                 reset_subshell(sh, 0);
                 reset_child_signals(sh);
                 exn_frame f;
-                f.prev = NULL;
-                f.redir_depth = 0;
-                f.arena_depth = sh->ec.scratch_depth;
-                sh->xs.exn = &f;
+                exn_push_child(sh, &f);
                 int st = 0;
                 if (setjmp(f.jb) == 0)
                         st = exec_command(sh, ast);
@@ -4371,10 +4364,7 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                 reset_subshell(sh, 0);
                 reset_child_signals(sh);
                 exn_frame f;
-                f.prev = NULL;
-                f.redir_depth = 0;
-                f.arena_depth = sh->ec.scratch_depth;
-                sh->xs.exn = &f;
+                exn_push_child(sh, &f);
                 int st = 0;
                 if (setjmp(f.jb) == 0)
                         st = exec_command(sh, ast);
