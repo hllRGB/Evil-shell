@@ -1,3 +1,3 @@
-for ((i=0; i<1000000; i++)); do
+for i in ${ seq 1 10000000;}; do
   :
 done
