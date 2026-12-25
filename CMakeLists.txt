@@ -34,6 +34,13 @@ target_compile_options(evil PRIVATE
   -fno-omit-frame-pointer)
 target_link_libraries(evil PRIVATE m)
 
+option(EVIL_ENABLE_HELP "Include the help builtin and builtin help texts" ON)
+if(EVIL_ENABLE_HELP)
+  target_compile_definitions(evil PRIVATE EVIL_ENABLE_HELP=1)
+else()
+  target_compile_definitions(evil PRIVATE EVIL_ENABLE_HELP=0)
+endif()
+
 option(EVIL_STATIC "Link the shell statically (disables readline)" OFF)
 if(EVIL_STATIC)
   target_link_options(evil PRIVATE -static)
@@ -70,7 +77,7 @@ foreach(chk ${EVIL_ANALYZER_CHECKERS})
 endforeach()
 add_custom_target(analyze
   COMMAND ${CMAKE_C_COMPILER} --analyze -Xanalyzer -analyzer-output=text
-          ${EVIL_ANALYZER_ARGS} -std=gnu23 -Isrc ${EVIL_SOURCES}
+          ${EVIL_ANALYZER_ARGS} -std=gnu23 -DEVIL_ENABLE_HELP=$<BOOL:${EVIL_ENABLE_HELP}> -Isrc ${EVIL_SOURCES}
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
   COMMENT "Running clang static analyzer"
   VERBATIM)
