@@ -626,6 +626,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         free(newpwd);
         free(oldpwd);
         free(target);
+        sh_dirstack_sync(sh);
         return st;
 }
 
@@ -3329,6 +3330,11 @@ static void dirs_sync(shell* nonnull sh)
         for (size_t i = 0; i < l.len; i++)
                 var_array_set(v, i, l.v[i]);
         sv_free(&l);
+}
+
+void sh_dirstack_sync(shell* nonnull sh)
+{
+        dirs_sync(sh);
 }
 
 /* DIRSTACK is special: assigning to its elements rewrites the stack

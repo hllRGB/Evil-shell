@@ -1,6 +1,8 @@
 // vim: set sw=8 ts=8 et:
 #include "expand.h"
 
+#include <sys/random.h>
+
 #include "arith.h"
 #include "brace.h"
 #include "builtins.h"
@@ -711,6 +713,30 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         pval_push(&r, ibuf);
                         return r;
                 }
+                if (!strcmp(name, "SRANDOM")) {
+                        unsigned rv = 0;
+                        if (getrandom(&rv, sizeof(rv), 0) != (ssize_t)sizeof(rv)) {
+                                struct timespec ts;
+                                clock_gettime(CLOCK_REALTIME, &ts);
+                                rv = (unsigned)ts.tv_nsec ^ (unsigned)ts.tv_sec ^ (unsigned)sh->proc.pid;
+                        }
+                        itoa_buf(ibuf, (intmax_t)rv);
+                        pval_push(&r, ibuf);
+                        return r;
+                }
+                if (!strcmp(name, "EPOCHREALTIME")) {
+                        struct timespec ts;
+                        clock_gettime(CLOCK_REALTIME, &ts);
+                        char tbuf[48];
+                        snprintf(tbuf, sizeof(tbuf), "%lld.%06ld",
+                                 (long long)ts.tv_sec, (long)(ts.tv_nsec / 1000));
+                        pval_push(&r, tbuf);
+                        return r;
+                }
+                if (!strcmp(name, "BASH_ARGV0")) {
+                        pval_push(&r, sh->cf.argv0 ? sh->cf.argv0 : "evil");
+                        return r;
+                }
                 var* nullable v = var_find(sh->scope, name);
                 if (!v) {
                         if (!strcmp(name, "LINENO")) {
@@ -915,6 +941,14 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
         strbuf out;
         sb_init(&out);
 
+        if (!s[0] && pat[0] &&
+            (sh->shopts.extglob ? sh_match_extglob(pat, q, "") : sh_match(pat, q, ""))) {
+                sb_put_repl(&out, repl, s, 0);
+                sc_free(sh, s);
+                *sp = sc_take(sh, sb_finish(&out));
+                return;
+        }
+
         if (mode == 1 || mode == 2) { /* prefix / suffix: boundaries are not needed */
                 size_t total = strlen(s);
                 size_t best = mode == 1
@@ -1081,7 +1115,8 @@ static int plain_scalar_lookup(shell* nonnull sh, const word_part* nonnull part,
         if (c0 >= 'A' && c0 <= 'Z') {
                 if (!strcmp(name, "LINENO") || !strcmp(name, "BASHOPTS") || !strcmp(name, "SHELLOPTS") ||
                     !strcmp(name, "RANDOM") || !strcmp(name, "SECONDS") || !strcmp(name, "BASH_ARGC") ||
-                    !strcmp(name, "BASH_ARGV"))
+                    !strcmp(name, "BASH_ARGV") || !strcmp(name, "SRANDOM") || !strcmp(name, "EPOCHREALTIME") ||
+                    !strcmp(name, "BASH_ARGV0"))
                         return 0;
         }
         var* nullable v = var_find_raw(sh->scope, name);
@@ -1659,7 +1694,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                         if (o < 0)
                                 o += len;
                         intmax_t cnt = has_len ? llen : len - o;
-                        if (o < 0) {
+                        if (o < 0 || o > len) {
                                 o = len;
                                 cnt = 0;
                         } else if (cnt < 0) {
@@ -1667,8 +1702,6 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                 if (cnt < 0)
                                         sh_error(sh, 1, "substring expression < 0");
                         }
-                        if (o > len)
-                                o = len;
                         if (cnt < 0)
                                 cnt = 0;
                         if (o + cnt > len)

@@ -5059,6 +5059,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 v->attrs |= V_EXPORT;
                 sh->logical_pwd = xstrdup(v->value);
         }
+        sh_dirstack_sync(sh);
         var* nullable shlvl = var_find(sh->globals, "SHLVL");
         int lvl = shlvl && shlvl->value ? atoi(shlvl->value) + 1 : 1;
         shlvl = var_set(sh->globals, "SHLVL");
