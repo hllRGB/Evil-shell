@@ -44,7 +44,6 @@ typedef struct strvec {
 
 void sv_init(strvec* nonnull sv);
 void sv_push(strvec* nonnull sv, char* nonnull s);
-void sv_reserve(strvec* nonnull sv, size_t extra);
 static inline void sv_push_owned(strvec* nonnull sv, char* nonnull s)
 {
         sv_push(sv, s);

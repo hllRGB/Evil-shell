@@ -233,7 +233,7 @@ void sv_init(strvec* nonnull sv)
         sv->elems_in_arena = 0;
 }
 
-void sv_reserve(strvec* nonnull sv, size_t extra)
+static void sv_reserve(strvec* nonnull sv, size_t extra)
 {
         /* keep one trailing NULL slot so the vector doubles as a C array */
         size_t need = sv->len + extra + 1;

@@ -1127,11 +1127,6 @@ static int alias_try(parser* nonnull p, size_t start, size_t end, int quoted)
         return expanded;
 }
 
-static int alias_check_hook(parser* nonnull owner, size_t start, size_t end, int quoted)
-{
-        return alias_try(owner, start, end, quoted);
-}
-
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags);
 static size_t sub_table_mark(parser* nonnull p);
 static void sub_table_rewind(parser* nonnull p, size_t n);
@@ -3808,11 +3803,6 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         next_token(p);
 }
 
-void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len)
-{
-        parser_init_at(p, a, input, len, 1, 0, NULL);
-}
-
 void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len, int base_line,
                     int extglob, sub_table* nullable subs)
 {
@@ -3843,7 +3833,7 @@ void parser_enable_alias(parser* nonnull p, int expand, const char* nullable (*n
 {
         p->al.enabled = expand;
         p->al.lookup = lookup;
-        p->lx.alias_check = expand && lookup ? alias_check_hook : NULL;
+        p->lx.alias_check = expand && lookup ? alias_try : NULL;
         if (!expand || !lookup || p->tok.type == TOK_EOF || p->tok.type == TOK_NONE)
                 return;
         /* the first token was read before the alias state existed */

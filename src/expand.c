@@ -2885,26 +2885,6 @@ static arena* nullable rt_arena(shell* nonnull sh, arena* nonnull local)
         return local;
 }
 
-void expand_word(shell* nonnull sh, const char* nonnull text, int flags, strvec* nonnull out)
-{
-        arena local;
-        int owned = sh_scratch_arena(sh) == NULL;
-        arena* nullable a = rt_arena(sh, &local);
-        int ok = 0;
-        int wflags = WCF_PROCSUB | ((flags & XF_TILDE) ? WCF_TILDE : 0) |
-                     ((flags & XF_ASSIGN) ? WCF_ASSIGN : 0);
-        word* nullable w = compile_runtime_word(sh, a, text, wflags, &ok);
-        if (!ok) {
-                if (owned)
-                        arena_destroy(&local);
-                sh_expand_error(sh, 1, "bad substitution: %s", text);
-                return;
-        }
-        expand_word_ir(sh, w, flags, out);
-        if (owned)
-                arena_destroy(&local);
-}
-
 /* ---- word IR walker ---- */
 
 static void expand_tilde_part(expctx* nonnull e, const char* nonnull text)

@@ -4141,7 +4141,7 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
 
 static int exec_text_core(shell* nonnull sh, const char* nonnull text);
 
-static char* nonnull capture_output(shell* nonnull sh, const char* nullable text, command* nullable ast)
+static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
 {
         int fds[2];
         if (pipe(fds) < 0)
@@ -4170,7 +4170,7 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
                 sh->xs.exn = &f;
                 int st = 0;
                 if (setjmp(f.jb) == 0)
-                        st = ast ? exec_command(sh, ast) : exec_text_core(sh, text);
+                        st = exec_command(sh, ast);
                 else
                         st = exn_status(sh);
                 child_exit_trap(sh, st);
@@ -4198,11 +4198,6 @@ static char* nonnull capture_output(shell* nonnull sh, const char* nullable text
         while (len && r[len - 1] == '\n')
                 r[--len] = 0;
         return r;
-}
-
-static char* nonnull cmd_substitute_ast(shell* nonnull sh, command* nonnull ast)
-{
-        return capture_output(sh, NULL, ast);
 }
 
 /* ${ cmd; }: run the AST in the current shell with stdout on a temporary
@@ -4345,7 +4340,7 @@ static int run_ast_capture(shell* nonnull sh, command* nonnull ast, int valsub,
         return st;
 }
 
-static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, command* nullable ast, int in_fd, int out_fd)
+static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, int out_fd)
 {
         fflush(NULL);
         pid_t pid = fork();
@@ -4382,7 +4377,7 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
                 sh->xs.exn = &f;
                 int st = 0;
                 if (setjmp(f.jb) == 0)
-                        st = ast ? exec_command(sh, ast) : exec_text_core(sh, text);
+                        st = exec_command(sh, ast);
                 else
                         st = exn_status(sh);
                 child_exit_trap(sh, st);
@@ -4394,11 +4389,6 @@ static pid_t spawn_subshell(shell* nonnull sh, const char* nullable text, comman
         if (out_fd >= 0)
                 close(out_fd);
         return pid;
-}
-
-static pid_t spawn_ast_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, int out_fd)
-{
-        return spawn_subshell(sh, NULL, ast, in_fd, out_fd);
 }
 
 /* set -t: run the top-level commands one at a time, stopping after the
@@ -4964,8 +4954,8 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         sh->ps.nest_max = 5000;
         sh->rand_state = (unsigned)time(NULL) ^ ((unsigned)getpid() << 16);
         sh->start_time = time(NULL);
-        sh->hooks.cmdsub_ast = cmd_substitute_ast;
-        sh->hooks.spawn_ast = spawn_ast_subshell;
+        sh->hooks.cmdsub_ast = capture_output;
+        sh->hooks.spawn_ast = spawn_subshell;
         sh->hooks.run_ast_capture = run_ast_capture;
         stinit(&sh->ar.main);
         stinit(&sh->ec.scratch);

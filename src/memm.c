@@ -17,12 +17,12 @@ static void memory_abort(const char* nonnull name)
         size_t total_size = 0;
         while (next) {
                 total_size += this->capa - this->body;
-                xfree(this);
+                free(this);
                 this = next;
                 next = this->next;
         }
         total_size += this->capa - this->body;
-        xfree(this);
+        free(this);
         return total_size;
 }
 
@@ -177,7 +177,3 @@ nodiscard always_inline void* nonnull xrealloc(void* nullable ptr, size_t size)
         return new_ptr;
 }
 
-always_inline void xfree(void* nullable ptr)
-{
-        free(ptr);
-}
