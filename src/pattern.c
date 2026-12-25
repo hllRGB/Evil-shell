@@ -17,26 +17,6 @@ static pat pat_sub(pat p, size_t off, size_t len)
         return (pat){p.s + off, p.q + off, len};
 }
 
-static pat pat_cat(pat a, pat b)
-{
-        size_t n = a.len + b.len;
-        char* nonnull s = xmalloc(n + 1);
-        unsigned char* nonnull q = xmalloc(n + 1);
-        memcpy(s, a.s, a.len);
-        memcpy(s + a.len, b.s, b.len);
-        s[n] = 0;
-        memcpy(q, a.q, a.len);
-        memcpy(q + a.len, b.q, b.len);
-        q[n] = 0;
-        return (pat){s, q, n};
-}
-
-static void pat_free(pat p)
-{
-        free((void*)p.s);
-        free((void*)p.q);
-}
-
 static int char_class_match(const char* nonnull cls, wchar_t c)
 {
         if (!strcmp(cls, "alpha"))
@@ -349,18 +329,35 @@ static int match_group(pat p, size_t gi, const char* nonnull s, const char* nonn
         if (kind == '@' || kind == '?') {
                 if (kind == '?' && match_seq(rest, s, send, extglob, depth + 1))
                         return 1;
+                char s_stack[129];
+                unsigned char q_stack[129];
+                int heap = p.len > 128;
+                char* nonnull cs = heap ? xmalloc(p.len + 1) : s_stack;
+                unsigned char* nonnull cq = heap ? xmalloc(p.len + 1) : q_stack;
                 size_t a = open + 1;
+                int matched = 0;
                 while (a <= close) {
                         size_t b = next_alt(p, a, close);
-                        pat alt = pat_sub(p, a, b - a);
-                        pat cat = pat_cat(alt, rest);
-                        int r = match_seq(cat, s, send, extglob, depth + 1);
-                        pat_free(cat);
-                        if (r)
-                                return 1;
+                        size_t alen = b - a;
+                        size_t clen = alen + rest.len;
+                        memcpy(cs, p.s + a, alen);
+                        memcpy(cq, p.q + a, alen);
+                        memcpy(cs + alen, rest.s, rest.len);
+                        memcpy(cq + alen, rest.q, rest.len);
+                        cs[clen] = 0;
+                        cq[clen] = 0;
+                        pat cat = {cs, cq, clen};
+                        if (match_seq(cat, s, send, extglob, depth + 1)) {
+                                matched = 1;
+                                break;
+                        }
                         a = b + 1;
                 }
-                return 0;
+                if (heap) {
+                        free(cs);
+                        free(cq);
+                }
+                return matched;
         }
         if (kind == '*')
                 return match_repeat(p, open, close, rest, s, send, extglob, depth, 0);
@@ -585,6 +582,18 @@ static int lit_char_count(const char* nonnull s, size_t n, size_t* nonnull count
         }
         *count_out = count;
         return 1;
+}
+
+/* an unquoted extglob operator followed by '(' forces match_seq() */
+static int has_extglob_group(pat p)
+{
+        for (size_t i = 0; i + 1 < p.len; i++) {
+                if (p.q[i] || p.q[i + 1])
+                        continue;
+                if (strchr("?*+@!", p.s[i]) && p.s[i + 1] == '(')
+                        return 1;
+        }
+        return 0;
 }
 
 /* does the pattern contain an unquoted, unescaped '*'? */
@@ -1015,7 +1024,8 @@ int sh_match_extglob_n(const char* nonnull pattern, const unsigned char* nonnull
         int fast;
         if (match_star_literal(p, str, n, 1, &fast))
                 return fast;
-        if (!pat_has_star(p) || (p.len && n > FPAT_ONESHOT_MAX / p.len))
+        if (has_extglob_group(p) || !pat_has_star(p) ||
+            (p.len && n > FPAT_ONESHOT_MAX / p.len))
                 return match_seq(p, str, str + n, 1, 0);
         fpat f;
         if (fpat_compile(&f, p, str, n, 1)) {
