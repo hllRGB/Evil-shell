@@ -427,6 +427,7 @@ typedef struct expctx {
         int no_procsub;
         int force_dq; /* every part is treated as quoted (inside "${...}") */
         int oparg;    /* expanding a ${x:-word} operand: literals may split */
+        int split;    /* command word will undergo field splitting */
 } expctx;
 
 static void register_procsub_fd(shell* nonnull sh, int fd)
@@ -1056,6 +1057,25 @@ static char* nonnull attr_letters(var* nonnull v)
 
 static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
 {
+        if ((at || star) && !e->in_dq && e->split) {
+                const char* nonnull ifs = shell_ifs(e->sh);
+                if (!ifs[0]) {
+                        /* POSIX 888: unquoted $@/$* with null IFS keep each
+                         * element separate; spaces inside them stay quoted */
+                        for (size_t i = 0; i < v->n; i++) {
+                                if (i > 0)
+                                        xf_break(e->xf);
+                                xf_puts(e->xf, v->v[i], 0);
+                        }
+                        return;
+                }
+                /* join first, then let split_one() split the whole string */
+                char isep[2] = {ifs[0], 0};
+                char* nonnull j = join_vals(v->v, v->n, isep);
+                xf_puts(e->xf, j, 0);
+                free(j);
+                return;
+        }
         if (at) {
                 if (v->n == 0)
                         return;
@@ -2222,52 +2242,74 @@ static void emit_slice(shell* nonnull sh, arena* nullable da, const xfield* nonn
         sv_push(out, out_strndup(da, f->s ? f->s + off : "", n));
 }
 
+static int split_is_sep(const xfield* nonnull f, size_t i, const char* nonnull ifs,
+                        const unsigned char* nullable ifs_tbl)
+{
+        if (f->q[i] != 0)
+                return 0;
+        unsigned char c = (unsigned char)f->s[i];
+        if (!c)
+                return 0;
+        return ifs_tbl ? ifs_tbl[c] != 0 : (c == ' ' || c == '\t' || c == '\n');
+        (void)ifs;
+}
+
+static void split_emit_token(shell* nonnull sh, arena* nullable da, const xfield* nonnull f,
+                             size_t off, size_t n, int do_glob, strvec* nonnull out)
+{
+        int tok_quoted = 0;
+        int tok_glob = 0;
+        for (size_t i = off; i < off + n; i++) {
+                if (f->q[i] == 1)
+                        tok_quoted = 1;
+                else if (glob_candidate_char((unsigned char)f->s[i]))
+                        tok_glob = 1;
+        }
+        emit_slice(sh, da, f, off, n, tok_quoted, tok_glob, do_glob, out);
+}
+
 static void split_one(shell* nonnull sh, arena* nullable da, const xfield* nonnull f, int do_glob,
                       const char* nonnull ifs, const unsigned char* nullable ifs_tbl, strvec* nonnull out)
 {
         const char* nonnull s = f->s;
         size_t len = f->len;
-        size_t start = 0;
-        int ifsp = 0;
+        size_t pos = 0;
         int emitted = 0;
-        int tok_quoted = 0;
-        int tok_glob = 0;
 
-        for (size_t i = 0; i < len; i++) {
-                unsigned char qv = f->q[i];
-                unsigned char c = (unsigned char)s[i];
-                int is_sep = qv == 0 && c && (ifs_tbl ? ifs_tbl[c] != 0 : (c == ' ' || c == '\t' || c == '\n'));
-                if (is_sep) {
-                        if (ifs_is_ws((char)c)) {
-                                if (i > start) {
-                                        emit_slice(sh, da, f, start, i - start, tok_quoted, tok_glob, do_glob, out);
-                                        emitted = 1;
-                                }
-                                start = i + 1;
-                                ifsp = 1;
-                        } else {
-                                if (!ifsp) {
-                                        emit_slice(sh, da, f, start, i - start, tok_quoted, tok_glob, do_glob, out);
-                                        emitted = 1;
-                                }
-                                start = i + 1;
-                                ifsp = 0;
-                        }
-                        tok_quoted = 0;
-                        tok_glob = 0;
-                        continue;
+        /* leading unquoted IFS whitespace never creates a field */
+        while (pos < len && split_is_sep(f, pos, ifs, ifs_tbl) && ifs_is_ws(s[pos]))
+                pos++;
+        while (pos < len) {
+                size_t start = pos;
+                while (pos < len && !split_is_sep(f, pos, ifs, ifs_tbl))
+                        pos++;
+                if (pos > start) {
+                        split_emit_token(sh, da, f, start, pos - start, do_glob, out);
+                        emitted = 1;
+                } else if (pos < len && !ifs_is_ws(s[pos])) {
+                        /* empty field between two non-whitespace IFS delimiters */
+                        split_emit_token(sh, da, f, pos, 0, do_glob, out);
+                        emitted = 1;
                 }
-                if (qv == 1)
-                        tok_quoted = 1;
-                else if (glob_candidate_char(c))
-                        tok_glob = 1;
-        }
-        if (start < len) {
-                emit_slice(sh, da, f, start, len - start, tok_quoted, tok_glob, do_glob, out);
-                emitted = 1;
+                if (pos >= len)
+                        break;
+                int whitesep = ifs_is_ws(s[pos]);
+                pos++; /* consume the delimiter that ended the token */
+                if (whitesep) {
+                        while (pos < len && split_is_sep(f, pos, ifs, ifs_tbl) && ifs_is_ws(s[pos]))
+                                pos++;
+                        if (pos < len && split_is_sep(f, pos, ifs, ifs_tbl) && !ifs_is_ws(s[pos])) {
+                                pos++;
+                                while (pos < len && split_is_sep(f, pos, ifs, ifs_tbl) && ifs_is_ws(s[pos]))
+                                        pos++;
+                        }
+                } else {
+                        while (pos < len && split_is_sep(f, pos, ifs, ifs_tbl) && ifs_is_ws(s[pos]))
+                                pos++;
+                }
         }
         if (!emitted && len == 0 && f->has_quoted)
-                emit_slice(sh, da, f, 0, 0, 1, 0, do_glob, out);
+                split_emit_token(sh, da, f, 0, 0, do_glob, out);
         (void)ifs;
 }
 
@@ -3131,7 +3173,7 @@ void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec
         arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
         xfields xf;
         xfs_init(&xf, &sh->ec.xf_arena);
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
+        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .split = (flags & XF_SPLIT) != 0};
         expand_parts(&e, w->parts);
         if (w->explicit_empty) {
                 if (xf.len == 0) {

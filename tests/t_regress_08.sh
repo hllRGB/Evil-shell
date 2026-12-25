@@ -249,4 +249,53 @@ echo "== arith: expansion error continues script =="
 echo $((4<<=1))
 echo after-arith-error
 
+echo "== split: unquoted @/* with non-default and empty IFS =="
+(
+show() { printf '<%s>' "$@"; echo; }
+set -- "a b" "" c
+for ifs in default '' ':' ' :' ': '; do
+    if [ "$ifs" = default ]; then unset IFS; else IFS=$ifs; fi
+    printf 'pos[%s] @: ' "$ifs"; show $@
+    printf 'pos[%s] *: ' "$ifs"; show $*
+done
+a=("a b" "" c)
+for ifs in default '' ':' ' :' ': '; do
+    if [ "$ifs" = default ]; then unset IFS; else IFS=$ifs; fi
+    printf 'arr[%s] @: ' "$ifs"; show ${a[@]}
+    printf 'arr[%s] *: ' "$ifs"; show ${a[*]}
+done
+a=("a:b" "" ":x:"); IFS=:
+printf 'arr boundary @: '; show ${a[@]}
+printf 'arr boundary *: '; show ${a[*]}
+set -- "" a ""; IFS=:
+printf 'pos empty-a-empty @: '; show $@
+printf 'pos empty-a-empty *: '; show $*
+set -- a "" ""; IFS=:
+printf 'pos a-empty-empty @: '; show $@
+set -- "a b" "" c; IFS=:
+printf 'pos prefix @: '; show x${@}y
+printf 'pos prefix *: '; show x${*}y
+IFS=
+printf 'pos emptyifs prefix @: '; show x${@}y
+printf 'pos emptyifs prefix *: '; show x${*}y
+printf 'pos quoted @: '; show "$@"
+printf 'pos quoted *: '; show "$*"
+)
+
+echo "== split: mixed IFS whitespace and non-whitespace =="
+(
+show() { printf '<%s>' "$@"; echo; }
+for ifs in ': ' ' :'; do
+    IFS=$ifs
+    for s in 'a b:c' 'a b: c' 'a:b c' 'a :b' 'a : :b' 'a::b' 'a  b:c' 'a b::c'; do
+        printf 'var[%s][%s]: ' "$ifs" "$s"; show $s
+    done
+done
+a=("a b:c" "" d)
+IFS=': '; printf 'arr colon-space @: '; show ${a[@]}
+printf 'arr colon-space *: '; show ${a[*]}
+IFS=' :'; printf 'arr space-colon @: '; show ${a[@]}
+printf 'arr space-colon *: '; show ${a[*]}
+)
+
 echo done
