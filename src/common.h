@@ -6,6 +6,11 @@
 #define _GNU_SOURCE
 #endif
 
+/* internal debug helpers (AST dump, arena poisoning, parse counters) */
+#ifndef EVIL_ENABLE_DEBUG
+#define EVIL_ENABLE_DEBUG 1
+#endif
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>

@@ -264,12 +264,14 @@ typedef struct cmd_tables {
         strvec disabled;
 } cmd_tables;
 
+#if EVIL_ENABLE_DEBUG
 /* startup debug flags (immutable after init) */
 typedef struct debug_flags {
         int case_trace;     /* EVIL_DEBUG_CASE */
         int ast_dump;       /* EVIL_DUMP_AST */
         int scratch_poison; /* EVIL_DEBUG_ARENA: poison restored scratch */
 } debug_flags;
+#endif
 
 /* loop/exec nesting: cleared and restored at function and subshell boundaries */
 typedef struct nest_state {
@@ -324,7 +326,9 @@ typedef struct shell {
         getopts_state getopts;
         char* nullable logical_pwd; /* $PWD as tracked internally (pwd -L) */
         strvec dirstack;            /* pushd/popd stack, bottom first */
+#if EVIL_ENABLE_DEBUG
         debug_flags dbg;
+#endif
         job_state js;
 
         /* reader/parser state (input stack, lines, input mode) */

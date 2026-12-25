@@ -301,7 +301,9 @@ const char* nonnull parser_error(const parser* nonnull p);
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text,
                                           size_t len, int extglob, int flags,
                                           int* nonnull ok);
+#if EVIL_ENABLE_DEBUG
 /* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
 void ast_dump(const command* nullable c, FILE* nonnull out);
+#endif
 
 #endif

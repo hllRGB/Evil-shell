@@ -31,8 +31,10 @@ void stinit_size(STAREA_T* nonnull area, size_t size);
 void stclear(STAREA_T* nonnull area);
 nodiscard void* nonnull stalloc(STAREA_T* nonnull area, size_t size);
 void stflush(STAREA_T* nonnull area);
+#if EVIL_ENABLE_DEBUG
 /* debug: fill the memory a checkpoint would discard with POISON */
 void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison);
+#endif
 nodiscard void* nonnull stalignalloc(STAREA_T* nonnull area, size_t size, uint8_t align);
 nodiscard STCHECKPOINT_T stcheckpoint(STAREA_T* nonnull area);
 void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp);

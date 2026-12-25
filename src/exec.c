@@ -3260,9 +3260,11 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                                 }
                                 int m = sh->shopts.extglob ? sh_match_extglob(pat_use, q, subj_use)
                                                            : sh_match(pat_use, q, subj_use);
+#if EVIL_ENABLE_DEBUG
                                 if (sh->dbg.case_trace && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
                                                 pat, subject, m, executing);
+#endif
                                 free(pat);
                                 free(q);
                                 free(pat_l);
@@ -3603,8 +3605,10 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c);
  * bytes are poisoned first so stale pointers do not read old data */
 static void scratch_restore(shell* nonnull sh, arena_checkpoint cp)
 {
+#if EVIL_ENABLE_DEBUG
         if (sh->dbg.scratch_poison)
                 stpoison(&sh->ec.scratch, cp, 0xDD);
+#endif
         arena_restore(&sh->ec.scratch, cp);
 }
 
@@ -4494,10 +4498,12 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                         failed = 1;
                                         break;
                                 }
+#if EVIL_ENABLE_DEBUG
                                 if (sh->dbg.ast_dump) {
                                         fflush(stdout);
                                         ast_dump(c, stderr);
                                 }
+#endif
                                 st = exec_list_resume(sh, c);
                                 /* an alias may inject several commands: keep
                                  * reading from the same (rewritten) input */
@@ -4524,10 +4530,12 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 p.braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 free(subs.v);
+#if EVIL_ENABLE_DEBUG
                 if (c && sh->dbg.ast_dump) {
                         fflush(stdout);
                         ast_dump(c, stderr);
                 }
+#endif
                 if (c && c->type == CMD_LIST)
                         c->top_list = 1;
                 if (!c) {
@@ -4725,10 +4733,12 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                 }
                                 break;
                         }
+#if EVIL_ENABLE_DEBUG
                         if (sh->dbg.ast_dump) {
                                 fflush(stdout);
                                 ast_dump(c, stderr);
                         }
+#endif
                         input_sync(sh->ps.input);
                         sh->ps.current_line = *line;
                         st = exec_list_resume(sh, c);
@@ -5060,10 +5070,12 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 v->value = xstrdup(h);
         }
 
+#if EVIL_ENABLE_DEBUG
         /* debug switches are read once, not on every command */
         sh->dbg.case_trace = getenv("EVIL_DEBUG_CASE") != NULL;
         sh->dbg.ast_dump = getenv("EVIL_DUMP_AST") != NULL;
         sh->dbg.scratch_poison = getenv("EVIL_DEBUG_ARENA") != NULL;
+#endif
 
         /* keep an inherited logical PWD when it names the current directory */
         const char* nullable env_pwd = var_get_str(sh->globals, "PWD");
