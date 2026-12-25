@@ -2666,6 +2666,41 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
         }
         const char* nullable rest = slash ? slash + 1 : NULL;
         char* nonnull comp = out_strndup(ta, pat, clen);
+        /* literal components need no directory scan */
+        int magic = 0;
+        for (size_t i = 0; i < clen; i++)
+                if (pat[i] == '*' || pat[i] == '?' || pat[i] == '[') {
+                        magic = 1;
+                        break;
+                }
+        if (sh->shopts.extglob && !magic) {
+                for (size_t i = 0; i + 1 < clen; i++)
+                        if (strchr("@+!?", pat[i]) && pat[i + 1] == '(') {
+                                magic = 1;
+                                break;
+                        }
+        }
+        if (!magic) {
+                char* nonnull full = glob_join(ta, dir, comp, 0);
+                int ok;
+                if (rest) {
+                        struct stat st;
+                        ok = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+                        if (ok)
+                                glob_walk(sh, a, rest, q + clen + 1, full, out, depth + 1);
+                } else {
+                        struct stat st;
+                        ok = lstat(full, &st) == 0;
+                        if (ok && sh->shopts.globskipdots &&
+                            (strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0))
+                                ok = 0;
+                        if (ok)
+                                sv_push_owned(out, out_strdup(a, full));
+                }
+                out_strfree(ta, full);
+                out_strfree(ta, comp);
+                return;
+        }
         unsigned char* nonnull cq = ta ? arena_alloc(ta, clen + 1) : xmalloc(clen + 1);
         memcpy(cq, q, clen);
         cq[clen] = 0;
