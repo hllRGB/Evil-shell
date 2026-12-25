@@ -2614,7 +2614,7 @@ static void run_debug_trap(shell* nonnull sh, int line)
 static int exec_simple(shell* nonnull sh, command* nonnull c);
 
 static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* nonnull argv, redirect* nullable redirs,
-                               const builtin* nullable bi)
+                                const builtin* nullable bi)
 {
         int is_exec = argc > 0 && argv[0][0] == 'e' && !strcmp(argv[0], "exec");
         redir_save sv = {0};
@@ -5148,14 +5148,14 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         /* bash compatibility identity: many scripts gate on these */
         {
                 var* nonnull v = var_create(sh->globals, "BASH_VERSION");
-                v->value = xstrdup("5.3.0(1)-release");
+                v->value = xstrdup("5.3.0(1)-evilshell");
                 v = var_create(sh->globals, "BASH_VERSINFO");
                 v->attrs |= V_ARRAY | V_READONLY;
                 var_array_set(v, 0, "5");
                 var_array_set(v, 1, "3");
                 var_array_set(v, 2, "0");
                 var_array_set(v, 3, "1");
-                var_array_set(v, 4, "release");
+                var_array_set(v, 4, "evilshell");
                 var_array_set(v, 5, "x86_64-pc-linux-gnu");
         }
 }

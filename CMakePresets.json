@@ -33,7 +33,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_FLAGS": "-std=gnu23 -O3 -flto=full -march=native -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables",
-        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld -flto=full -Wl,--gc-sections -Wl,--icf=all"
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld -flto=full -Wl,--gc-sections -Wl,--icf=all -Wl,-O3"
       }
     },
     {
@@ -47,9 +47,21 @@
     }
   ],
   "buildPresets": [
-    { "name": "dev", "configurePreset": "dev" },
-    { "name": "asan", "configurePreset": "asan" },
-    { "name": "release", "configurePreset": "release" },
-    { "name": "static", "configurePreset": "static" }
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "static",
+      "configurePreset": "static"
+    }
   ]
 }
