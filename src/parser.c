@@ -2864,6 +2864,8 @@ typedef struct cwctx {
         int in_dq;
         int flags;
         int tilde_next;
+        int assign_eq_seen;
+        int tilde_eq_next;
         const char* nonnull wbase; /* the text being compiled */
         size_t wlen;
         sub_ref* nullable subs; /* refs of the current token mapped into wbase */
@@ -3523,7 +3525,7 @@ static int compile_special(unsigned char ch, int flags, int in_dq)
                 return 1;
         if (!in_dq && (flags & WCF_TILDE) && ch == '~')
                 return 1;
-        if ((flags & WCF_ASSIGN) && (ch == ':' || ch == '='))
+        if ((flags & (WCF_ASSIGN | WCF_LIKELY_ASSIGN)) && (ch == ':' || ch == '='))
                 return 1;
         return 0;
 }
@@ -3650,10 +3652,26 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
                 }
                 if (!c->in_dq && ch == '~' && c->tilde_next && (c->flags & WCF_TILDE)) {
                         const char* nonnull q = s + 1;
-                        while (q < end && *q != '/' && *q != ':')
+                        int like = (c->flags & WCF_LIKELY_ASSIGN) != 0;
+                        while (q < end && *q != '/' && *q != ':' &&
+                               !(like && *q == '=' && q + 1 < end && q[1] == '~'))
                                 q++;
+                        int plain = 1;
+                        for (const char* r = s + 1; r < q; r++)
+                                if (strchr("\\'\"$`", *r)) {
+                                        plain = 0;
+                                        break;
+                                }
+                        if (!plain) {
+                                /* quoted/expanded tilde prefix: not a tilde */
+                                cw_lit(c, "~", 1, c->in_dq);
+                                s++;
+                                c->tilde_next = 0;
+                                continue;
+                        }
                         word_part* nonnull part = cw_emit(c, WE_TILDE);
                         part->u.tilde.text = arena_strndup(c->p->a, s, (size_t)(q - s));
+                        c->tilde_eq_next = like && q < end && *q == '=' && q + 1 < end && q[1] == '~';
                         s = q;
                         c->tilde_next = 0;
                         continue;
@@ -3672,7 +3690,27 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
                  * tilde context) or a quote-like byte that is ordinary here
                  * (e.g. '"' in a heredoc) */
                 cw_lit(c, s, 1, c->in_dq);
-                c->tilde_next = (c->flags & WCF_ASSIGN) && (ch == ':' || ch == '=');
+                if (c->flags & WCF_ASSIGN) {
+                        c->tilde_next = (ch == ':' || ch == '=');
+                } else if (c->flags & WCF_LIKELY_ASSIGN) {
+                        if (ch == ':') {
+                                c->tilde_next = 1;
+                        } else if (ch == '=') {
+                                if (c->tilde_eq_next) {
+                                        c->tilde_next = 1;
+                                } else if (!c->assign_eq_seen) {
+                                        c->assign_eq_seen = 1;
+                                        c->tilde_next = 1;
+                                } else {
+                                        c->tilde_next = 0;
+                                }
+                                c->tilde_eq_next = 0;
+                        } else {
+                                c->tilde_next = 0;
+                        }
+                } else {
+                        c->tilde_next = 0;
+                }
                 s++;
         }
 }
@@ -3680,6 +3718,9 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags)
 {
         int in_dq = (flags & (WCF_HEREDOC | WCF_PARAM_DQWORD)) ? 1 : 0;
+        if ((flags & WCF_TILDE) && !(flags & (WCF_ASSIGN | WCF_PARAM_ARG | WCF_HEREDOC | WCF_REPL)) &&
+            word_assignment_eq_n(text, len))
+                flags |= WCF_LIKELY_ASSIGN;
         word* nonnull w = arena_alloc(p->a, sizeof(*w));
         memset(w, 0, sizeof(*w));
         w->text = arena_strndup(p->a, text, len);
@@ -3705,6 +3746,8 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
             .in_dq = in_dq,
             .flags = flags,
             .tilde_next = (flags & WCF_TILDE) ? 1 : 0,
+            .assign_eq_seen = 0,
+            .tilde_eq_next = 0,
             .wbase = text,
             .wlen = len,
             .sub_base = SIZE_MAX,

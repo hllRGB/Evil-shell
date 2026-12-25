@@ -225,4 +225,28 @@ echo "${SRANDOM:+set} ${EPOCHREALTIME:+set}"
 [ "${DIRSTACK[0]}" = "$PWD" ] && echo dirstack-cwd
 ( cd /tmp; [ "${DIRSTACK[0]}" = "/tmp" ] && echo dirstack-cd )
 
+echo "== param: @K @k @A transforms =="
+v="a b"; printf '[%s]\n' "${v@K}" "${v@k}"
+unset v; printf '[%s]\n' "${v@K}" "${v@k}"
+va=(1 2); printf '[%s]\n' "${va@A}" "${va@K}" "${va@k}"
+printf '<%s>\n' "${va[@]@A}" "${va[*]@A}"
+printf '<%s>\n' "${va[@]@K}" "${va[*]@K}"
+printf '<%s>\n' "${va[@]@k}" "${va[*]@k}"
+printf '<%s>\n' "${va[@]@a}" "${va[*]@a}"
+set -- a "b c"
+printf '<%s>\n' "${@@A}" "${*@A}" "${@@K}" "${*@K}"
+
+echo "== tilde: after = in ordinary words =="
+echo x=~ x=~/foo x=a:~ x=~:y
+echo x=a=~ x=~=y x=~root/x=~ x=~root=z
+echo x=~$HOME x=~"a" ~"a" ~$HOME
+
+echo "== arith: ++/-- tokenization =="
+echo $((1++2)) $((1--2)) $((1+++2)) $((1++++2))
+echo $((1-- -2)) $((1 + +2)) $((x=1, x++ + 2))
+
+echo "== arith: expansion error continues script =="
+echo $((4<<=1))
+echo after-arith-error
+
 echo done

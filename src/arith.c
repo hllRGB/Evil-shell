@@ -292,6 +292,22 @@ static void a_next(ap* nonnull a)
 
         int n = a_op_match(a->p, a->t.op);
         if (n) {
+                /* ++/-- only tokenize as inc/dec after a name, or when
+                 * prefixing a name; otherwise bash parses + + / - - */
+                if (n == 2 && a->t.op[1] == a->t.op[0] &&
+                    (a->t.op[0] == '+' || a->t.op[0] == '-')) {
+                        int incdec = a->t.type == AT_NAME;
+                        if (!incdec) {
+                                const char* nonnull xp = a->p + 2;
+                                while (*xp == ' ' || *xp == '\t' || *xp == '\n')
+                                        xp++;
+                                incdec = a_isalpha((unsigned char)*xp) || *xp == '_';
+                        }
+                        if (!incdec) {
+                                n = 1;
+                                a->t.op[1] = 0;
+                        }
+                }
                 a->p += n;
                 a->t.type = AT_OP;
                 return;
@@ -644,6 +660,8 @@ static int binop_prec(const char* nonnull op)
         char c0 = op[0], c1 = op[1];
         if (c1 == '=' && strchr("+-*/%&^|", c0))
                 return 0; /* += -= ... are assignments, not binary ops */
+        if ((c0 == '+' || c0 == '-') && c1 == c0)
+                return 0; /* ++ / -- are inc/dec tokens, never binary */
         switch (c0) {
         case '|':
                 return c1 == '|' ? 1 : 3;

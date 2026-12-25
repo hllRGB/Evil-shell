@@ -1289,42 +1289,78 @@ static void sb_dq_escape(strbuf* nonnull b, const char* nonnull s)
         }
 }
 
-static void sb_sq_quote(strbuf* nonnull b, const char* nonnull s)
+/* bash sh_quote_reusable (flags=0): single quotes, or $'...' for controls */
+static char* nonnull quote_reusable(const char* nonnull s)
 {
-        sb_putc(b, '\'');
-        for (; *s; s++) {
-                if (*s == '\'')
-                        sb_puts(b, "'\\''");
+        int ctrl = 0;
+        for (const char* sp = s; *sp; sp++)
+                if ((unsigned char)*sp < 0x20 || *sp == 0x7f) {
+                        ctrl = 1;
+                        break;
+                }
+        if (ctrl)
+                return ansi_c_quote(s);
+        strbuf qb;
+        sb_init(&qb);
+        sb_putc(&qb, '\'');
+        for (const char* sp = s; *sp; sp++) {
+                if (*sp == '\'')
+                        sb_puts(&qb, "'\\''");
                 else
-                        sb_putc(b, *s);
+                        sb_putc(&qb, *sp);
         }
-        sb_putc(b, '\'');
+        sb_putc(&qb, '\'');
+        return sb_finish(&qb);
 }
 
-/* declare-style rendering for ${var@A} */
-static char* nonnull param_declaration(const char* nonnull name, var* nullable vv)
+/* bash string_var_assignment: ${v@A} for a scalar/array member value */
+static char* nullable string_var_assignment(shell* sh, const char* nonnull name, var* nullable vv,
+                                            const char* nullable val)
+{
+        char* nullable qval = val ? quote_reusable(val) : NULL;
+        char* nullable al = vv ? attr_letters(vv) : NULL;
+        const char* attrs = al ? al : "";
+        int local = sh->function_scope && var_find_local_raw(sh->function_scope, name) == vv;
+        strbuf b;
+        sb_init(&b);
+        if (attrs[0] && !qval)
+                sb_printf(&b, "declare -%s %s", attrs, name);
+        else if (attrs[0])
+                sb_printf(&b, "declare -%s %s=%s", attrs, name, qval);
+        else if (local && qval)
+                sb_printf(&b, "declare %s=%s", name, qval);
+        else if (local)
+                sb_printf(&b, "declare %s", name);
+        else if (qval)
+                sb_printf(&b, "%s=%s", name, qval);
+        else {
+                free(qval);
+                free(al);
+                return NULL;
+        }
+        free(qval);
+        free(al);
+        return sb_finish(&b);
+}
+
+/* array_to_assign / assoc_to_assign rendering */
+static char* nonnull array_assign_value(var* nonnull vv)
 {
         strbuf b;
         sb_init(&b);
-        char attrs[16];
-        attrs[0] = 0;
-        if (vv) {
-                char* nonnull al = attr_letters(vv);
-                snprintf(attrs, sizeof(attrs), "%s", al);
-                free(al);
-        }
-        if (!vv) {
-                sb_printf(&b, "%s=", name);
-                sb_sq_quote(&b, "");
-        } else if (vv->attrs & V_ASSOC) {
-                sb_printf(&b, "declare -%s %s", attrs, name);
+        sb_putc(&b, '(');
+        if (vv->attrs & V_ASSOC) {
+                for (size_t i = 0; i < vv->assoc_len; i++) {
+                        sb_printf(&b, "[%s]=\"", vv->assoc[i].key);
+                        sb_dq_escape(&b, vv->assoc[i].val);
+                        sb_puts(&b, "\" ");
+                }
         } else if (vv->attrs & V_ARRAY) {
-                sb_printf(&b, "declare -%s %s=(", attrs, name);
-                int first = 1;
                 var_array_iter it;
                 intmax_t ai;
                 char* nonnull av;
                 var_array_iter_init(&it, vv);
+                int first = 1;
                 while (var_array_iter_next(&it, &ai, &av)) {
                         if (!first)
                                 sb_putc(&b, ' ');
@@ -1333,19 +1369,12 @@ static char* nonnull param_declaration(const char* nonnull name, var* nullable v
                         sb_dq_escape(&b, av);
                         sb_putc(&b, '"');
                 }
-                sb_puts(&b, ")");
-        } else if (!attrs[0]) {
-                sb_printf(&b, "%s=", name);
-                sb_sq_quote(&b, vv->value ? vv->value : "");
-        } else {
-                sb_printf(&b, "declare -%s %s=\"", attrs, name);
-                sb_dq_escape(&b, vv->value ? vv->value : "");
-                sb_putc(&b, '"');
         }
+        sb_putc(&b, ')');
         return sb_finish(&b);
 }
 
-/* key/value rendering for ${var@K} */
+/* key/value rendering for ${var[@]@K} */
 static char* nonnull param_kv(var* nullable vv)
 {
         strbuf b;
@@ -1355,12 +1384,9 @@ static char* nonnull param_kv(var* nullable vv)
         int first = 1;
         if (vv->attrs & V_ASSOC) {
                 for (size_t i = 0; i < vv->assoc_len; i++) {
-                        if (!first)
-                                sb_putc(&b, ' ');
-                        first = 0;
                         sb_printf(&b, "%s \"", vv->assoc[i].key);
                         sb_dq_escape(&b, vv->assoc[i].val);
-                        sb_putc(&b, '"');
+                        sb_puts(&b, "\" ");
                 }
         } else if (vv->attrs & V_ARRAY) {
                 var_array_iter it;
@@ -1759,17 +1785,135 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
         }
 
         if (op[0] == '@') {
-                if (op[1] == 'a' || op[1] == 'A' || op[1] == 'K' || op[1] == 'P') {
-                        var* nullable vv = var_find(sh->scope, r->name);
-                        char* nonnull res;
-                        if (op[1] == 'P')
-                                res = sh_prompt_expand(sh, vv && vv->value ? vv->value : "");
-                        else if (op[1] == 'a')
-                                res = vv ? attr_letters(vv) : xstrdup("");
-                        else if (op[1] == 'A')
-                                res = param_declaration(r->name, vv);
-                        else
-                                res = param_kv(vv);
+                int is_at = *at != 0;
+                int is_star = *star != 0;
+                int positional = !r->has_sub && (!strcmp(r->name, "@") || !strcmp(r->name, "*"));
+                if (positional && (op[1] == 'A' || op[1] == 'K' || op[1] == 'k')) {
+                        pval_free(v);
+                        if (op[1] == 'A') {
+                                strbuf b;
+                                sb_init(&b);
+                                if (sh->cf.argc > 0) {
+                                        sb_puts(&b, "set --");
+                                        for (int i = 0; i < sh->cf.argc; i++) {
+                                                char* nonnull q = quote_reusable(sh->cf.argv[i]);
+                                                sb_putc(&b, ' ');
+                                                sb_puts(&b, q);
+                                                free(q);
+                                        }
+                                }
+                                if (e->in_dq && is_at && sh->cf.argc > 0) {
+                                        pval_push(v, "set");
+                                        pval_push(v, "--");
+                                        for (int i = 0; i < sh->cf.argc; i++) {
+                                                char* nonnull q = quote_reusable(sh->cf.argv[i]);
+                                                pval_push_owned(v, q);
+                                        }
+                                        sb_free(&b);
+                                        *at = 1;
+                                        *star = 0;
+                                } else {
+                                        pval_push_owned(v, sb_finish(&b));
+                                }
+                                return;
+                        }
+                        for (int i = 0; i < sh->cf.argc; i++) {
+                                char* nonnull q = quote_reusable(sh->cf.argv[i]);
+                                pval_push_owned(v, q);
+                        }
+                        *at = is_at;
+                        *star = is_star;
+                        return;
+                }
+                var* nullable vv = var_find(sh->scope, r->name);
+                int arr_all = r->has_sub && (!strcmp(r->sub, "@") || !strcmp(r->sub, "*")) && vv &&
+                              (vv->attrs & (V_ARRAY | V_ASSOC));
+                if (op[1] == 'a') {
+                        if (arr_all) {
+                                size_t cnt = (vv->attrs & V_ASSOC) ? vv->assoc_len
+                                                                   : var_array_count(vv);
+                                char* nonnull res = attr_letters(vv);
+                                pval_free(v);
+                                for (size_t k = 0; k < cnt; k++)
+                                        pval_push_owned(v, xstrdup(res));
+                                free(res);
+                                return;
+                        }
+                        char* nonnull res = vv ? attr_letters(vv) : xstrdup("");
+                        pval_free(v);
+                        pval_push_owned(v, res);
+                        return;
+                }
+                if (op[1] == 'K' || op[1] == 'k') {
+                        if (arr_all) {
+                                pval_free(v);
+                                if (op[1] == 'K') {
+                                        pval_push_owned(v, param_kv(vv));
+                                } else if (vv->attrs & V_ASSOC) {
+                                        for (size_t k = 0; k < vv->assoc_len; k++) {
+                                                pval_push(v, vv->assoc[k].key);
+                                                pval_push(v, vv->assoc[k].val);
+                                        }
+                                } else {
+                                        var_array_iter it;
+                                        intmax_t ai;
+                                        char* nonnull av;
+                                        var_array_iter_init(&it, vv);
+                                        while (var_array_iter_next(&it, &ai, &av)) {
+                                                char ibuf[32];
+                                                itoa_buf(ibuf, ai);
+                                                pval_push(v, ibuf);
+                                                pval_push(v, av);
+                                        }
+                                }
+                                return;
+                        }
+                        const char* nullable val = v->n ? v->v[0] : NULL;
+                        char* nonnull res = val ? quote_reusable(val) : xstrdup("");
+                        pval_free(v);
+                        pval_push_owned(v, res);
+                        *at = *star = 0;
+                        return;
+                }
+                if (op[1] == 'A') {
+                        if (arr_all) {
+                                char* nonnull attrs = attr_letters(vv);
+                                char* nonnull val = array_assign_value(vv);
+                                const char* nonnull vname = vv->name ? vv->name : r->name;
+                                if (e->in_dq && is_at) {
+                                        pval_free(v);
+                                        pval_push(v, "declare");
+                                        strbuf ab;
+                                        sb_init(&ab);
+                                        sb_printf(&ab, "-%s", attrs);
+                                        pval_push_owned(v, sb_finish(&ab));
+                                        strbuf vb;
+                                        sb_init(&vb);
+                                        sb_printf(&vb, "%s=%s", vname, val);
+                                        pval_push_owned(v, sb_finish(&vb));
+                                        *at = 1;
+                                        *star = 0;
+                                } else {
+                                        strbuf b;
+                                        sb_init(&b);
+                                        sb_printf(&b, "declare -%s %s=%s", attrs, vname, val);
+                                        pval_free(v);
+                                        pval_push_owned(v, sb_finish(&b));
+                                }
+                                free(attrs);
+                                free(val);
+                                return;
+                        }
+                        const char* nullable val = v->n ? v->v[0] : NULL;
+                        char* nullable res =
+                            string_var_assignment(sh, vv ? vv->name : r->name, vv, val);
+                        pval_free(v);
+                        pval_push_owned(v, res ? res : xstrdup(""));
+                        *at = *star = 0;
+                        return;
+                }
+                if (op[1] == 'P') {
+                        char* nonnull res = sh_prompt_expand(sh, vv && vv->value ? vv->value : "");
                         pval_free(v);
                         pval_push_owned(v, res);
                         return;
@@ -2037,7 +2181,7 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
         int err = 0;
         intmax_t val = arith_eval(sh, exp, &err);
         if (err == 3)
-                sh_error(sh, 1, "attempted assignment to non-variable: %s", exp);
+                sh_expand_error(sh, 1, "attempted assignment to non-variable: %s", exp);
         if (err == 4) { /* readonly: message already printed */
                 free(exp);
                 sh_throw(sh, EXN_ARITH, 1, 0);
