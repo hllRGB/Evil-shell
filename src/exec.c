@@ -3921,7 +3921,8 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
         set_bash_command(sh, c);
-        run_debug_trap(sh, c->line);
+        if (sh->ts.ntrap_entries)
+                run_debug_trap(sh, c->line);
         char* nullable words_small[8];
         strvec words;
         sv_init(&words);
@@ -4069,7 +4070,10 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                         var* nullable v = var_find(sh->scope, ai->name);
                         ai->allow_ro = !(v && (v->attrs & V_READONLY));
                 }
-                st = exec_argv_redirected(sh, (int)words.len, words.v, redirs, bi);
+                if (!redirs && !sh->ec.pipe_amp)
+                        st = run_command_argv_bi(sh, (int)words.len, words.v, 0, bi);
+                else
+                        st = exec_argv_redirected(sh, (int)words.len, words.v, redirs, bi);
                 for (array_item* nullable ai = arrays; ai; ai = ai->next)
                         if (ai->after_command)
                                 arr_st |= apply_array_item(sh, ai, NULL);
@@ -4130,10 +4134,14 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                         }
                 }
         }
-        sv_free(&words);
-        free_assigns(assigns);
-        free_array_items(arrays);
-        procsub_close(sh, pmark);
+        if (!words.a)
+                sv_free(&words);
+        if (assigns)
+                free_assigns(assigns);
+        if (arrays)
+                free_array_items(arrays);
+        if (sh->ec.procsub_n > pmark)
+                procsub_close(sh, pmark);
         return st;
 }
 

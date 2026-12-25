@@ -4392,7 +4392,7 @@ static const builtin* nullable find_builtin_cached(const char* nonnull name)
 
 const builtin* nullable find_builtin(const shell* nonnull sh, const char* nonnull name)
 {
-        if (is_disabled(sh, name))
+        if (sh->cmds.disabled.len && is_disabled(sh, name))
                 return NULL;
         return find_builtin_cached(name);
 }
