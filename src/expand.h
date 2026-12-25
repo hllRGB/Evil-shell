@@ -8,6 +8,7 @@
 #define XF_GLOB 0x02
 #define XF_TILDE 0x04
 #define XF_ASSIGN 0x08
+#define XF_CASE 0x10
 
 void expand_word(shell* nonnull sh, const char* nonnull text, int flags, strvec* nonnull out);
 /* structured variants: use the compiled word IR when present */

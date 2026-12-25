@@ -428,6 +428,7 @@ typedef struct expctx {
         int force_dq; /* every part is treated as quoted (inside "${...}") */
         int oparg;    /* expanding a ${x:-word} operand: literals may split */
         int split;    /* command word will undergo field splitting */
+        int case_word; /* expanding the word of a case statement */
 } expctx;
 
 static void register_procsub_fd(shell* nonnull sh, int fd)
@@ -1079,10 +1080,31 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
         if (at) {
                 if (v->n == 0)
                         return;
+                int case_del = 0;
+                if (e->case_word) {
+                        /* bash's W_NOSPLIT2 join uses CTLNUL for quoted
+                         * empty @ elements and for unquoted positional ones
+                         * when IFS starts with a non-space character */
+                        if (e->in_dq) {
+                                case_del = 1;
+                        } else if (!v->indexed) {
+                                const char* nonnull ifs = shell_ifs(e->sh);
+                                case_del = ifs[0] && ifs[0] != ' ';
+                        }
+                }
                 for (size_t i = 0; i < v->n; i++) {
                         if (i > 0)
                                 xf_break(e->xf);
-                        xf_puts(e->xf, v->v[i], e->in_dq);
+                        const char* nonnull val = v->v[i];
+                        if (!val[0] && e->case_word) {
+                                if (case_del) {
+                                        xf_puts(e->xf, "\177", 0);
+                                        continue;
+                                }
+                                xf_mark_quoted(e->xf);
+                                continue;
+                        }
+                        xf_puts(e->xf, val, e->in_dq);
                         if (e->in_dq)
                                 xf_mark_quoted(e->xf);
                 }
@@ -2717,8 +2739,7 @@ static void glob_failed(shell* nonnull sh, arena* nullable a, const char* nonnul
 {
         if (sh->shopts.failglob) {
                 warnx_("no match: %s", pat);
-                sh->lc.status = 1;
-                sh->ec.expand_failed = 1;
+                sh_throw(sh, EXN_EXPAND, 1, 0);
         } else if (sh->shopts.nullglob) {
                 /* nothing */
         } else {
@@ -3173,7 +3194,12 @@ void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec
         arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
         xfields xf;
         xfs_init(&xf, &sh->ec.xf_arena);
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .split = (flags & XF_SPLIT) != 0};
+        expctx e = {.sh = sh,
+                    .xf = &xf,
+                    .in_dq = 0,
+                    .depth = 0,
+                    .split = (flags & XF_SPLIT) != 0,
+                    .case_word = (flags & XF_CASE) != 0};
         expand_parts(&e, w->parts);
         if (w->explicit_empty) {
                 if (xf.len == 0) {

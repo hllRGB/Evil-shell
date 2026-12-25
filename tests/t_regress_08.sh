@@ -298,4 +298,58 @@ IFS=' :'; printf 'arr space-colon @: '; show ${a[@]}
 printf 'arr space-colon *: '; show ${a[*]}
 )
 
+echo "== failglob: abort current unit, not the rest of the file =="
+hf=${TMPDIR:-/tmp}/evil_fg_st
+( eval 'shopt -s failglob; echo /nonexistent_zz*; echo after' ) 2> $hf
+echo "st=$?"
+rm -f $hf
+
+echo "== BASH_COMMAND: current, function, loop, trap, arith, cond =="
+(
+echo "bc1=[$BASH_COMMAND]"
+f() { echo "fn=[$BASH_COMMAND]"; }
+f arg
+for i in 1 2; do echo "loop=[$BASH_COMMAND]"; done
+trap 'printf "exit=[%s]\n" "$BASH_COMMAND"' EXIT
+i=42; echo $i
+)
+( trap 'printf "ar=[%s]\n" "$BASH_COMMAND"' EXIT; ((1+1)) )
+( trap 'printf "cd=[%s]\n" "$BASH_COMMAND"' EXIT; [[ 1 == 1 ]] )
+
+echo "== GROUPS: initialized group array =="
+echo "${GROUPS[*]}|${#GROUPS[@]}|${GROUPS[0]}"
+( cd /tmp; echo "${GROUPS[0]}|${#GROUPS[@]}" )
+
+echo "== case: @/* expansion join =="
+(
+D=$(printf '\177')
+set -- "a b" "" c
+a=("a b" "" c)
+IFS=:
+case $@ in "a b  c") echo "1 two";; esac
+case $@ in "a b ${D} c") echo "2 del";; esac
+case "$@" in "a b  c") echo "3 q two";; esac
+case "$@" in "a b ${D} c") echo "4 q del";; esac
+case ${a[@]} in "a b  c") echo "5 arr two";; esac
+case ${a[@]} in "a b ${D} c") echo "6 arr del";; esac
+case "${a[@]}" in "a b  c") echo "7 qarr two";; esac
+case "${a[@]}" in "a b ${D} c") echo "8 qarr del";; esac
+case x${@}y in "xa b  cy") echo "9 comp two";; esac
+case x${@}y in "xa b ${D} cy") echo "10 comp del";; esac
+case x${a[@]}y in "xa b  cy") echo "11 comparr two";; esac
+case x${a[@]}y in "xa b ${D} cy") echo "12 comparr del";; esac
+case "x${@}y" in "xa b  cy") echo "13 qcomp two";; esac
+case "x${@}y" in "xa b ${D} cy") echo "14 qcomp del";; esac
+unset IFS
+case $@ in "a b  c") echo "15 def two";; esac
+case $@ in "a b ${D} c") echo "16 def del";; esac
+case ${a[@]} in "a b  c") echo "17 defarr two";; esac
+case ${a[@]} in "a b ${D} c") echo "18 defarr del";; esac
+IFS=
+case $@ in "a b  c") echo "19 null two";; esac
+case $@ in "a b${D}c") echo "20 null delnc";; esac
+case ${a[@]} in "a b  c") echo "21 nullarr two";; esac
+case ${a[@]} in "a bc") echo "22 nullarr concat";; esac
+)
+
 echo done

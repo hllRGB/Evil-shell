@@ -142,7 +142,7 @@ typedef struct exec_ctx {
         int* nullable procsub_fds; /* process-substitution fds */
         int procsub_n;
         int procsub_cap;
-        int expand_failed; /* failglob: abandon the current command */
+        const command* nullable bc_cmd; /* cached BASH_COMMAND source node */
         int pipe_amp;      /* |&: dup 2>&1 after command redirections */
         /* scratch arena for command-scoped temporaries: the outermost
          * exec_command() checkpoints it, nested calls share it */

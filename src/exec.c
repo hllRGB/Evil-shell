@@ -277,10 +277,12 @@ static void cmd_render(strbuf* nonnull b, const command* nullable c)
         case CMD_SIMPLE:
                 for (const elem* nullable e = c->u.simple.elems; e; e = e->next) {
                         cmd_sep(b);
-                        if (e->type == ELEM_WORD)
-                                sb_puts(b, e->u.w->text);
-                        else
+                        if (e->type == ELEM_WORD) {
+                                if (e->u.w)
+                                        sb_puts(b, e->u.w->text);
+                        } else {
                                 sb_printf(b, "%s=(...)", e->u.arr.name);
+                        }
                 }
                 for (const redirect* nullable r = c->redirs; r; r = r->next) {
                         cmd_sep(b);
@@ -380,6 +382,31 @@ static char* nonnull command_to_text(const command* nullable c)
         sb_init(&b);
         cmd_render(&b, c);
         return sb_finish(&b);
+}
+
+/* update BASH_COMMAND before a command runs; cache by AST node */
+static void set_bash_command(shell* nonnull sh, const command* nullable c)
+{
+        /* inside a trap action bash keeps the triggering command */
+        if (!c || sh->ec.bc_cmd == c || sh->ts.in_trap || sh->ts.in_err_trap ||
+            sh->ts.in_exit_trap)
+                return;
+        sh->ec.bc_cmd = c;
+        char* nonnull txt;
+        if (c->type == CMD_ARITH || c->type == CMD_COND) {
+                strbuf b;
+                sb_init(&b);
+                int cond = c->type == CMD_COND;
+                sb_puts(&b, cond ? "[[" : "((");
+                sb_puts(&b, cond ? c->u.cond.text : c->u.arith.text);
+                sb_puts(&b, cond ? "]]" : "))");
+                txt = sb_finish(&b);
+        } else {
+                txt = command_to_text(c);
+        }
+        var* nonnull v = var_set(sh->scope, "BASH_COMMAND");
+        free(v->value);
+        v->value = txt;
 }
 
 /* resolve a job spec: %N, %+, %-, %%, %?string, %string (the % is
@@ -1195,12 +1222,6 @@ static char* nullable expand_redirect_target(shell* nonnull sh, word* nonnull w,
                 flags |= XF_SPLIT | XF_GLOB;
         for (word* nullable alt = w; alt; alt = alt->alt_next)
                 expand_word_ir(sh, alt, flags, &v);
-        if (sh->ec.expand_failed) {
-                /* failglob: let the caller abandon the command silently */
-                sh->ec.expand_failed = 0;
-                sv_free(&v);
-                return NULL;
-        }
         if (v.len > 1) {
                 sv_free(&v);
                 warnx_("%s: ambiguous redirect", w ? w->text : "");
@@ -3208,7 +3229,7 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
         sv_init(&wv);
         wv.a = sh_scratch_arena(sh);
         wv.elems_in_arena = wv.a != NULL;
-        expand_word_ir(sh, c->u.case_cmd.word, XF_TILDE, &wv);
+        expand_word_ir(sh, c->u.case_cmd.word, XF_TILDE | XF_CASE, &wv);
         /* multiple words (e.g. $@) are joined with spaces (bash) */
         strbuf subj;
         sb_init(&subj);
@@ -3691,6 +3712,7 @@ static int exec_list_resume(shell* nonnull sh, command* nonnull left)
 
 static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
 {
+        set_bash_command(sh, c);
         if (sh->opts.xtrace) {
                 fflush(stdout);
                 fprintf(stderr, "+ (( %s ))\n", c->u.arith.text);
@@ -3730,6 +3752,7 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
 
 static int exec_cond_cmd(shell* nonnull sh, command* nonnull c)
 {
+        set_bash_command(sh, c);
         if (sh->opts.xtrace) {
                 fflush(stdout);
                 fprintf(stderr, "+ [[ %s ]]\n", c->u.cond.text);
@@ -3892,6 +3915,7 @@ static void sv_push_take(strvec* nonnull sv, char* nonnull s)
 static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
+        set_bash_command(sh, c);
         run_debug_trap(sh, c->line);
         char* nullable words_small[8];
         strvec words;
@@ -3982,16 +4006,6 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                                 rr->target ? rr->target->text : "-");
                 fputc('\n', stderr);
                 fflush(stderr);
-        }
-
-        if (sh->ec.expand_failed) {
-                /* failglob: the command is not executed (bash) */
-                sh->ec.expand_failed = 0;
-                sv_free(&words);
-                free_assigns(assigns);
-                free_array_items(arrays);
-                procsub_close(sh, pmark);
-                return 1;
         }
 
         if (sh->opts.restricted && words.len > 0 && strchr(words.v[0], '/')) {
@@ -4542,6 +4556,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
         sh->ar.keep = save_keep;
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
+        sh->ec.bc_cmd = NULL;
         return st;
 }
 
@@ -4765,6 +4780,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         }
         sh->ar.cur = save_arena;
         sh->ar.keep = save_keep;
+        sh->ec.bc_cmd = NULL;
         return st;
 }
 
@@ -4788,7 +4804,8 @@ int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts
                  * the unit (bash) */
-                if (sh->xs.exn_kind == EXN_EXPAND && input_is_fd) {
+                if (sh->xs.exn_kind == EXN_EXPAND && input_is_fd && !sh->opts.errexit) {
+                        sh->lc.status = sh->xs.exn_code;
                         sh->xs.exn_kind = EXN_NONE;
                         continue;
                 }
@@ -5066,6 +5083,43 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 sh->logical_pwd = xstrdup(v->value);
         }
         sh_dirstack_sync(sh);
+        /* GROUPS: current group list, primary gid first (bash order) */
+        {
+                long mg = sysconf(_SC_NGROUPS_MAX);
+                if (mg < 32)
+                        mg = 32;
+                gid_t* nonnull gs = xmalloc((size_t)mg * sizeof(gid_t));
+                int ng = getgroups((int)mg, gs);
+                if (ng < 0)
+                        ng = 0;
+                gid_t primary = getgid();
+                int found = -1;
+                for (int i = 0; i < ng; i++)
+                        if (gs[i] == primary) {
+                                found = i;
+                                break;
+                        }
+                if (found < 0 && ng < mg) {
+                        for (int i = ng; i > 0; i--)
+                                gs[i] = gs[i - 1];
+                        gs[0] = primary;
+                        ng++;
+                        found = 0;
+                }
+                if (found > 0) {
+                        gs[found] = gs[0];
+                        gs[0] = primary;
+                }
+                var_remove(sh->globals, "GROUPS");
+                var* nonnull gv = var_create(sh->globals, "GROUPS");
+                gv->attrs |= V_ARRAY;
+                char gbuf[32];
+                for (int i = 0; i < ng; i++) {
+                        snprintf(gbuf, sizeof(gbuf), "%u", (unsigned)gs[i]);
+                        var_array_set(gv, (size_t)i, gbuf);
+                }
+                free(gs);
+        }
         var* nullable shlvl = var_find(sh->globals, "SHLVL");
         int lvl = shlvl && shlvl->value ? atoi(shlvl->value) + 1 : 1;
         shlvl = var_set(sh->globals, "SHLVL");
