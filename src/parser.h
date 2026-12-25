@@ -265,7 +265,6 @@ typedef struct parser {
         size_t read_ahead;    /* bytes the lexer read past the current token (heredoc bodies) */
 } parser;
 
-void parser_init(parser* nonnull p, arena* nonnull a, const char* nonnull input, size_t len);
 /* append N bytes to the shared input (fetch callbacks use this) */
 int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t n);
 /* enable alias expansion (the lookup is a read-only view of the table);

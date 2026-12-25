@@ -10,7 +10,6 @@
 #define XF_ASSIGN 0x08
 #define XF_CASE 0x10
 
-void expand_word(shell* nonnull sh, const char* nonnull text, int flags, strvec* nonnull out);
 /* structured variants: use the compiled word IR when present */
 void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec* nonnull out);
 char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w);

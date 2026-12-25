@@ -40,6 +40,5 @@ void strewind(STAREA_T* nonnull area, STCHECKPOINT_T cp);
 nodiscard void* nonnull xmalloc(size_t size);
 nodiscard void* nonnull xcalloc(size_t count, size_t size);
 nodiscard void* nonnull xrealloc(void* nullable ptr, size_t size);
-void xfree(void* nullable ptr);
 
 #endif
