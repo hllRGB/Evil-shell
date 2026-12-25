@@ -4,7 +4,12 @@
 #include "arith.h"
 #include "exec.h"
 #include "expand.h"
+#ifndef EVIL_ENABLE_HELP
+#define EVIL_ENABLE_HELP 1
+#endif
+#if EVIL_ENABLE_HELP
 #include "help_docs.h" /* generated from bash's builtins .def files */
+#endif
 #include "parser.h"
 
 /* ================= helpers ================= */
@@ -3909,6 +3914,7 @@ int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         return status;
 }
+#if EVIL_ENABLE_HELP
 static const char* nullable help_find(const char* nonnull name)
 {
         for (int i = 0; help_docs[i].name; i++)
@@ -4045,6 +4051,7 @@ int bi_help(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         return 0;
 }
+#endif /* EVIL_ENABLE_HELP */
 static const char* nullable array_elem(shell* nonnull sh, const char* nonnull name, size_t idx)
 {
         var* nullable v = var_find(sh->scope, name);
@@ -4240,7 +4247,9 @@ int bi_fc(shell* nonnull, int, char* nullable* nonnull);
 int bi_history(shell* nonnull, int, char* nullable* nonnull);
 int bi_bind(shell* nonnull, int, char* nullable* nonnull);
 int bi_enable(shell* nonnull, int, char* nullable* nonnull);
+#if EVIL_ENABLE_HELP
 int bi_help(shell* nonnull, int, char* nullable* nonnull);
+#endif
 int bi_caller(shell* nonnull, int, char* nullable* nonnull);
 int bi_compgen(shell* nonnull, int, char* nullable* nonnull);
 int bi_complete(shell* nonnull, int, char* nullable* nonnull);
@@ -4288,7 +4297,9 @@ static const builtin builtins[] = {
     {"fg", bi_fg, 0},
     {"getopts", bi_getopts, 0},
     {"hash", bi_hash, 0},
+#if EVIL_ENABLE_HELP
     {"help", bi_help, 0},
+#endif
     {"history", bi_history, 0},
     {"jobs", bi_jobs, 0},
     {"kill", bi_kill, 0},
