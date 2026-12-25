@@ -1,0 +1,122 @@
+echo "== arith: base#digits =="
+echo $((16#E6)) $((2#1010)) $((36#Z)) $((0xFF))
+
+echo "== arith: plain reference does not create =="
+unset z
+echo $((z+1))
+echo "z=[${z+set}]"
+((z=5)); echo "z=$z"
+unset w; ((w++)); echo "w=$w"
+a=(); ((a[2]=7)); echo "a2=${a[2]}"
+
+echo "== arith: integer += is arithmetic =="
+declare -i n=5
+n+=3
+echo "n=$n"
+f_int() { local -i q=1; q+=2; echo "q=$q"; }
+f_int
+
+echo "== arith: errors are fatal =="
+( echo $((1/0)); echo not-reached ); echo "status=$?"
+
+echo "== assign: unset local shadows outer =="
+o=outer
+f_loc() { local o=inner; unset o; echo "in=[$o]"; }
+f_loc
+echo "out=$o"
+
+echo "== assign: unset nameref unsets target =="
+x=5; declare -n r=x
+unset r
+echo "x=[${x-unset}]"
+declare -p r
+unset -n r
+echo "r=[${r+set}]"
+
+echo "== assign: nameref array append =="
+f_na() { local -n h=hist; h+=(a b); }
+f_na
+declare -p hist
+
+echo "== assign: unset array =="
+aa=(x y z); unset 'aa[@]'
+echo "n=${#aa[@]}"; aa+=(q); declare -p aa
+bb=(1 2 3); unset 'bb[-1]'; echo "bb=${bb[@]}"
+
+echo "== printf: %(fmt)T and 'c =="
+printf '%(%Y-%m-%d)T\n' 0
+printf '%X %d\n' "'█" "'A"
+
+echo "== read: -N counts characters =="
+read -rN1 x <<< "█a"; echo "x=[$x] len=${#x}"
+read -rN3 y <<< " a b"; echo "y=[$y]"
+read -rN2 m1 m2 <<< "x y z"; echo "m1=[$m1] m2=[$m2]"
+read -n5 p1 p2 <<< "x y zz"; echo "p1=[$p1] p2=[$p2]"
+
+echo "== param: @Q always quotes =="
+v1='a b'; v2=abc
+echo "${v1@Q}" "${v2@Q}"
+
+echo "== param: arithmetic offset expands =="
+sx=abcdef
+echo "${sx:$(echo 2):$(echo 2)}"
+
+echo "== cmdsub: file read =="
+printf 'line1\nline2\n\n' > ${TMPDIR:-/tmp}/evil_regress_file.txt
+fv=$(<${TMPDIR:-/tmp}/evil_regress_file.txt); echo "[$fv]"
+echo $(<${TMPDIR:-/tmp}/evil_regress_missing) st=$?
+rm -f ${TMPDIR:-/tmp}/evil_regress_file.txt
+
+echo "== cmdsub: heredoc with ) in body =="
+hv=$(cat <<EOF
+)
+EOF
+)
+echo "hv=[$hv]"
+
+echo "== (( vs ( (: fallback =="
+((echo hi) )
+( ((echo hi)) ); echo "arith-status=$?"
+
+echo "== syntax variants =="
+f_args() { for param; do echo "arg=$param"; done; }
+f_args one two
+for i in a b; { echo "brace-for=$i"; }
+for ((j=0;j<2;j++)); { echo "arith-for=$j"; }
+! ; echo "bang=$?"
+! ! ; echo "double-bang=$?"
+
+echo "== redirect restore after return =="
+f_redir() { case x in x) return 3;; esac >&2; }
+f_redir; echo "st=$?"; echo "stdout-still-works"
+
+echo "== procsub: fds are released =="
+i=0
+while ((i<1000)); do read _x < <(echo hi); ((i++)); done
+echo "fd-count-small=$([[ $(ls /proc/$$/fd | wc -l) -lt 20 ]] && echo yes || echo no)"
+
+echo "== function syntax =="
+function fa() { echo fa; }; fa
+function fb ( ) { echo fb; }; fb
+function fc { echo fc; }; fc
+
+echo "== arith: file mode resumes after error =="
+echo $((1/0))
+echo resumed-after-error
+eval 'echo $((1/0))'
+echo after-eval
+
+echo "== signal trap runs after command =="
+trap 'echo got-winch' WINCH
+kill -WINCH $$
+echo after-kill
+
+echo "== cond: regex with space inside group =="
+var="a b"; value=b
+[[ $var =~ (^| )"$value"($| ) ]] && echo rx-match || echo rx-no
+
+echo "== empty arithmetic and empty substring offset =="
+echo "empty-arith=$(( ))"
+x=abcdef
+echo "empty-offset=[${x::2}]"
+
