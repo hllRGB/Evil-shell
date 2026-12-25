@@ -185,6 +185,7 @@ typedef enum {
         PERR_NESTING,          /* EVIL_NEST_MAX */
         PERR_REDIRECT,         /* redirection target */
         PERR_HEREDOC,          /* heredoc collection */
+        PERR_ARRAY_ASSIGN,     /* malformed compound array assignment */
 } parse_error_kind;
 
 typedef enum {

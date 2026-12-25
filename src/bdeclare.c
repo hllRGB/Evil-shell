@@ -292,9 +292,12 @@ static var* nullable declare_target(shell* nonnull sh, const char* nonnull name,
                 v = var_find_raw(sh->scope, name);
         else
                 v = scope ? var_find_local(scope, name) : var_find(sh->scope, name);
-        if (!raw && create && v && (v->attrs & V_NAMEREF))
-                /* unresolved nameref: create its target and address that */
-                v = var_set(sh->scope, name);
+        if (!raw && create) {
+                var* nullable rv = var_find_raw(sh->scope, name);
+                if (rv && (rv->attrs & V_NAMEREF))
+                        /* unresolved nameref: create its target and address that */
+                        v = var_set(sh->scope, name);
+        }
         if (!v && create) {
                 if (scope)
                         v = var_create(scope, name);

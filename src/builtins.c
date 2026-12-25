@@ -5,6 +5,7 @@
 #include "exec.h"
 #include "expand.h"
 #include "help_docs.h" /* generated from bash's builtins .def files */
+#include "parser.h"
 
 /* ================= helpers ================= */
 
@@ -427,6 +428,48 @@ static char* nonnull canon_logical(const char* nonnull path)
         return sb_finish(&b);
 }
 
+/* canonicalize a -L path, checking each lexical component exists */
+static char* nullable canon_logical_exists(const char* nonnull path)
+{
+        if (path[0] != '/')
+                return NULL;
+        strbuf b;
+        sb_init(&b);
+        const char* nonnull p = path;
+        while (*p) {
+                while (*p == '/')
+                        p++;
+                const char* nonnull s = p;
+                while (*p && *p != '/')
+                        p++;
+                size_t len = (size_t)(p - s);
+                if (len == 0 || (len == 1 && s[0] == '.'))
+                        continue;
+                if (len == 2 && s[0] == '.' && s[1] == '.') {
+                        while (b.len > 0 && b.s[b.len - 1] != '/')
+                                b.len--;
+                        if (b.len > 0)
+                                b.len--;
+                        if (b.s)
+                                b.s[b.len] = '\0';
+                        continue;
+                }
+                if (b.len == 0)
+                        sb_putc(&b, '/');
+                else if (b.s[b.len - 1] != '/')
+                        sb_putc(&b, '/');
+                sb_putn(&b, s, len);
+                struct stat st;
+                if (stat(b.s, &st) != 0) {
+                        sb_free(&b);
+                        return NULL;
+                }
+        }
+        if (b.len == 0)
+                sb_putc(&b, '/');
+        return sb_finish(&b);
+}
+
 int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         if (sh->opts.restricted) {
@@ -552,9 +595,7 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 char* nonnull abs = sb_finish(&b);
                 /* bash canonicalizes only an existing path (canonpath
                  * PATH_CHECKEXISTS): `cd x/..' fails when x does not exist */
-                struct stat tst;
-                if (stat(abs, &tst) == 0)
-                        logical = canon_logical(abs);
+                logical = canon_logical_exists(abs);
                 free(abs);
         }
         int crc = chdir(physical ? target : (logical ? logical : target));
@@ -1288,10 +1329,19 @@ static const char* nonnull trap_sig_name(int sig)
         return buf;
 }
 
+/* inherited traps stay visible to trap listings in subshells */
+static const char* nullable trap_lookup_any(shell* nonnull sh, int sig)
+{
+        for (int k = 0; k < sh->ts.ntrap_entries; k++)
+                if (sh->ts.traps[k].sig == sig)
+                        return sh->ts.traps[k].action;
+        return NULL;
+}
+
 /* bash lists EXIT first, then signals ascending, then DEBUG/ERR/RETURN */
 static void trap_list_one(shell* nonnull sh, int sig, int raw)
 {
-        const char* nullable act = sh_get_trap(sh, sig);
+        const char* nullable act = trap_lookup_any(sh, sig);
         if (!act || act[0] == '-')
                 return;
         if (raw)
@@ -1345,13 +1395,8 @@ int bi_trap(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 return 1;
                         }
                         /* -p/-P show inherited traps even if reset in a subshell */
-                        const char* nullable act = NULL;
-                        for (int k = 0; k < sh->ts.ntrap_entries; k++)
-                                if (sh->ts.traps[k].sig == sig) {
-                                        act = sh->ts.traps[k].action;
-                                        break;
-                                }
-                        if (!act || !*act || act[0] == '-')
+                        const char* nullable act = trap_lookup_any(sh, sig);
+                        if (!act || act[0] == '-')
                                 continue;
                         if (raw)
                                 puts(act);
@@ -3151,6 +3196,8 @@ int bi_eval(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         char* nonnull text = sb_finish(&b);
         int st = sh_run_string_input(sh, text);
         free(text);
+        if (st == 2 && sh->ps.last_parse_error_kind == PERR_ARRAY_ASSIGN)
+                sh_throw(sh, EXN_ABORT, 1, 0);
         return st;
 }
 

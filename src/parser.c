@@ -583,6 +583,8 @@ static void read_heredocs(lexer* nonnull lx)
                         sb_putn(&b, cmp, cmplen);
                         if (has_nl)
                                 sb_putc(&b, '\n');
+                        else if (cmplen)
+                                sb_putc(&b, '\n'); /* bash ends a partial body with \n */
                         lx->pos += linelen + (has_nl ? 1 : 0);
                         if (!has_nl)
                                 break;
@@ -825,7 +827,15 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 }
                 for (size_t i = 0; i < wlen; i++) {
                         char q = wp[i];
-                        if (q == '\'' || q == '"' || q == '\\') {
+                        if (q == '\'' || q == '"') {
+                                tok.quoted = 1;
+                                break;
+                        }
+                        if (q == '\\') {
+                                if (i + 1 < wlen && wp[i + 1] == '\n') {
+                                        i++;
+                                        continue;
+                                }
                                 tok.quoted = 1;
                                 break;
                         }
@@ -2681,6 +2691,8 @@ static void append_braced_words(parser* nonnull p, word_list * nullable * nonnul
 static elem* nonnull parse_array_assign(parser* nonnull p)
 {
         token_mask save_lex = p->lexer_mask;
+        parse_error_kind save_kind = p->err.kind;
+        p->err.kind = PERR_ARRAY_ASSIGN;
         p->lexer_mask |= TOK_RPAREN; /* the `)' of the compound assignment */
         char* nonnull name = arena_strdup(p->a, p->tok.text);
         int append = 0;
@@ -2721,6 +2733,7 @@ static elem* nonnull parse_array_assign(parser* nonnull p)
         e->u.arr.append = append;
         e->u.arr.values = vals;
         p->lexer_mask = save_lex;
+        p->err.kind = save_kind;
         return e;
 }
 

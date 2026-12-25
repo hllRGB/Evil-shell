@@ -344,6 +344,12 @@ int main(int argc, char* nullable* nonnull argv)
         int status = 0;
         if (cmd_string) {
                 sh.ps.mode_c = 1;
+                if (sh.opts.verbose) {
+                        fflush(stdout);
+                        fputs(command, stderr);
+                        if (*command && command[strlen(command) - 1] != '\n')
+                                fputc('\n', stderr);
+                }
                 input_source* nullable limit = sh.ps.input;
                 input_push_string(&sh.ps.input, command, strlen(command));
                 status = sh_run_input(&sh, limit);

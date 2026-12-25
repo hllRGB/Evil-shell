@@ -134,6 +134,7 @@ typedef struct parser_state {
         int current_line;             /* line of the command being executed */
         int last_cmd_line;            /* line of the last command that ran */
         int trap_lineno;              /* $LINENO inside a trap: the triggering line */
+        int last_parse_error_kind;    /* parse_error_kind of the last unit error */
 } parser_state;
 
 /* per-command execution context: resources owned by the running command */

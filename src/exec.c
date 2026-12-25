@@ -1812,7 +1812,9 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
         var* nullable v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
         if (v && (v->attrs & V_READONLY) && !ai->allow_ro) {
                 warnx_("%s: readonly variable", ai->name);
-                return 1;
+                if (scope)
+                        return 1;
+                sh_throw(sh, EXN_ABORT, 1, 0);
         }
         if (v && (v->attrs & V_NAMEREF)) {
                 /* unresolved nameref target: create it instead of writing to the
@@ -4652,6 +4654,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         *ran = 0;
         sub_table subs = {0};
         parser q;
+        sh->ps.last_parse_error_kind = PERR_NONE;
 
         /* a command boundary: collect dead background children */
         reap_children(sh);
@@ -4694,6 +4697,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         if (!c) {
                                 if (q.err.msg[0]) {
                                         warnx_at_(q.err.line, "%s", parser_error(&q));
+                                        sh->ps.last_parse_error_kind = (int)q.err.kind;
                                         st = 2;
                                         *ran = 1;
                                         *end = 1;
@@ -4772,6 +4776,7 @@ int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
         parse_input pi = {.fetch = reader_fetch, .ctx = &rc};
         int status = 0;
         int line = sh->ps.current_line > 0 ? sh->ps.current_line : 1;
+        int input_is_fd = sh->ps.input && sh->ps.input != limit && sh->ps.input->kind == INPUT_FD;
         size_t pos = 0;
         for (;;) {
                 int end = 0;
@@ -4783,8 +4788,7 @@ int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts
                  * the unit (bash) */
-                if (sh->xs.exn_kind == EXN_EXPAND && sh->ps.input &&
-                    sh->ps.input->kind == INPUT_FD) {
+                if (sh->xs.exn_kind == EXN_EXPAND && input_is_fd) {
                         sh->xs.exn_kind = EXN_NONE;
                         continue;
                 }
@@ -4795,6 +4799,8 @@ int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
                            (sh->xs.exn_kind == EXN_RETURN &&
                             (sh->cf.func_depth > 0 || sh->cf.source_depth > 0));
                 if (stop || end)
+                        break;
+                if (ran && sh->opts.onecmd && sh->ps.script_mode)
                         break;
                 /* drop the consumed prefix now and then */
                 if (pos > 65536) {

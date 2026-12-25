@@ -1503,6 +1503,8 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                         if (argword->explicit_empty)
                                                 xf_mark_quoted(e->xf);
                                 }
+                                if (e->in_dq)
+                                        xf_mark_quoted(e->xf);
                                 e->force_dq = save_fdq;
                                 e->oparg = save_oparg;
                                 pval_free(v);
@@ -2222,11 +2224,12 @@ static int field_has_extglob(const xfield* nonnull f)
 static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable pat,
                       const unsigned char* nonnull q, const char* nonnull dir, strvec* nonnull out, int depth);
 
-/* GLOBIGNORE: colon-separated pattern list. Setting it (even to an empty
- * value) also turns on dot matching, like bash. */
+/* GLOBIGNORE: colon-separated pattern list. A non-empty value turns on dot
+ * matching, like bash. */
 static int globignore_set(shell* nonnull sh)
 {
-        return var_find(sh->scope, "GLOBIGNORE") != NULL;
+        const char* nullable gi = var_get_str(sh->scope, "GLOBIGNORE");
+        return gi && *gi;
 }
 
 static int globignore_match(shell* nonnull sh, const char* nonnull name, const char* nonnull gi)
