@@ -1224,15 +1224,14 @@ static char* nonnull oparg_pattern(expctx* nonnull e, const word* nullable argwo
         return expand_pattern_word(e->sh, argword, q);
 }
 
-/* convert one multibyte character (upper/lower); *adv = bytes consumed */
-static char* nonnull mb_convert_char(const char* nonnull p, size_t* nonnull adv, int upper)
+/* append one character converted to upper/lower; *adv = bytes consumed */
+static void append_case_char(strbuf* nonnull b, const char* nonnull p, size_t* nonnull adv, int upper)
 {
-        if ((unsigned char)*p < 0x80) { /* ASCII: no locale calls */
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x80) { /* ASCII: no locale calls */
                 *adv = 1;
-                char* nonnull o = xmalloc(2);
-                o[0] = upper ? (char)toupper((unsigned char)*p) : (char)tolower((unsigned char)*p);
-                o[1] = 0;
-                return o;
+                sb_putc(b, upper ? (char)toupper(c) : (char)tolower(c));
+                return;
         }
         mbstate_t st;
         memset(&st, 0, sizeof(st));
@@ -1240,10 +1239,8 @@ static char* nonnull mb_convert_char(const char* nonnull p, size_t* nonnull adv,
         size_t r = mbrtowc(&wc, p, MB_CUR_MAX, &st);
         if (r == (size_t)-1 || r == (size_t)-2 || r == 0) {
                 *adv = 1;
-                char* nonnull o = xmalloc(2);
-                o[0] = upper ? (char)toupper((unsigned char)*p) : (char)tolower((unsigned char)*p);
-                o[1] = 0;
-                return o;
+                sb_putc(b, upper ? (char)toupper(c) : (char)tolower(c));
+                return;
         }
         *adv = r;
         wchar_t nwc = upper ? towupper(wc) : towlower(wc);
@@ -1251,10 +1248,11 @@ static char* nonnull mb_convert_char(const char* nonnull p, size_t* nonnull adv,
         mbstate_t ost;
         memset(&ost, 0, sizeof(ost));
         size_t w = wcrtomb(tmp, nwc, &ost);
-        if (w == (size_t)-1)
-                return xstrndup(p, r);
-        tmp[w] = 0;
-        return xstrdup(tmp);
+        if (w == (size_t)-1) {
+                sb_putn(b, p, r);
+                return;
+        }
+        sb_putn(b, tmp, w);
 }
 
 static char* nonnull case_convert_str(const char* nonnull s, int upper, int all)
@@ -1264,9 +1262,7 @@ static char* nonnull case_convert_str(const char* nonnull s, int upper, int all)
         const char* nonnull p = s;
         while (*p) {
                 size_t used = 0;
-                char* nonnull conv = mb_convert_char(p, &used, upper);
-                sb_puts(&b, conv);
-                free(conv);
+                append_case_char(&b, p, &used, upper);
                 p += used;
                 if (!all) {
                         sb_puts(&b, p);
@@ -1801,14 +1797,24 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                         const char* nonnull p = s;
                         while (*p) {
                                 size_t adv = char_bytes_fast(p);
-                                char* nonnull one = xstrndup(p, adv);
-                                int m = q ? pattern_match(sh, pat, q, one) : 1;
-                                free(one);
+                                int m = 1;
+                                if (q) {
+                                        char onebuf[64];
+                                        char* nonnull one;
+                                        if (adv < sizeof(onebuf)) {
+                                                memcpy(onebuf, p, adv);
+                                                onebuf[adv] = 0;
+                                                one = onebuf;
+                                        } else {
+                                                one = xstrndup(p, adv);
+                                        }
+                                        m = pattern_match(sh, pat, q, one);
+                                        if (one != onebuf)
+                                                free(one);
+                                }
                                 if (m) {
                                         size_t used = 0;
-                                        char* nonnull conv = mb_convert_char(p, &used, upper);
-                                        sb_puts(&out, conv);
-                                        free(conv);
+                                        append_case_char(&out, p, &used, upper);
                                         p += used;
                                 } else {
                                         sb_putn(&out, p, adv);
