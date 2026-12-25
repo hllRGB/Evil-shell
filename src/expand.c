@@ -2270,8 +2270,8 @@ static void emit_slice(shell* nonnull sh, arena* nullable da, const xfield* nonn
         sv_push(out, out_strndup(da, f->s ? f->s + off : "", n));
 }
 
-static int split_is_sep(const xfield* nonnull f, size_t i, const char* nonnull ifs,
-                        const unsigned char* nullable ifs_tbl)
+static inline int split_is_sep(const xfield* nonnull f, size_t i, const char* nonnull ifs,
+                               const unsigned char* nullable ifs_tbl)
 {
         if (f->q[i] != 0)
                 return 0;
@@ -2280,20 +2280,6 @@ static int split_is_sep(const xfield* nonnull f, size_t i, const char* nonnull i
                 return 0;
         return ifs_tbl ? ifs_tbl[c] != 0 : (c == ' ' || c == '\t' || c == '\n');
         (void)ifs;
-}
-
-static void split_emit_token(shell* nonnull sh, arena* nullable da, const xfield* nonnull f,
-                             size_t off, size_t n, int do_glob, strvec* nonnull out)
-{
-        int tok_quoted = 0;
-        int tok_glob = 0;
-        for (size_t i = off; i < off + n; i++) {
-                if (f->q[i] == 1)
-                        tok_quoted = 1;
-                else if (glob_candidate_char((unsigned char)f->s[i]))
-                        tok_glob = 1;
-        }
-        emit_slice(sh, da, f, off, n, tok_quoted, tok_glob, do_glob, out);
 }
 
 static void split_one(shell* nonnull sh, arena* nullable da, const xfield* nonnull f, int do_glob,
@@ -2309,14 +2295,21 @@ static void split_one(shell* nonnull sh, arena* nullable da, const xfield* nonnu
                 pos++;
         while (pos < len) {
                 size_t start = pos;
-                while (pos < len && !split_is_sep(f, pos, ifs, ifs_tbl))
+                int tok_quoted = 0;
+                int tok_glob = 0;
+                while (pos < len && !split_is_sep(f, pos, ifs, ifs_tbl)) {
+                        if (f->q[pos] == 1)
+                                tok_quoted = 1;
+                        else if (glob_candidate_char((unsigned char)s[pos]))
+                                tok_glob = 1;
                         pos++;
+                }
                 if (pos > start) {
-                        split_emit_token(sh, da, f, start, pos - start, do_glob, out);
+                        emit_slice(sh, da, f, start, pos - start, tok_quoted, tok_glob, do_glob, out);
                         emitted = 1;
                 } else if (pos < len && !ifs_is_ws(s[pos])) {
                         /* empty field between two non-whitespace IFS delimiters */
-                        split_emit_token(sh, da, f, pos, 0, do_glob, out);
+                        emit_slice(sh, da, f, pos, 0, 0, 0, do_glob, out);
                         emitted = 1;
                 }
                 if (pos >= len)
@@ -2337,7 +2330,7 @@ static void split_one(shell* nonnull sh, arena* nullable da, const xfield* nonnu
                 }
         }
         if (!emitted && len == 0 && f->has_quoted)
-                split_emit_token(sh, da, f, 0, 0, do_glob, out);
+                emit_slice(sh, da, f, 0, 0, 0, 0, do_glob, out);
         (void)ifs;
 }
 
