@@ -1160,6 +1160,7 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         hp.lx.start = 0;
         hp.lx.len = blen;
         hp.braceexpand = 0;
+        hp.shell_braceexpand = p->shell_braceexpand;
         /* aliases inside $( ) in the body expand with the caller's state */
         hp.al.enabled = p->al.enabled;
         hp.al.lookup = p->al.lookup;
@@ -3030,7 +3031,8 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
                        p->subs);
         parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
-        sp.braceexpand = p->braceexpand;
+        sp.braceexpand = p->shell_braceexpand;
+        sp.shell_braceexpand = p->shell_braceexpand;
         parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
         command* nullable ast = NULL;
 
@@ -3084,7 +3086,8 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
                        p->subs);
         parser_inherit_nest(&sp, p);
         sp.no_error_output = 1;
-        sp.braceexpand = p->braceexpand;
+        sp.braceexpand = p->shell_braceexpand;
+        sp.shell_braceexpand = p->shell_braceexpand;
         parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
         sp.lx.funsub_mode = 1;
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
@@ -3121,7 +3124,8 @@ static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
         parser sp;
         parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
         sp.no_error_output = 1;
-        sp.braceexpand = p->braceexpand;
+        sp.braceexpand = p->shell_braceexpand;
+        sp.shell_braceexpand = p->shell_braceexpand;
         stopset ss = TOK_RPAREN;
         sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
         sp.term_mask = TOK_RPAREN | TOK_EOF;
@@ -3193,7 +3197,8 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
         parser sp;
         parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
         sp.no_error_output = 1;
-        sp.braceexpand = p->braceexpand;
+        sp.braceexpand = p->shell_braceexpand;
+        sp.shell_braceexpand = p->shell_braceexpand;
         sp.lx.funsub_mode = 1;
         sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
         sp.term_mask = TOK_RBRACE | TOK_EOF;
@@ -3819,6 +3824,7 @@ static void parser_init_common(parser* nonnull p, arena* nonnull a, int base_lin
         p->jb_cur = &p->jb;
         p->subs = subs; /* before the first token is read */
         p->braceexpand = 1;
+        p->shell_braceexpand = 1;
         p->nest_max = 5000;
         p->lexer_mask = TOK_DEFAULT | TOK_CMD_START;
         p->term_mask = TOK_DEFAULT;
@@ -3837,7 +3843,8 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         p->lx.src = parent->lx.src;
         p->lx.start = parent->lx.start + start;
         p->lx.len = parent->lx.len - start;
-        p->braceexpand = parent->braceexpand;
+        p->braceexpand = parent->shell_braceexpand;
+        p->shell_braceexpand = parent->shell_braceexpand;
         p->al.enabled = parent->al.enabled;
         p->al.lookup = parent->al.lookup;
         p->lx.alias_check = parent->lx.alias_check;
@@ -3898,7 +3905,7 @@ static word* nullable compile_word_catch(parser* nonnull p, const char* nonnull 
 }
 
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text, size_t len, int extglob,
-                                          int flags, int* nonnull ok)
+                                          int shell_braceexpand, int flags, int* nonnull ok)
 {
         arena_checkpoint cp = arena_save(a);
         sub_table subs = {0};
@@ -3906,6 +3913,7 @@ word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull 
         parser_init_at(&p, a, text, len, 1, extglob, &subs);
         p.no_error_output = 1;
         p.braceexpand = 0;
+        p.shell_braceexpand = shell_braceexpand;
         /* the whole text is one word */
         p.tok.type = TOK_WORD;
         p.tok.text = (char*)text;

@@ -246,7 +246,8 @@ typedef struct parser {
         jmp_buf* nonnull jb_cur; /* current error target (usually &jb) */
         parse_error err;
         int no_error_output; /* speculative parse: record, do not print */
-        int braceexpand;
+        int braceexpand;        /* brace expansion at this parser level */
+        int shell_braceexpand;  /* brace expansion option for nested parsers */
         redirect * nullable * nullable hdq;
         size_t hdq_len;
         size_t hdq_cap;
@@ -298,8 +299,8 @@ const char* nonnull parser_error(const parser* nonnull p);
 /* compile a runtime string (no brace expansion) into word IR. Returns NULL
  * and sets *ok = 0 on a syntax error. */
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text,
-                                          size_t len, int extglob, int flags,
-                                          int* nonnull ok);
+                                          size_t len, int extglob, int shell_braceexpand,
+                                          int flags, int* nonnull ok);
 /* parse the RHS `(...)` of an array compound assignment into value words */
 word_list* nullable parser_parse_array_rhs(arena* nonnull a, const char* nonnull rhs,
                                            size_t len, int extglob, int* nonnull ok);

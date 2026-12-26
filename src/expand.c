@@ -3315,7 +3315,7 @@ static word* nullable compile_runtime_word(shell* nonnull sh, arena* nonnull a, 
                                            int* nonnull ok)
 {
         return parser_compile_string_word(a, text, strlen(text), sh->shopts.extglob,
-                                          flags, ok);
+                                          sh->opts.braceexpand, flags, ok);
 }
 
 char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsigned char* nonnull* nonnull qmask)

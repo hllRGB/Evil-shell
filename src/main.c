@@ -57,6 +57,7 @@ static int repl(shell* nonnull sh)
                 p.no_error_output = 1; /* completeness probe */
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;
+                p.shell_braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 int incomplete = p.lx.hd.incomplete ||
                                  (!c && p.err.severity == PSEV_INCOMPLETE);

@@ -4478,6 +4478,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         q.nest_max = nest_limit(sh);
                         sh->ps.nest_max = q.nest_max;
                         q.braceexpand = sh->opts.braceexpand;
+                        q.shell_braceexpand = sh->opts.braceexpand;
                         size_t used = 0;
                         int failed = 0;
                         for (;;) {
@@ -4523,6 +4524,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 p.nest_max = nest_limit(sh);
                 sh->ps.nest_max = p.nest_max;
                 p.braceexpand = sh->opts.braceexpand;
+                p.shell_braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
                 free(subs.v);
 #if EVIL_ENABLE_DEBUG
@@ -4706,6 +4708,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                 q.nest_max = nest_limit(sh);
                 sh->ps.nest_max = q.nest_max;
                 q.braceexpand = sh->opts.braceexpand;
+                q.shell_braceexpand = sh->opts.braceexpand;
                 for (;;) {
                         command* nullable c = parse_one_catch(&q);
                         size_t used = q.consumed;
