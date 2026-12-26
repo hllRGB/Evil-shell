@@ -158,8 +158,11 @@ static int status_from_wait(int wstatus)
 static int wait_for_pid(shell* nonnull sh, pid_t pid)
 {
         int st = 0;
+        /* Without job control a foreground wait must block through stops,
+         * just like bash; only monitor mode reports stopped jobs. */
+        int wopts = sh->opts.monitor ? WUNTRACED : 0;
         for (;;) {
-                pid_t r = waitpid(pid, &st, WUNTRACED);
+                pid_t r = waitpid(pid, &st, wopts);
                 if (r == pid)
                         break;
                 if (r < 0 && errno == EINTR) {
