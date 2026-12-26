@@ -536,7 +536,9 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         else
                 oldpwd = getcwd(NULL, 0);
         char* nullable target = NULL;
-        if (dir[0] != '/' && strcmp(dir, "-")) {
+        int no_cdpath = dir[0] == '/' || !strcmp(dir, "-") || !strcmp(dir, ".") ||
+                        !strcmp(dir, "..") || !strncmp(dir, "./", 2) || !strncmp(dir, "../", 3);
+        if (!no_cdpath) {
                 const char* nullable cdpath = var_get_str(sh->scope, "CDPATH");
                 if (cdpath && *cdpath) {
                         const char* nonnull cp = cdpath;
@@ -568,7 +570,8 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 }
                                 if (access(b.s, X_OK) == 0) {
                                         target = sb_finish(&b);
-                                        print = 1;
+                                        if (d[0])
+                                                print = 1;
                                         free(d);
                                         free(exp);
                                         break;

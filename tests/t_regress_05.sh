@@ -61,7 +61,12 @@ echo "== cd: arguments and CDPATH =="
 mkdir -p ${TMPDIR:-/tmp}/evil_regress_cdp/sub ${TMPDIR:-/tmp}/evil_regress_cdp2/sub
 ( CDPATH=:${TMPDIR:-/tmp}/evil_regress_cdp; cd sub; pwd )
 ( CDPATH="${TMPDIR:-/tmp}/evil_regress_cdp2"; cd sub; echo "st=$?"; pwd )
-rm -rf ${TMPDIR:-/tmp}/evil_regress_cdp ${TMPDIR:-/tmp}/evil_regress_cdp2
+( cd ${TMPDIR:-/tmp}/evil_regress_cdp2; CDPATH=:; cd sub; pwd )
+( cd ${TMPDIR:-/tmp}/evil_regress_cdp2; CDPATH=:; x=$(cd ./sub && pwd); printf 'x=<%s>\n' "$x" )
+mkdir -p ${TMPDIR:-/tmp}/evil_regress_cdp3/work ${TMPDIR:-/tmp}/evil_regress_cdp4/sub
+( cd ${TMPDIR:-/tmp}/evil_regress_cdp3/work; CDPATH=${TMPDIR:-/tmp}/evil_regress_cdp4; cd ./sub; echo "st=$?"; pwd )
+rm -rf ${TMPDIR:-/tmp}/evil_regress_cdp ${TMPDIR:-/tmp}/evil_regress_cdp2 \
+       ${TMPDIR:-/tmp}/evil_regress_cdp3 ${TMPDIR:-/tmp}/evil_regress_cdp4
 
 echo "== pwd -L uses the internal logical path =="
 ( cd /bin; PWD=/bin/. pwd )
