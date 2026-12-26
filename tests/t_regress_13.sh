@@ -23,4 +23,4 @@ echo "== job control: fg/bg, signals, auto_resume =="
 
 echo "== wait -n =="
 ( for x in a b c d; do ( exit 0 ) & done; wait -n; echo a=$?; wait -n; echo b=$?; wait -n; echo c=$?; wait -n; echo d=$?; wait )
-( ( exit 4 ) & ( exit 0 ) & wait -n; echo e=$?; wait )
+( ( exit 4 ) & ( exit 0 ) & sleep 0.05; wait -n; echo e=$?; wait )

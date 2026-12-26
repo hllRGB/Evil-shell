@@ -1709,43 +1709,60 @@ static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
         return NULL;
 }
 
-/* bash remembers the status of already-reaped children */
+/* bash remembers a bounded window of already-reaped child statuses */
 int sh_reaped_lookup(const shell* nonnull sh, pid_t pid, int* nonnull st)
 {
-        for (int i = 0; i < sh->js.nreaped; i++)
-                if (sh->js.reaped[i].pid == pid) {
-                        *st = sh->js.reaped[i].status;
+        int cap = sh->js.reaped_cap;
+        if (!sh->js.reaped || cap <= 0)
+                return 0;
+        for (int i = 0; i < sh->js.nreaped; i++) {
+                int idx = (sh->js.reaped_head + i) % cap;
+                if (sh->js.reaped[idx].pid == pid) {
+                        *st = sh->js.reaped[idx].status;
                         return 1;
                 }
+        }
         return 0;
 }
 
 void sh_reaped_add(shell* nonnull sh, pid_t pid, int st)
 {
-        for (int i = 0; i < sh->js.nreaped; i++)
-                if (sh->js.reaped[i].pid == pid) {
-                        sh->js.reaped[i].status = st;
+        int cap = sh->js.reaped_cap;
+        if (!sh->js.reaped || cap <= 0) {
+                cap = SH_REAPED_CAP;
+                sh->js.reaped = xcalloc((size_t)cap, sizeof(*sh->js.reaped));
+                sh->js.reaped_cap = cap;
+                sh->js.reaped_head = 0;
+                sh->js.nreaped = 0;
+        }
+        for (int i = 0; i < sh->js.nreaped; i++) {
+                int idx = (sh->js.reaped_head + i) % cap;
+                if (sh->js.reaped[idx].pid == pid) {
+                        sh->js.reaped[idx].status = st;
                         return;
                 }
-        if (sh->js.nreaped == sh->js.reaped_cap) {
-                sh->js.reaped_cap = sh->js.reaped_cap ? sh->js.reaped_cap * 2 : 64;
-                sh->js.reaped = xrealloc(sh->js.reaped,
-                                         (size_t)sh->js.reaped_cap * sizeof(*sh->js.reaped));
         }
-        sh->js.reaped[sh->js.nreaped].pid = pid;
-        sh->js.reaped[sh->js.nreaped].status = st;
-        sh->js.nreaped++;
+        int idx;
+        if (sh->js.nreaped < cap) {
+                idx = (sh->js.reaped_head + sh->js.nreaped) % cap;
+                sh->js.nreaped++;
+        } else {
+                idx = sh->js.reaped_head;
+                sh->js.reaped_head = (sh->js.reaped_head + 1) % cap;
+        }
+        sh->js.reaped[idx].pid = pid;
+        sh->js.reaped[idx].status = st;
 }
 
-/* a wait argument that is not a %job must be a pid: all digits */
+/* a wait argument that is not a %job must be an unsigned decimal pid */
 static int wait_pid_arg(const char* nonnull s, pid_t* nonnull out)
 {
-        if (!*s)
+        if (!*s || !isdigit((unsigned char)s[0]))
                 return 0;
         char* end = NULL;
         errno = 0;
         long v = strtol(s, &end, 10);
-        if (errno || end == s || *end || v < 0)
+        if (errno || end == s || *end)
                 return 0;
         *out = (pid_t)v;
         return 1;
@@ -1753,8 +1770,10 @@ static int wait_pid_arg(const char* nonnull s, pid_t* nonnull out)
 
 static int wait_status_code(int st)
 {
-        return WIFEXITED(st) ? WEXITSTATUS(st)
-               : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1;
+        return WIFEXITED(st)     ? WEXITSTATUS(st)
+               : WIFSIGNALED(st) ? 128 + WTERMSIG(st)
+               : WIFSTOPPED(st)  ? 128 + WSTOPSIG(st)
+                                 : 1;
 }
 
 static void wait_warn_stopped(const job* nonnull j)
@@ -1763,42 +1782,133 @@ static void wait_warn_stopped(const job* nonnull j)
                 warnx_("wait: warning: job %d[%d] stopped", j->id, (int)j->pids[0]);
 }
 
-/* reap one pid, blocking through stops; updates its job and reaped cache */
-static int wait_one_pid(shell* nonnull sh, pid_t pid, int* nonnull out)
+static void wait_bind_pid(shell* nonnull sh, const char* nullable pvar, pid_t pid)
 {
-        int st = 0;
-        for (;;) {
-                pid_t r = waitpid(pid, &st, 0);
-                if (r == pid) {
-                        sh_reaped_add(sh, pid, st);
-                        sh_job_reaped(sh, pid, st);
-                        *out = st;
-                        return 1;
-                }
-                if (r < 0 && errno == EINTR) {
-                        sh_run_pending_traps(sh);
+        if (!pvar)
+                return;
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", (int)pid);
+        assign_name_value(sh, pvar, buf);
+}
+
+static int wait_job_all(shell* nonnull sh, job* nonnull j, int* nonnull trap_sig)
+{
+        *trap_sig = 0;
+        sh_reap_pending(sh);
+        wait_warn_stopped(j);
+        if (j->stopped)
+                return 128 + j->stop_sig;
+        for (int k = 0; k < j->npids; k++) {
+                if (j->pdone[k])
                         continue;
-                }
-                if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st)) {
-                        sh_job_reaped(sh, pid, st);
-                        *out = st;
+                int st = 0;
+                int r = sh_wait_pid(sh, j->pids[k], &st, 1, trap_sig);
+                if (r == -2)
+                        return 128 + *trap_sig;
+                if (r != 1)
+                        return 127;
+                if (j->stopped)
+                        return 128 + j->stop_sig;
+        }
+        return j->done ? wait_status_code(j->status) : 127;
+}
+
+typedef struct wait_target {
+        int is_job;
+        int job_id;
+        pid_t pid;
+} wait_target;
+
+static int wait_target_job(const wait_target* nonnull ts, int n, const job* nonnull j)
+{
+        if (n == 0)
+                return 1;
+        for (int k = 0; k < n; k++)
+                if (ts[k].is_job && ts[k].job_id == j->id)
+                        return 1;
+        return 0;
+}
+
+static procsub* nullable procsub_by_pid(shell* nonnull sh, pid_t pid)
+{
+        for (procsub* nullable p = sh->js.procs; p; p = p->next)
+                if (p->pid == pid)
+                        return p;
+        return NULL;
+}
+
+static int wait_n_done(shell* nonnull sh, const wait_target* nonnull ts, int n,
+                       const char* nullable pvar, int* nonnull out)
+{
+        job* nullable dj = NULL;
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
+                if (j->done && wait_target_job(ts, n, j) && (!dj || j->id < dj->id))
+                        dj = j;
+        if (dj) {
+                int st = dj->status;
+                pid_t pid = dj->pids[dj->npids - 1];
+                wait_bind_pid(sh, pvar, pid);
+                sh_coproc_reap(sh, dj);
+                sh_job_remove(sh, dj);
+                *out = wait_status_code(st);
+                return 1;
+        }
+        if (n == 0) {
+                for (procsub* nullable p = sh->js.procs; p; p = p->next) {
+                        if (!p->done)
+                                continue;
+                        pid_t pid = p->pid;
+                        int st = p->status;
+                        wait_bind_pid(sh, pvar, pid);
+                        sh_procsub_delete(sh, pid);
+                        *out = wait_status_code(st);
                         return 1;
                 }
                 return 0;
         }
+        for (int k = 0; k < n; k++) {
+                if (ts[k].is_job)
+                        continue;
+                pid_t pid = ts[k].pid;
+                procsub* nullable p = procsub_by_pid(sh, pid);
+                if (p) {
+                        if (!p->done)
+                                continue;
+                        int st = p->status;
+                        wait_bind_pid(sh, pvar, pid);
+                        sh_procsub_delete(sh, pid);
+                        *out = wait_status_code(st);
+                        return 1;
+                }
+                int st = 0;
+                if (sh_reaped_lookup(sh, pid, &st)) {
+                        wait_bind_pid(sh, pvar, pid);
+                        *out = wait_status_code(st);
+                        return 1;
+                }
+        }
+        return 0;
 }
 
-static int wait_job_all(shell* nonnull sh, job* nonnull j)
+static int wait_n_runnable(shell* nonnull sh, const wait_target* nonnull ts, int n)
 {
-        wait_warn_stopped(j);
-        for (int k = 0; k < j->npids; k++) {
-                if (j->pdone[k])
-                        continue;
-                int st;
-                if (!wait_one_pid(sh, j->pids[k], &st))
-                        return 127;
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
+                if (!j->done && !j->stopped && wait_target_job(ts, n, j))
+                        return 1;
+        if (n == 0) {
+                for (procsub* nullable p = sh->js.procs; p; p = p->next)
+                        if (!p->done)
+                                return 1;
+                return 0;
         }
-        return j->done ? wait_status_code(j->status) : 127;
+        for (int k = 0; k < n; k++) {
+                if (ts[k].is_job)
+                        continue;
+                procsub* nullable p = procsub_by_pid(sh, ts[k].pid);
+                if (p && !p->done)
+                        return 1;
+        }
+        return 0;
 }
 
 int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
@@ -1832,114 +1942,94 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                 }
         }
+        sh_reap_pending(sh);
         if (opt_n) {
-                sh_job_poll(sh);
-                /* optional id list: wait for any of them */
-                pid_t ids[128];
-                int nids = 0;
-                for (int k = i; k < argc && nids < 128; k++) {
+                int nt = argc - i;
+                wait_target* nullable ts = nt > 0 ? xcalloc((size_t)nt, sizeof(*ts)) : NULL;
+                int n = 0;
+                for (int k = i; k < argc; k++) {
                         if (argv[k][0] == '%') {
                                 job* nullable j = sh_job_by_spec(sh, argv[k]);
                                 if (!j) {
                                         warnx_("wait: %s: no such job", argv[k]);
+                                        free(ts);
                                         return 127;
                                 }
-                                ids[nids++] = j->pid;
+                                ts[n].is_job = 1;
+                                ts[n].job_id = j->id;
+                                n++;
                         } else {
-                                if (!wait_pid_arg(argv[k], &ids[nids])) {
+                                pid_t pid = 0;
+                                if (!wait_pid_arg(argv[k], &pid) || pid <= 0) {
                                         warnx_("wait: `%s': not a pid or valid job spec", argv[k]);
+                                        free(ts);
                                         return 127;
                                 }
-                                nids++;
+                                job* nullable j = job_by_pid(sh, pid);
+                                if (j) {
+                                        ts[n].is_job = 1;
+                                        ts[n].job_id = j->id;
+                                } else {
+                                        ts[n].is_job = 0;
+                                        ts[n].pid = pid;
+                                }
+                                n++;
                         }
                 }
                 for (;;) {
-                        if (nids == 0) {
-                                job* nullable dj = NULL;
-                                for (job* nullable j = sh->js.jobs; j; j = j->next)
-                                        if (j->done && (!dj || j->id < dj->id))
-                                                dj = j;
-                                if (dj) {
-                                        int st = dj->status;
-                                        if (pvar) {
-                                                char buf[32];
-                                                snprintf(buf, sizeof(buf), "%d",
-                                                         (int)dj->pids[dj->npids - 1]);
-                                                assign_name_value(sh, pvar, buf);
-                                        }
-                                        sh_coproc_reap(sh, dj);
-                                        sh_job_remove(sh, dj);
-                                        return wait_status_code(st);
-                                }
+                        sh_reap_pending(sh);
+                        if (wait_n_done(sh, ts, n, pvar, &status)) {
+                                free(ts);
+                                return status;
                         }
-                        /* a listed job may already have been reaped */
-                        for (int k = 0; k < nids; k++) {
-                                job* nullable j = job_by_pid(sh, ids[k]);
-                                if (!j || !j->done)
-                                        continue;
-                                int st = j->status;
-                                if (pvar) {
-                                        char buf[32];
-                                        snprintf(buf, sizeof(buf), "%d", (int)ids[k]);
-                                        assign_name_value(sh, pvar, buf);
-                                }
-                                sh_coproc_reap(sh, j);
-                                sh_job_remove(sh, j);
-                                return wait_status_code(st);
+                        if (!wait_n_runnable(sh, ts, n)) {
+                                free(ts);
+                                return 127;
                         }
-                        int alive = 0;
-                        for (int k = 0; k < nids; k++)
-                                if (job_by_pid(sh, ids[k]))
-                                        alive = 1;
-                        if (nids && !alive)
-                                return 127;
-                        if (!sh->js.jobs)
-                                return 127;
+                        pid_t pid = 0;
                         int st = 0;
-                        pid_t pid = waitpid(-1, &st, 0);
-                        if (pid < 0)
+                        int tsig = 0;
+                        int r = sh_wait_any_child(sh, 1, &pid, &st, &tsig);
+                        if (r == -2) {
+                                free(ts);
+                                return 128 + tsig;
+                        }
+                        if (r == 0) {
+                                free(ts);
                                 return 127;
-                        sh_reaped_add(sh, pid, st);
-                        sh_job_reaped(sh, pid, st);
-                        job* nullable j = job_by_pid(sh, pid);
-                        if (nids == 0 && j && !j->done)
-                                continue; /* wait for the whole pipeline */
-                        int listed = nids == 0;
-                        for (int k = 0; k < nids; k++)
-                                if (ids[k] == pid)
-                                        listed = 1;
-                        if (!listed)
-                                continue; /* keep it for a later wait */
-                        if (pvar) {
-                                char buf[32];
-                                snprintf(buf, sizeof(buf), "%d", (int)pid);
-                                assign_name_value(sh, pvar, buf);
                         }
-                        if (j && j->done) {
-                                sh_coproc_reap(sh, j);
-                                sh_job_remove(sh, j);
-                        }
-                        return wait_status_code(st);
                 }
         }
         if (i >= argc) {
-                for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                job* nullable j = sh->js.jobs;
+                while (j) {
+                        job* nullable next = j->next;
                         wait_warn_stopped(j);
-                        for (int k = 0; k < j->npids; k++) {
-                                if (j->pdone[k])
-                                        continue;
-                                int st;
-                                if (!wait_one_pid(sh, j->pids[k], &st))
-                                        break;
+                        if (!j->done && !j->stopped) {
+                                for (int k = 0; k < j->npids; k++) {
+                                        if (j->pdone[k])
+                                                continue;
+                                        int st = 0;
+                                        int tsig = 0;
+                                        int r = sh_wait_pid(sh, j->pids[k], &st, 1, &tsig);
+                                        if (r == -2)
+                                                return 128 + tsig;
+                                        if (r != 1 || j->stopped)
+                                                break;
+                                }
                         }
-                        sh_coproc_reap(sh, j);
+                        if (j->done) {
+                                sh_coproc_reap(sh, j);
+                                sh_job_remove(sh, j);
+                        }
+                        j = next;
                 }
-                while (sh->js.jobs)
-                        sh_job_remove(sh, sh->js.jobs);
+                sh->js.nreaped = 0;
+                sh->js.reaped_head = 0;
                 return 0; /* bash: wait without arguments returns 0 */
         }
         for (; i < argc; i++) {
-                pid_t pid;
+                pid_t pid = 0;
                 if (argv[i][0] == '%') {
                         job* nullable j = sh_job_by_spec(sh, argv[i]);
                         if (!j) {
@@ -1947,7 +2037,10 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 status = 127;
                                 continue;
                         }
-                        status = wait_job_all(sh, j);
+                        int tsig = 0;
+                        status = wait_job_all(sh, j, &tsig);
+                        if (tsig)
+                                return status;
                         if (j->done) {
                                 sh_coproc_reap(sh, j);
                                 sh_job_remove(sh, j);
@@ -1958,22 +2051,34 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 1; /* bash: plain wait reports 1 here */
                         continue;
                 }
+                if (pid <= 0) {
+                        warnx_("wait: pid %d is not a child of this shell", (int)pid);
+                        status = 127;
+                        continue;
+                }
                 job* nullable dj = job_by_pid(sh, pid);
-                if (dj && dj->done) {
-                        /* reaped earlier by wait -n */
-                        status = wait_status_code(dj->status);
-                        sh_coproc_reap(sh, dj);
-                        sh_job_remove(sh, dj);
+                if (dj) {
+                        int tsig = 0;
+                        status = wait_job_all(sh, dj, &tsig);
+                        if (tsig)
+                                return status;
+                        if (dj->done) {
+                                sh_coproc_reap(sh, dj);
+                                sh_job_remove(sh, dj);
+                        }
                         continue;
                 }
                 int st = 0;
                 if (sh_reaped_lookup(sh, pid, &st)) {
                         /* bash repeats the status of an already-waited pid */
-                        sh_job_reaped(sh, pid, st);
                         status = wait_status_code(st);
                         continue;
                 }
-                if (!wait_one_pid(sh, pid, &st)) {
+                int tsig = 0;
+                int r = sh_wait_pid(sh, pid, &st, 1, &tsig);
+                if (r == -2)
+                        return 128 + tsig;
+                if (r != 1) {
                         if (errno == ECHILD)
                                 warnx_("wait: pid %d is not a child of this shell", (int)pid);
                         else

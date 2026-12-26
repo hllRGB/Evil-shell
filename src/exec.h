@@ -78,6 +78,18 @@ int sh_job_fg_run(shell* nonnull sh, job* nonnull j);
 void sh_job_poll(shell* nonnull sh);
 int sh_job_reaped(shell* nonnull sh, pid_t pid, int st);
 void sh_job_remove(shell* nonnull sh, job* nonnull j);
+/* reap queued/nonblocking child statuses and update jobs/procsubs/cache */
+void sh_reap_pending(shell* nonnull sh);
+void sh_reap_reset(shell* nonnull sh);
+/* wait for one child status; 1=status, 0=ECHILD, -2=wait builtin trap */
+int sh_wait_any_child(shell* nonnull sh, int wait_builtin, pid_t* nonnull out_pid,
+                      int* nonnull out_st, int* nullable trap_sig);
+/* wait for PID: 1=status, 0=not a child/ECHILD, -2=wait builtin trap */
+int sh_wait_pid(shell* nonnull sh, pid_t pid, int* nonnull out_st, int wait_builtin,
+                int* nullable trap_sig);
+void sh_procsub_add(shell* nonnull sh, pid_t pid);
+void sh_procsub_delete(shell* nonnull sh, pid_t pid);
+void sh_procsub_prune(shell* nonnull sh);
 void sh_job_hangup_all(shell* nonnull sh);
 void sh_job_init_control(shell* nonnull sh);
 /* render a command AST back to text (used by declare -f and jobs) */

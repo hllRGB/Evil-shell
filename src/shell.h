@@ -179,6 +179,23 @@ typedef struct reaped_child {
         int status;
 } reaped_child;
 
+#define SH_REAPQ_CAP 4096
+#define SH_REAPED_CAP 4096
+
+/* status captured in the SIGCHLD handler and processed by the main flow */
+typedef struct reap_event {
+        pid_t pid;
+        int status;
+} reap_event;
+
+/* an asynchronous process-substitution child */
+typedef struct procsub {
+        pid_t pid;
+        int status;
+        int done;
+        struct procsub* nullable next;
+} procsub;
+
 /* job control state */
 typedef struct job_state {
         job* nullable jobs;
@@ -187,6 +204,11 @@ typedef struct job_state {
         reaped_child* nullable reaped;
         int nreaped;
         int reaped_cap;
+        int reaped_head;
+        reap_event* nullable q; /* SIGCHLD handler -> main reaping queue */
+        volatile sig_atomic_t qhead;
+        volatile sig_atomic_t qtail;
+        procsub* nullable procs;
 } job_state;
 
 /* positional parameters and function/source call depths */

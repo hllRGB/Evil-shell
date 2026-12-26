@@ -321,22 +321,112 @@ int sh_job_reaped(shell* nonnull sh, pid_t pid, int st)
         return 0;
 }
 
-void sh_job_poll(shell* nonnull sh)
+void sh_procsub_add(shell* nonnull sh, pid_t pid)
 {
-        for (job* nullable j = sh->js.jobs; j; j = j->next) {
-                for (int k = 0; k < j->npids; k++) {
-                        if (j->pdone[k])
-                                continue;
-                        int st = 0;
-                        pid_t pid = j->pids[k];
-                        int opts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
-                        pid_t r = waitpid(pid, &st, opts);
-                        if (r == pid)
-                                job_update_pid(sh, j, pid, st);
-                        else if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st))
-                                job_update_pid(sh, j, pid, st);
+        procsub* nonnull p = xcalloc(1, sizeof(*p));
+        p->pid = pid;
+        procsub* nullable* nonnull pp = &sh->js.procs;
+        while (*pp)
+                pp = &(*pp)->next;
+        *pp = p;
+}
+
+void sh_procsub_delete(shell* nonnull sh, pid_t pid)
+{
+        procsub* nullable* nonnull pp = &sh->js.procs;
+        while (*pp) {
+                procsub* nonnull p = *pp;
+                if (p->pid == pid) {
+                        *pp = p->next;
+                        free(p);
+                        return;
+                }
+                pp = &p->next;
+        }
+}
+
+void sh_procsub_prune(shell* nonnull sh)
+{
+        procsub* nullable* nonnull pp = &sh->js.procs;
+        while (*pp) {
+                procsub* nonnull p = *pp;
+                if (p->done) {
+                        *pp = p->next;
+                        free(p);
+                } else {
+                        pp = &p->next;
                 }
         }
+}
+
+static void procsub_update(shell* nonnull sh, pid_t pid, int st)
+{
+        for (procsub* nullable p = sh->js.procs; p; p = p->next)
+                if (p->pid == pid) {
+                        p->status = st;
+                        if (WIFEXITED(st) || WIFSIGNALED(st))
+                                p->done = 1;
+                        return;
+                }
+}
+
+static void record_child_status(shell* nonnull sh, pid_t pid, int st)
+{
+        if (!sh_job_reaped(sh, pid, st))
+                procsub_update(sh, pid, st);
+        if (!WIFCONTINUED(st))
+                sh_reaped_add(sh, pid, st);
+}
+
+void sh_reap_pending(shell* nonnull sh)
+{
+        sigset_t set, old;
+        sigemptyset(&set);
+        sigaddset(&set, SIGCHLD);
+        sigprocmask(SIG_BLOCK, &set, &old);
+        reap_event* nullable q = sh->js.q;
+        while (q && sh->js.qhead != sh->js.qtail) {
+                int h = sh->js.qhead;
+                reap_event ev = q[h];
+                sh->js.qhead = (h + 1) % SH_REAPQ_CAP;
+                record_child_status(sh, ev.pid, ev.status);
+        }
+        int wopts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
+        int st = 0;
+        pid_t pid;
+        for (;;) {
+                pid = waitpid(-1, &st, wopts);
+                if (pid > 0) {
+                        record_child_status(sh, pid, st);
+                        continue;
+                }
+                if (pid < 0 && errno == EINVAL && (wopts & WCONTINUED)) {
+                        wopts &= ~WCONTINUED;
+                        continue;
+                }
+                break;
+        }
+        sh->ts.sigchld = 0;
+        sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
+void sh_reap_reset(shell* nonnull sh)
+{
+        sh->js.qhead = sh->js.qtail = 0;
+        sh->ts.sigchld = 0;
+        while (sh->js.procs) {
+                procsub* nonnull p = sh->js.procs;
+                sh->js.procs = p->next;
+                free(p);
+        }
+        sh->js.nreaped = 0;
+        sh->js.reaped_head = 0;
+}
+
+void sh_job_poll(shell* nonnull sh)
+{
+        sh_reap_pending(sh);
+        sh_procsub_prune(sh);
 }
 
 void sh_job_remove(shell* nonnull sh, job* nonnull j)
@@ -359,25 +449,118 @@ void sh_job_remove(shell* nonnull sh, job* nonnull j)
         job_free(j);
 }
 
+static int pending_wait_signal(shell* nonnull sh)
+{
+        for (int sig = 1; sig <= SH_MAX_SIG; sig++) {
+                if (!sh->ts.signal_pending[sig] || sig == SIGCHLD)
+                        continue;
+                const char* nullable tr = sh_get_trap(sh, sig);
+                if (tr && *tr && tr[0] != '-')
+                        return sig;
+        }
+        return 0;
+}
+
+/* Pop one status or wait for any child.  SIGCHLD is blocked around the
+ * blocking wait so the handler cannot steal a status we are about to use. */
+static int wait_next_child(shell* nonnull sh, int wait_builtin, pid_t* nonnull out_pid,
+                           int* nonnull out_st, int* nullable trap_sig)
+{
+        for (;;) {
+                sigset_t set, old;
+                sigemptyset(&set);
+                sigaddset(&set, SIGCHLD);
+                sigprocmask(SIG_BLOCK, &set, &old);
+                int wopts = sh->opts.monitor ? WUNTRACED : 0;
+                int st = 0;
+                pid_t pid;
+                reap_event* nullable q = sh->js.q;
+                if (q && sh->js.qhead != sh->js.qtail) {
+                        int h = sh->js.qhead;
+                        reap_event ev = q[h];
+                        sh->js.qhead = (h + 1) % SH_REAPQ_CAP;
+                        record_child_status(sh, ev.pid, ev.status);
+                        *out_pid = ev.pid;
+                        *out_st = ev.status;
+                        sigprocmask(SIG_SETMASK, &old, NULL);
+                        return 1;
+                }
+                pid = waitpid(-1, &st, wopts | WNOHANG);
+                if (pid > 0) {
+                        record_child_status(sh, pid, st);
+                        *out_pid = pid;
+                        *out_st = st;
+                        sigprocmask(SIG_SETMASK, &old, NULL);
+                        return 1;
+                }
+                if (pid < 0 && errno == ECHILD) {
+                        sigprocmask(SIG_SETMASK, &old, NULL);
+                        return 0;
+                }
+                pid = waitpid(-1, &st, wopts);
+                if (pid > 0) {
+                        record_child_status(sh, pid, st);
+                        *out_pid = pid;
+                        *out_st = st;
+                        sigprocmask(SIG_SETMASK, &old, NULL);
+                        return 1;
+                }
+                int e = errno;
+                if (pid < 0 && e == EINTR) {
+                        sigprocmask(SIG_SETMASK, &old, NULL);
+                        int sig = wait_builtin ? pending_wait_signal(sh) : 0;
+                        sh_run_pending_traps(sh);
+                        if (sig) {
+                                if (trap_sig)
+                                        *trap_sig = sig;
+                                return -2;
+                        }
+                        continue;
+                }
+                sigprocmask(SIG_SETMASK, &old, NULL);
+                if (pid < 0 && e == ECHILD)
+                        return 0;
+                return 0;
+        }
+}
+
+int sh_wait_any_child(shell* nonnull sh, int wait_builtin, pid_t* nonnull out_pid,
+                      int* nonnull out_st, int* nullable trap_sig)
+{
+        return wait_next_child(sh, wait_builtin, out_pid, out_st, trap_sig);
+}
+
+int sh_wait_pid(shell* nonnull sh, pid_t pid, int* nonnull out_st, int wait_builtin,
+                int* nullable trap_sig)
+{
+        for (;;) {
+                sh_reap_pending(sh);
+                int st = 0;
+                if (sh_reaped_lookup(sh, pid, &st)) {
+                        *out_st = st;
+                        return 1;
+                }
+                pid_t p = 0;
+                int r = wait_next_child(sh, wait_builtin, &p, &st, trap_sig);
+                if (r <= 0) {
+                        if (sh_reaped_lookup(sh, pid, &st)) {
+                                *out_st = st;
+                                return 1;
+                        }
+                        return r;
+                }
+                if (p == pid) {
+                        *out_st = st;
+                        return 1;
+                }
+        }
+}
+
 static int wait_for_pid(shell* nonnull sh, pid_t pid)
 {
         int st = 0;
-        /* Without job control a foreground wait must block through stops,
-         * just like bash; only monitor mode reports stopped jobs. */
-        int wopts = sh->opts.monitor ? WUNTRACED : 0;
-        for (;;) {
-                pid_t r = waitpid(pid, &st, wopts);
-                if (r == pid)
-                        break;
-                if (r < 0 && errno == EINTR) {
-                        sh_run_pending_traps(sh);
-                        continue;
-                }
-                if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st))
-                        break; /* already reaped at a command boundary */
-                if (r < 0)
-                        return 127;
-        }
+        if (sh_wait_pid(sh, pid, &st, 0, NULL) != 1)
+                return 127;
         if (WIFSTOPPED(st)) {
                 pid_t pg = getpgid(pid);
                 if (pg < 0)
@@ -408,16 +591,10 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
  * harmless: its waiter recovers it from the reaped cache. */
 static void reap_children(shell* nonnull sh)
 {
-        if (!sh->ts.sigchld)
-                return;
-        sh->ts.sigchld = 0;
-        int st;
-        pid_t pid;
-        int wopts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
-        while ((pid = waitpid(-1, &st, wopts)) > 0) {
-                if (!sh_job_reaped(sh, pid, st))
-                        sh_reaped_add(sh, pid, st);
-        }
+        if (sh->ts.sigchld || sh->js.qhead != sh->js.qtail)
+                sh_reap_pending(sh);
+        if (sh->js.procs)
+                sh_procsub_prune(sh);
 }
 
 /* render one redirection back to text */
@@ -654,7 +831,7 @@ int sh_job_number(const shell* nonnull sh, const job* nonnull target)
 }
 
 /* signals a forked child resets before running its own commands */
-static const int child_sigs[] = {SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU};
+static const int child_sigs[] = {SIGINT, SIGQUIT, SIGTERM, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU};
 
 static void sig_dirty_set(trap_state* nonnull ts, int sig, int dirty)
 {
@@ -685,6 +862,8 @@ static void reset_child_signals(shell* nonnull sh)
         sigset_t empty;
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
+        sh->js.qhead = sh->js.qtail = 0;
+        sh->ts.sigchld = 0;
 }
 
 /* bash keeps the job table for a plain `jobs' command in a subshell so
@@ -707,6 +886,7 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
                 if (sh->ts.traps[i].action && sh->ts.traps[i].action[0] &&
                     !(sh->ts.traps[i].sig == TRAP_ERR && sh->opts.errtrace))
                         sh->ts.traps[i].reset = 1;
+        sh_reap_reset(sh);
         /* bash gives a subshell an empty job table: inherited jobs are not
          * its children and %N must not shadow jobs created here */
         if (!keep_jobs) {
@@ -1176,32 +1356,15 @@ int sh_job_bg(shell* nonnull sh, job* nonnull j)
 
 static int wait_fg_job(shell* nonnull sh, job* nonnull j)
 {
-        pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
-        while (!j->done && !j->stopped) {
+        for (;;) {
+                sh_reap_pending(sh);
+                if (j->done || j->stopped)
+                        break;
+                pid_t pid = 0;
                 int st = 0;
-                pid_t r = j->npids == 1 ? waitpid(j->pids[0], &st, WUNTRACED)
-                                        : waitpid(-pg, &st, WUNTRACED);
-                if (r < 0) {
-                        if (errno == EINTR) {
-                                sh_run_pending_traps(sh);
-                                continue;
-                        }
-                        if (errno == ECHILD)
-                                break;
-                        return 127;
-                }
-                if (!sh_job_reaped(sh, r, st))
-                        sh_reaped_add(sh, r, st);
-                if (WIFSTOPPED(st)) {
-                        for (;;) {
-                                int s2 = 0;
-                                pid_t r2 = waitpid(-pg, &s2, WNOHANG | WUNTRACED);
-                                if (r2 <= 0)
-                                        break;
-                                if (!sh_job_reaped(sh, r2, s2))
-                                        sh_reaped_add(sh, r2, s2);
-                        }
-                }
+                int r = wait_next_child(sh, 0, &pid, &st, NULL);
+                if (r == 0)
+                        break;
         }
         if (j->stopped)
                 return 128 + j->stop_sig;
@@ -2705,11 +2868,36 @@ const char* nullable sh_get_trap(const shell* nonnull sh, int sig)
 static void trap_handler(int sig)
 {
         if (g_sig_shell && sig >= 0 && sig <= SH_MAX_SIG) {
-                g_sig_shell->ts.signal_pending[sig] = 1;
-                g_sig_shell->ts.signal_any = 1;
-                g_sig_shell->ts.last_signal = sig;
-                if (sig == SIGCHLD)
-                        g_sig_shell->ts.sigchld = 1;
+                shell* nonnull sh = g_sig_shell;
+                sh->ts.signal_pending[sig] = 1;
+                sh->ts.signal_any = 1;
+                sh->ts.last_signal = sig;
+                if (sig == SIGCHLD) {
+                        sh->ts.sigchld = 1;
+                        reap_event* nullable q = sh->js.q;
+                        if (!q)
+                                return;
+                        int save_errno = errno;
+                        int wopts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
+                        for (;;) {
+                                int tail = sh->js.qtail;
+                                int next = (tail + 1) % SH_REAPQ_CAP;
+                                if (next == sh->js.qhead)
+                                        break; /* full: main drains later */
+                                int st = 0;
+                                pid_t pid = waitpid(-1, &st, wopts);
+                                if (pid <= 0 && errno == EINVAL && (wopts & WCONTINUED)) {
+                                        wopts &= ~WCONTINUED;
+                                        pid = waitpid(-1, &st, wopts);
+                                }
+                                if (pid <= 0)
+                                        break;
+                                q[tail].pid = pid;
+                                q[tail].status = st;
+                                sh->js.qtail = next;
+                        }
+                        errno = save_errno;
+                }
         }
 }
 
@@ -3226,7 +3414,9 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                         if (pids[i] == 0) {
                                 s = last_here;
                         } else {
-                                s = wait_for_pid(sh, pids[i]);
+                                int raw = 0;
+                                int r = sh_wait_pid(sh, pids[i], &raw, 0, NULL);
+                                s = r == 1 ? status_from_wait(raw) : 127;
                         }
                         sts[i] = s;
                         if (i == n - 1)
@@ -3806,6 +3996,13 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
         close(from_child[0]);
         if (wfd < 0 || rfd < 0) {
                 warnx_("coproc: dup: %s", strerror(errno));
+                if (wfd >= 0)
+                        close(wfd);
+                if (rfd >= 0)
+                        close(rfd);
+                kill(pid, SIGTERM);
+                int wst = 0;
+                sh_wait_pid(sh, pid, &wst, 0, NULL);
                 return 1;
         }
         var* nullable v = var_find(sh->scope, c->u.coproc.name);
@@ -4030,7 +4227,7 @@ int exec_command(shell* nonnull sh, command* nullable c)
 {
         if (!c)
                 return 0;
-        if (sh->ts.sigchld)
+        if (sh->ts.sigchld || sh->js.qhead != sh->js.qtail || sh->js.procs)
                 reap_children(sh);
         if (sh->opts.noexec)
                 return 0; /* -n: parse only, never execute */
@@ -4654,7 +4851,8 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
         }
         close(fds[0]);
         int wst = 0;
-        waitpid(pid, &wst, 0);
+        if (sh_wait_pid(sh, pid, &wst, 0, NULL) != 1)
+                wst = 127 << 8;
         sh->lc.subst = status_from_wait(wst);
         char* nonnull r = sb_finish(&b);
         size_t len = strlen(r);
@@ -4848,6 +5046,7 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                 close(in_fd);
         if (out_fd >= 0)
                 close(out_fd);
+        sh_procsub_add(sh, pid);
         return pid;
 }
 
@@ -5398,6 +5597,9 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
 {
         memset(sh, 0, sizeof(*sh));
         g_sig_shell = sh;
+        sh->js.q = xcalloc(SH_REAPQ_CAP, sizeof(*sh->js.q));
+        sh->js.reaped = xcalloc(SH_REAPED_CAP, sizeof(*sh->js.reaped));
+        sh->js.reaped_cap = SH_REAPED_CAP;
         /* reap dead children; only take over the default disposition */
         struct sigaction old_sa;
         if (sigaction(SIGCHLD, NULL, &old_sa) == 0 && old_sa.sa_handler == SIG_DFL) {
