@@ -20,3 +20,7 @@ echo "== job control: fg/bg, signals, auto_resume =="
 ( sleep 0.2 & p=$!; sleep 0.05; kill -QUIT "$p"; wait "$p"; echo quit=$? )
 ( set -m; sleep 0.3 & p=$!; kill -STOP "$p"; sleep 0.1; ( sleep 0.15; kill -CONT "$p" ) & auto_resume=prefix; sleep; echo resumed; wait )
 ( sleep 0.2 | sleep 0.2 & fg %1; echo fg=$? )
+
+echo "== wait -n =="
+( for x in a b c d; do ( exit 0 ) & done; wait -n; echo a=$?; wait -n; echo b=$?; wait -n; echo c=$?; wait -n; echo d=$?; wait )
+( ( exit 4 ) & ( exit 0 ) & wait -n; echo e=$?; wait )

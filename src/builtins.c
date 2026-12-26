@@ -1854,6 +1854,24 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         }
                 }
                 for (;;) {
+                        if (nids == 0) {
+                                job* nullable dj = NULL;
+                                for (job* nullable j = sh->js.jobs; j; j = j->next)
+                                        if (j->done && (!dj || j->id < dj->id))
+                                                dj = j;
+                                if (dj) {
+                                        int st = dj->status;
+                                        if (pvar) {
+                                                char buf[32];
+                                                snprintf(buf, sizeof(buf), "%d",
+                                                         (int)dj->pids[dj->npids - 1]);
+                                                assign_name_value(sh, pvar, buf);
+                                        }
+                                        sh_coproc_reap(sh, dj);
+                                        sh_job_remove(sh, dj);
+                                        return wait_status_code(st);
+                                }
+                        }
                         /* a listed job may already have been reaped */
                         for (int k = 0; k < nids; k++) {
                                 job* nullable j = job_by_pid(sh, ids[k]);
