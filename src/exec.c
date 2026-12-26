@@ -155,6 +155,210 @@ static int status_from_wait(int wstatus)
         return 1;
 }
 
+static char* nonnull command_to_text(const command* nullable c);
+
+static int job_running(const job* nonnull j)
+{
+        return !j->done && !j->stopped;
+}
+
+static int job_stopped(const job* nonnull j)
+{
+        return j->stopped;
+}
+
+static job* nullable job_newest_state(shell* nonnull sh, const job* nullable older,
+                                      int stopped)
+{
+        job* nullable best = NULL;
+        for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                if (j->done || j->stopped != stopped)
+                        continue;
+                if (older && j->id >= older->id)
+                        continue;
+                if (!best || j->id > best->id)
+                        best = j;
+        }
+        return best;
+}
+
+/* bash set_current_job/reset_current: stopped jobs win the '+' slot */
+static void set_current_job(shell* nonnull sh, job* nonnull j)
+{
+        if (sh->js.current != j) {
+                sh->js.previous = sh->js.current;
+                sh->js.current = j;
+        }
+        job* nullable prev = sh->js.previous;
+        if (prev && prev != j && job_stopped(prev))
+                return;
+        if (job_stopped(j)) {
+                job* nullable c = job_newest_state(sh, j, 1);
+                if (c) {
+                        sh->js.previous = c;
+                        return;
+                }
+        }
+        job* nullable c = job_newest_state(sh, job_running(j) ? j : NULL, 0);
+        if (c) {
+                sh->js.previous = c;
+                return;
+        }
+        sh->js.previous = j;
+}
+
+static void reset_current(shell* nonnull sh)
+{
+        job* nullable c = NULL;
+        if (sh->js.current && job_stopped(sh->js.current))
+                c = sh->js.current;
+        else {
+                if (sh->js.previous && job_stopped(sh->js.previous))
+                        c = sh->js.previous;
+                if (!c)
+                        c = job_newest_state(sh, NULL, 1);
+                if (!c)
+                        c = job_newest_state(sh, NULL, 0);
+        }
+        if (c)
+                set_current_job(sh, c);
+        else
+                sh->js.current = sh->js.previous = NULL;
+}
+
+static job* nonnull job_add(shell* nonnull sh, const pid_t* nonnull pids, int n,
+                            pid_t pgid, const char* nullable cmd,
+                            char* nullable* nullable pcmd, int foreground)
+{
+        job* nonnull j = xcalloc(1, sizeof(*j));
+        int max = 0;
+        for (job* nullable k = sh->js.jobs; k; k = k->next)
+                if (k->id > max)
+                        max = k->id;
+        j->id = max + 1;
+        j->npids = n;
+        j->pids = xmalloc((size_t)n * sizeof(*j->pids));
+        j->pstat = xcalloc((size_t)n, sizeof(*j->pstat));
+        j->pdone = xcalloc((size_t)n, 1);
+        j->pstopped = xcalloc((size_t)n, 1);
+        j->pcmd = xcalloc((size_t)n, sizeof(*j->pcmd));
+        for (int k = 0; k < n; k++) {
+                j->pids[k] = pids[k];
+                j->pcmd[k] = xstrdup(pcmd ? pcmd[k] : (cmd ? cmd : ""));
+        }
+        j->pid = pids[0];
+        j->pgid = pgid > 0 ? pgid : j->pid;
+        j->cmd = xstrdup(cmd ? cmd : "");
+        j->job_control = sh->opts.monitor;
+        j->foreground = foreground;
+        j->changed = 1;
+        j->next = sh->js.jobs;
+        sh->js.jobs = j;
+        if (!foreground)
+                reset_current(sh);
+        return j;
+}
+
+static void job_recompute(shell* nonnull sh, job* nonnull j)
+{
+        int was_done = j->done, was_stopped = j->stopped;
+        int all_done = 1, any_run = 0, any_stop = 0, stop_sig = 0;
+        for (int k = 0; k < j->npids; k++) {
+                if (j->pdone[k])
+                        continue;
+                all_done = 0;
+                if (j->pstopped[k]) {
+                        any_stop = 1;
+                        if (!stop_sig)
+                                stop_sig = WSTOPSIG(j->pstat[k]);
+                } else {
+                        any_run = 1;
+                }
+        }
+        j->done = all_done;
+        j->stopped = !all_done && !any_run && any_stop;
+        if (j->done)
+                j->status = j->pstat[j->npids - 1];
+        if (j->stopped) {
+                j->stop_sig = stop_sig;
+                j->foreground = 0;
+        }
+        if (j->done != was_done || j->stopped != was_stopped)
+                j->changed = 1;
+        if (j->stopped && !was_stopped)
+                set_current_job(sh, j);
+        else if (!j->stopped && was_stopped)
+                reset_current(sh);
+}
+
+static int job_update_pid(shell* nonnull sh, job* nonnull j, pid_t pid, int st)
+{
+        for (int k = 0; k < j->npids; k++) {
+                if (j->pids[k] != pid)
+                        continue;
+                j->pstat[k] = st;
+                if (WIFSTOPPED(st))
+                        j->pstopped[k] = 1;
+                else if (WIFCONTINUED(st)) {
+                        j->pstopped[k] = 0;
+                        j->changed = 1;
+                }
+                else {
+                        j->pdone[k] = 1;
+                        j->pstopped[k] = 0;
+                }
+                job_recompute(sh, j);
+                return 1;
+        }
+        return 0;
+}
+
+int sh_job_reaped(shell* nonnull sh, pid_t pid, int st)
+{
+        for (job* nullable j = sh->js.jobs; j; j = j->next)
+                if (job_update_pid(sh, j, pid, st))
+                        return 1;
+        return 0;
+}
+
+void sh_job_poll(shell* nonnull sh)
+{
+        for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                for (int k = 0; k < j->npids; k++) {
+                        if (j->pdone[k])
+                                continue;
+                        int st = 0;
+                        pid_t pid = j->pids[k];
+                        int opts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
+                        pid_t r = waitpid(pid, &st, opts);
+                        if (r == pid)
+                                job_update_pid(sh, j, pid, st);
+                        else if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st))
+                                job_update_pid(sh, j, pid, st);
+                }
+        }
+}
+
+void sh_job_remove(shell* nonnull sh, job* nonnull j)
+{
+        int affected = sh->js.current == j || sh->js.previous == j;
+        job* nullable* nonnull pp = &sh->js.jobs;
+        while (*pp) {
+                if (*pp == j) {
+                        *pp = j->next;
+                        break;
+                }
+                pp = &(*pp)->next;
+        }
+        if (sh->js.current == j)
+                sh->js.current = NULL;
+        if (sh->js.previous == j)
+                sh->js.previous = NULL;
+        if (affected)
+                reset_current(sh);
+        job_free(j);
+}
+
 static int wait_for_pid(shell* nonnull sh, pid_t pid)
 {
         int st = 0;
@@ -178,17 +382,23 @@ static int wait_for_pid(shell* nonnull sh, pid_t pid)
                 pid_t pg = getpgid(pid);
                 if (pg < 0)
                         pg = pid;
-                /* record it as a stopped job (once per process group) */
-                for (job* nullable j = sh->js.jobs; j; j = j->next)
-                        if (j->pgid == pg)
-                                return 128 + WSTOPSIG(st);
-                job* nonnull j = xcalloc(1, sizeof(*j));
-                j->pid = pid;
-                j->pgid = pg;
-                j->status = st;
-                j->stopped = 1;
-                j->next = sh->js.jobs;
-                sh->js.jobs = j;
+                job* nullable j = NULL;
+                for (job* nullable k = sh->js.jobs; k && !j; k = k->next)
+                        for (int i = 0; i < k->npids; i++)
+                                if (k->pids[i] == pid) {
+                                        j = k;
+                                        break;
+                                }
+                if (!j) {
+                        const command* nullable c = sh->ec.bc_cmd;
+                        char* nullable txt = !c ? NULL
+                                             : c->src_text ? xstrdup(c->src_text)
+                                                           : command_to_text(c);
+                        job_add(sh, &pid, 1, pg, txt, NULL, 1);
+                        free(txt);
+                        j = sh->js.jobs;
+                }
+                job_update_pid(sh, j, pid, st);
                 return 128 + WSTOPSIG(st);
         }
         return status_from_wait(st);
@@ -203,20 +413,10 @@ static void reap_children(shell* nonnull sh)
         sh->ts.sigchld = 0;
         int st;
         pid_t pid;
-        while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
-                job* nullable j = NULL;
-                for (job* nullable k = sh->js.jobs; k; k = k->next)
-                        if (k->pid == pid && !k->done) {
-                                j = k;
-                                break;
-                        }
-                if (j) {
-                        j->status = st;
-                        j->done = 1;
-                        j->stopped = WIFSTOPPED(st);
-                } else {
+        int wopts = WNOHANG | (sh->opts.monitor ? WUNTRACED | WCONTINUED : 0);
+        while ((pid = waitpid(-1, &st, wopts)) > 0) {
+                if (!sh_job_reaped(sh, pid, st))
                         sh_reaped_add(sh, pid, st);
-                }
         }
 }
 
@@ -420,16 +620,10 @@ job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec)
                 return NULL;
         if (*spec == '%')
                 spec++;
-        if (!*spec)
-                return sh->js.jobs; /* %% */
-        if (!strcmp(spec, "+") || !strcmp(spec, "%"))
-                return sh->js.jobs;
-        if (!strcmp(spec, "-")) {
-                if (!sh->js.jobs)
-                        return NULL;
-                /* with a single job, %- is that job (bash) */
-                return sh->js.jobs->next ? sh->js.jobs->next : sh->js.jobs;
-        }
+        if (!*spec || !strcmp(spec, "+") || !strcmp(spec, "%"))
+                return sh->js.current;
+        if (!strcmp(spec, "-"))
+                return sh->js.previous ? sh->js.previous : sh->js.current;
         if (*spec == '?') {
                 const char* nonnull s = spec + 1;
                 for (job* nullable j = sh->js.jobs; j; j = j->next)
@@ -445,45 +639,18 @@ job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec)
         return NULL;
 }
 
-/* %N: N counts from the oldest job, like bash */
 job* nullable sh_job_by_number(const shell* nonnull sh, int n)
 {
-        int total = 0;
         for (job* nullable j = sh->js.jobs; j; j = j->next)
-                total++;
-        if (n < 1 || n > total)
-                return NULL;
-        job* nullable j = sh->js.jobs;
-        for (int k = 0; k < total - n; k++)
-                j = j->next;
-        return j;
+                if (j->id == n)
+                        return j;
+        return NULL;
 }
 
-/* the %N of a job: N counts from the oldest job, like bash */
 int sh_job_number(const shell* nonnull sh, const job* nonnull target)
 {
-        int total = 0, at = -1, k = 0;
-        for (job* nullable j = sh->js.jobs; j; j = j->next, k++) {
-                total++;
-                if (j == target)
-                        at = k;
-        }
-        return at < 0 ? 0 : total - at;
-}
-
-static void add_job(shell* nonnull sh, pid_t pid, command* nullable c)
-{
-        job* nonnull j = xcalloc(1, sizeof(*j));
-        j->pid = pid;
-        j->pgid = getpgid(pid);
-        if (j->pgid < 0)
-                j->pgid = pid;
-        /* prefer the source text captured at parse time */
-        j->cmd = !c            ? xstrdup("")
-                 : c->src_text ? xstrdup(c->src_text)
-                               : command_to_text(c);
-        j->next = sh->js.jobs;
-        sh->js.jobs = j;
+        (void)sh;
+        return target->id;
 }
 
 /* signals a forked child resets before running its own commands */
@@ -548,6 +715,7 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
                         sh->js.jobs = j->next;
                         job_free(j);
                 }
+                sh->js.current = sh->js.previous = NULL;
                 sh->js.nreaped = 0; /* inherited statuses are not ours either */
         }
         sh->nest.loop = 0;
@@ -607,6 +775,10 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         }
         sh->sess.subshell++;
         reset_child_signals(sh);
+        if (sh->sess.async_child && !sh->opts.monitor) {
+                signal(SIGINT, SIG_IGN);
+                signal(SIGQUIT, SIG_IGN);
+        }
         /* bash's jobs_hack: only a pipeline element keeps the table */
         reset_subshell(sh, pipe_element && runs_jobs_builtin(sh, c));
         exn_frame f;
@@ -979,38 +1151,129 @@ void sh_restore_options(shell* nonnull sh)
         }
 }
 
+static void job_signal(shell* nonnull sh, job* nonnull j, int sig)
+{
+        if (j->job_control && j->pgid > 0 && kill(-j->pgid, sig) == 0)
+                return;
+        for (int k = 0; k < j->npids; k++)
+                if (!j->pdone[k])
+                        kill(j->pids[k], sig);
+}
+
 int sh_job_bg(shell* nonnull sh, job* nonnull j)
 {
-        pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
-        if (kill(-pg, SIGCONT) < 0)
-                kill(pg, SIGCONT);
+        for (int k = 0; k < j->npids; k++)
+                if (!j->pdone[k])
+                        j->pstopped[k] = 0;
         j->stopped = 0;
+        j->foreground = 0;
+        j->stop_sig = 0;
+        j->changed = 1;
+        job_signal(sh, j, SIGCONT);
+        reset_current(sh);
         return 0;
+}
+
+static int wait_fg_job(shell* nonnull sh, job* nonnull j)
+{
+        pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
+        while (!j->done && !j->stopped) {
+                int st = 0;
+                pid_t r = j->npids == 1 ? waitpid(j->pids[0], &st, WUNTRACED)
+                                        : waitpid(-pg, &st, WUNTRACED);
+                if (r < 0) {
+                        if (errno == EINTR) {
+                                sh_run_pending_traps(sh);
+                                continue;
+                        }
+                        if (errno == ECHILD)
+                                break;
+                        return 127;
+                }
+                if (!sh_job_reaped(sh, r, st))
+                        sh_reaped_add(sh, r, st);
+                if (WIFSTOPPED(st)) {
+                        for (;;) {
+                                int s2 = 0;
+                                pid_t r2 = waitpid(-pg, &s2, WNOHANG | WUNTRACED);
+                                if (r2 <= 0)
+                                        break;
+                                if (!sh_job_reaped(sh, r2, s2))
+                                        sh_reaped_add(sh, r2, s2);
+                        }
+                }
+        }
+        if (j->stopped)
+                return 128 + j->stop_sig;
+        if (j->done)
+                return status_from_wait(j->status);
+        return 1;
+}
+
+int sh_job_fg_run(shell* nonnull sh, job* nonnull j)
+{
+        if (j->cmd)
+                puts(j->cmd);
+        set_current_job(sh, j);
+        j->foreground = 1;
+        j->changed = 1;
+        if (j->done) {
+                int st = status_from_wait(j->status);
+                sh_coproc_reap(sh, j);
+                sh_job_remove(sh, j);
+                return st;
+        }
+        for (int k = 0; k < j->npids; k++)
+                if (!j->pdone[k])
+                        j->pstopped[k] = 0;
+        j->stopped = 0;
+        j->stop_sig = 0;
+        pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
+        terminal_give(sh, pg);
+        job_signal(sh, j, SIGCONT);
+        int st = wait_fg_job(sh, j);
+        terminal_take(sh);
+        if (!j->stopped) {
+                sh_coproc_reap(sh, j);
+                sh_job_remove(sh, j);
+        }
+        return st;
 }
 
 int sh_job_fg(shell* nonnull sh, job* nonnull j)
 {
-        pid_t pg = j->pgid > 0 ? j->pgid : j->pid;
-        terminal_give(sh, pg);
-        kill(-pg, SIGCONT);
-        j->stopped = 0;
-        int st = 0;
-        while (waitpid(-pg, &st, WUNTRACED) < 0) {
-                if (errno == ECHILD && j->done) {
-                        st = j->status; /* reaped at a command boundary */
-                        break;
-                }
-                if (errno != EINTR)
-                        break;
-                sh_run_pending_traps(sh);
+        return sh_job_fg_run(sh, j);
+}
+
+void sh_job_hangup_all(shell* nonnull sh)
+{
+        for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                if (j->done || j->nohup)
+                        continue;
+                job_signal(sh, j, SIGHUP);
+                if (j->stopped)
+                        job_signal(sh, j, SIGCONT);
         }
-        terminal_take(sh);
-        if (WIFSTOPPED(st)) {
-                j->status = st;
-                j->stopped = 1;
-                return 128 + WSTOPSIG(st);
+}
+
+void sh_job_init_control(shell* nonnull sh)
+{
+        if (!sh->sess.interactive || !sh->opts.monitor)
+                return;
+        int tty = isatty(STDIN_FILENO) ? STDIN_FILENO
+                  : isatty(STDERR_FILENO) ? STDERR_FILENO : -1;
+        if (tty < 0)
+                return;
+        sh->proc.tty = tty;
+        pid_t pid = getpid(), pg = getpgrp();
+        if (pg != pid && setpgid(0, pid) == 0)
+                pg = pid;
+        sh->proc.pgid = pg;
+        if (pg == pid) {
+                signal(SIGTTOU, SIG_IGN);
+                sig_dirty_set(&sh->ts, SIGTTOU, 1);
+                tcsetpgrp(tty, pg);
         }
-        return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
 static int exec_external(shell* nonnull sh, char* nullable* nonnull argv)
@@ -2669,6 +2932,88 @@ static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* non
 
 static int exec_async(shell* nonnull sh, command* nonnull c)
 {
+        if (c->type == CMD_PIPELINE && c->u.pipeline.n > 1 &&
+            !c->u.pipeline.negate && !c->redirs) {
+                int n = c->u.pipeline.n;
+                pid_t* nonnull pids = xmalloc((size_t)n * sizeof(pid_t));
+                char* nullable* nonnull cmds = xcalloc((size_t)n, sizeof(*cmds));
+                int prev_read = -1;
+                int made = 0;
+                pid_t pgid = -1;
+                for (int i = 0; i < n; i++) {
+                        int fds[2] = {-1, -1};
+                        if (i < n - 1 && pipe(fds) < 0) {
+                                warnx_("pipe: %s", strerror(errno));
+                                break;
+                        }
+                        fflush(NULL);
+                        pid_t pid = fork();
+                        if (pid < 0) {
+                                warnx_("fork: %s", strerror(errno));
+                                if (i < n - 1) {
+                                        close(fds[0]);
+                                        close(fds[1]);
+                                }
+                                break;
+                        }
+                        if (pid == 0) {
+                                job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
+                                sh->sess.async_child = 1;
+                                if (sh->opts.monitor)
+                                        sh->sess.job_pgid = getpgrp();
+                                if (prev_read >= 0 && prev_read != 0) {
+                                        dup2(prev_read, 0);
+                                        close(prev_read);
+                                }
+                                if (i < n - 1) {
+                                        if (fds[1] != 1) {
+                                                dup2(fds[1], 1);
+                                                close(fds[1]);
+                                        }
+                                        if (fds[0] != 0 && fds[0] != 1)
+                                                close(fds[0]);
+                                        if (c->u.pipeline.pipe_amp[i])
+                                                sh->ec.pipe_amp = 1;
+                                }
+                                child_run(sh, c->u.pipeline.cmds[i], -1, -1, 1);
+                        }
+                        pids[i] = pid;
+                        cmds[i] = command_to_text(c->u.pipeline.cmds[i]);
+                        made++;
+                        job_pgid_set(sh, pid, pgid < 0 ? pid : pgid, 0);
+                        if (pgid < 0)
+                                pgid = pid;
+                        if (prev_read >= 0)
+                                close(prev_read);
+                        if (i < n - 1) {
+                                close(fds[1]);
+                                prev_read = fds[0];
+                        }
+                }
+                if (prev_read >= 0)
+                        close(prev_read);
+                if (made != n) {
+                        if (pgid > 0 && sh->opts.monitor)
+                                kill(-pgid, SIGTERM);
+                        for (int i = 0; i < made; i++) {
+                                wait_for_pid(sh, pids[i]);
+                                free(cmds[i]);
+                        }
+                        free(cmds);
+                        free(pids);
+                        return 1;
+                }
+                char* nonnull full = c->src_text ? xstrdup(c->src_text)
+                                                 : command_to_text(c);
+                job_add(sh, pids, n, pgid, full, cmds, 0);
+                sh->lc.bg_pid = pids[n - 1];
+                for (int i = 0; i < n; i++)
+                        free(cmds[i]);
+                free(cmds);
+                free(full);
+                free(pids);
+                return 0;
+        }
         fflush(NULL);
         pid_t pid = fork();
         if (pid < 0) {
@@ -2677,10 +3022,17 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
         }
         if (pid == 0) {
                 job_pgid_set(sh, 0, 0, 1);
+                sh->sess.async_child = 1;
+                if (sh->opts.monitor)
+                        sh->sess.job_pgid = getpgrp();
                 child_run(sh, c, -1, -1, 0);
         }
         job_pgid_set(sh, pid, pid, 0);
-        add_job(sh, pid, c);
+        char* nonnull txt = !c            ? xstrdup("")
+                            : c->src_text ? xstrdup(c->src_text)
+                                          : command_to_text(c);
+        job_add(sh, &pid, 1, pid, txt, NULL, 0);
+        free(txt);
         sh->lc.bg_pid = pid;
         return 0;
 }
@@ -2757,7 +3109,8 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
         pid_t* nonnull pids = xmalloc((size_t)n * sizeof(pid_t));
         int prev_read = -1;
         int last_here = 0;
-        pid_t pgid = -1;
+        pid_t pgid = sh->sess.async_child && sh->opts.monitor && sh->sess.job_pgid > 0
+                         ? sh->sess.job_pgid : -1;
         for (int i = 0; i < n; i++) {
                 int fds[2] = {-1, -1};
                 if (i < n - 1 && pipe(fds) < 0) {
@@ -2840,21 +3193,50 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
         int* nonnull sts = xmalloc((size_t)n * sizeof(int));
         if (pgid > 0)
                 terminal_give(sh, pgid);
-        for (int i = 0; i < n; i++) {
-                int s;
-                if (pids[i] == 0) {
-                        s = last_here;
+        if (sh->opts.monitor) {
+                char* nullable* nonnull cmds = xcalloc((size_t)n, sizeof(*cmds));
+                for (int i = 0; i < n; i++)
+                        cmds[i] = command_to_text(c->u.pipeline.cmds[i]);
+                char* nonnull full = c->src_text ? xstrdup(c->src_text)
+                                                 : command_to_text(c);
+                job* nonnull j = job_add(sh, pids, n, pgid, full, cmds, 1);
+                for (int i = 0; i < n; i++)
+                        free(cmds[i]);
+                free(cmds);
+                free(full);
+                wait_fg_job(sh, j);
+                if (j->stopped) {
+                        st = 128 + j->stop_sig;
+                        for (int i = 0; i < n; i++)
+                                sts[i] = j->pdone[i] ? status_from_wait(j->pstat[i])
+                                                     : 128 + j->stop_sig;
                 } else {
-                        s = wait_for_pid(sh, pids[i]);
+                        for (int i = 0; i < n; i++)
+                                sts[i] = j->pdone[i] ? status_from_wait(j->pstat[i]) : 1;
+                        st = sts[n - 1];
+                        if (sh->opts.pipefail)
+                                for (int i = 0; i < n; i++)
+                                        if (sts[i] != 0)
+                                                st = sts[i];
+                        sh_job_remove(sh, j);
                 }
-                sts[i] = s;
-                if (i == n - 1)
-                        last = s;
-                if (sh->opts.pipefail && s != 0)
-                        st = s;
+        } else {
+                for (int i = 0; i < n; i++) {
+                        int s;
+                        if (pids[i] == 0) {
+                                s = last_here;
+                        } else {
+                                s = wait_for_pid(sh, pids[i]);
+                        }
+                        sts[i] = s;
+                        if (i == n - 1)
+                                last = s;
+                        if (sh->opts.pipefail && s != 0)
+                                st = s;
+                }
+                if (!sh->opts.pipefail)
+                        st = last;
         }
-        if (!sh->opts.pipefail)
-                st = last;
         terminal_take(sh);
         set_pipestatus(sh, sts, n);
         free(sts);
@@ -3401,14 +3783,19 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
                 return 1;
         }
         if (pid == 0) {
+                job_pgid_set(sh, 0, 0, 1);
                 close(to_child[1]);
                 close(from_child[0]);
                 dup2(to_child[0], 0);
                 dup2(from_child[1], 1);
                 close(to_child[0]);
                 close(from_child[1]);
+                sh->sess.async_child = 1;
+                if (sh->opts.monitor)
+                        sh->sess.job_pgid = getpgrp();
                 child_run(sh, c->u.coproc.body, -1, -1, 0);
         }
+        job_pgid_set(sh, pid, pid, 0);
         close(to_child[0]);
         close(from_child[1]);
         /* close-on-exec: unrelated children must not inherit the coproc
@@ -3440,7 +3827,19 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
         pv->value = xmalloc(32);
         snprintf(pv->value, 32, "%d", (int)pid);
 
-        add_job(sh, pid, c->u.coproc.body);
+        strbuf cb;
+        sb_init(&cb);
+        sb_puts(&cb, "coproc ");
+        if (c->u.coproc.body->type != CMD_SIMPLE) {
+                sb_puts(&cb, c->u.coproc.name);
+                sb_putc(&cb, ' ');
+        }
+        char* nonnull bodytxt = command_to_text(c->u.coproc.body);
+        sb_puts(&cb, bodytxt);
+        free(bodytxt);
+        char* nonnull ctxt = sb_finish(&cb);
+        job_add(sh, &pid, 1, pid, ctxt, NULL, 0);
+        free(ctxt);
         sh->js.jobs->coproc_name = xstrdup(c->u.coproc.name);
         sh->lc.bg_pid = pid;
         return 0;
@@ -3927,6 +4326,33 @@ static void sv_push_take(strvec* nonnull sv, char* nonnull s)
         }
 }
 
+static job* nullable job_find_stopped(shell* nonnull sh, const char* nonnull name)
+{
+        const char* nullable mode = var_get_str(sh->scope, "auto_resume");
+        if (!mode || !*mode)
+                return NULL;
+        size_t nl = strlen(name);
+        job* nullable best = NULL;
+        for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                if (!j->stopped || (best && j->id <= best->id))
+                        continue;
+                int match = 0;
+                for (int k = 0; k < j->npids && !match; k++) {
+                        const char* nonnull s = j->pcmd && j->pcmd[k] ? j->pcmd[k]
+                                                 : j->cmd ? j->cmd : "";
+                        if (!strcmp(mode, "exact"))
+                                match = !strcmp(s, name);
+                        else if (!strcmp(mode, "substring"))
+                                match = strstr(s, name) != NULL;
+                        else
+                                match = !strncmp(s, name, nl);
+                }
+                if (match)
+                        best = j;
+        }
+        return best;
+}
+
 static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
@@ -4026,6 +4452,28 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 free_array_items(arrays);
                 procsub_close(sh, pmark);
                 return 1;
+        }
+
+        if (sh->opts.monitor && !sh->sess.subshell && words.len == 1 &&
+            !redirs && !assigns && !arrays && !sh->ec.pipe_amp) {
+                int shortcut = words.v[0][0] == '%';
+                job* nullable aj = shortcut ? NULL : job_find_stopped(sh, words.v[0]);
+                if (shortcut || aj) {
+                        int st;
+                        if (aj)
+                                st = sh_job_fg_run(sh, aj);
+                        else {
+                                const builtin* nullable fb = find_builtin(sh, "fg");
+                                char* nullable av[2] = {(char*)"fg", words.v[0]};
+                                st = fb ? fb->fn(sh, 2, av) : 1;
+                        }
+                        if (!words.a)
+                                sv_free(&words);
+                        free_assigns(assigns);
+                        free_array_items(arrays);
+                        procsub_close(sh, pmark);
+                        return st;
+                }
         }
 
         int st = 0;

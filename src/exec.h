@@ -74,6 +74,12 @@ job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec);
 void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
 int sh_job_bg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg(shell* nonnull sh, job* nonnull j);
+int sh_job_fg_run(shell* nonnull sh, job* nonnull j);
+void sh_job_poll(shell* nonnull sh);
+int sh_job_reaped(shell* nonnull sh, pid_t pid, int st);
+void sh_job_remove(shell* nonnull sh, job* nonnull j);
+void sh_job_hangup_all(shell* nonnull sh);
+void sh_job_init_control(shell* nonnull sh);
 /* render a command AST back to text (used by declare -f and jobs) */
 char* nonnull sh_command_to_text(const command* nullable c);
 /* `local -': save/restore shell options around a function */

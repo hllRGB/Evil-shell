@@ -41,14 +41,25 @@ typedef struct func_entry {
 } func_entry;
 
 typedef struct job {
-        pid_t pid;
-        pid_t pgid; /* process group (0 = same as pid) */
+        int id;                     /* stable job number (slot + 1) */
+        pid_t pid;                  /* process group leader / first pid */
+        pid_t pgid;
+        pid_t* nullable pids;       /* pipeline members */
+        int* nullable pstat;        /* wait status per member */
+        unsigned char* nullable pdone;
+        unsigned char* nullable pstopped;
+        int npids;
         int status;
         int done;
         int stopped;
+        int stop_sig;
+        int changed;                /* state changed since last report */
         int nohup;                  /* disown -h: never send SIGHUP */
-        char* nullable cmd;         /* rendered command text */
-        char* nullable coproc_name; /* coprocess variable name, if any */
+        int job_control;            /* started with monitor mode */
+        int foreground;
+        char* nullable cmd;         /* full rendered command text */
+        char* nullable* nullable pcmd; /* per-member text for jobs -l */
+        char* nullable coproc_name;
         struct job* nullable next;
 } job;
 
@@ -64,7 +75,16 @@ static inline void job_free(job* nullable j)
 {
         if (!j)
                 return;
+        free(j->pids);
+        free(j->pstat);
+        free(j->pdone);
+        free(j->pstopped);
         free(j->cmd);
+        if (j->pcmd) {
+                for (int i = 0; i < j->npids; i++)
+                        free(j->pcmd[i]);
+                free(j->pcmd);
+        }
         free(j->coproc_name);
         free(j);
 }
@@ -162,6 +182,8 @@ typedef struct reaped_child {
 /* job control state */
 typedef struct job_state {
         job* nullable jobs;
+        job* nullable current;
+        job* nullable previous;
         reaped_child* nullable reaped;
         int nreaped;
         int reaped_cap;
@@ -246,6 +268,9 @@ typedef struct proc_ident {
 typedef struct session_state {
         int interactive;
         int subshell;
+        int login;
+        int async_child;
+        pid_t job_pgid;
 } session_state;
 
 /* observable results of the last command or expansion ($? $! $_ ...) */

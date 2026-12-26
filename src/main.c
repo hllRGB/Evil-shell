@@ -20,6 +20,8 @@ static int repl(shell* nonnull sh)
         using_history();
 #endif
         for (;;) {
+                if (sh->opts.notify)
+                        sh_jobs_notify(sh);
                 const char* nullable raw = pending.len ? var_get_str(sh->scope, "PS2")
                                                        : var_get_str(sh->scope, "PS1");
                 if (!raw)
@@ -329,6 +331,7 @@ int main(int argc, char* nullable* nonnull argv)
         if (!interactive && !cmd_string && (force_stdin || i >= argc) && isatty(0))
                 interactive = 1;
         sh.sess.interactive = interactive;
+        sh.sess.login = login;
         if (interactive && !var_find(sh.globals, "PS1")) {
                 /* bash only gives PS1 a default in interactive shells */
                 var* nonnull ps1 = var_create(sh.globals, "PS1");
@@ -336,6 +339,7 @@ int main(int argc, char* nullable* nonnull argv)
         }
         if (interactive && sh.opts.monitor == 0)
                 sh.opts.monitor = 1; /* bash enables job control interactively */
+        sh_job_init_control(&sh);
 
         if (!sh.opts.noexec)
                 run_startup_files(&sh, login, interactive, norc, noprofile, rcfile);
@@ -412,6 +416,8 @@ int main(int argc, char* nullable* nonnull argv)
                         status = sh.xs.exn_code;
         }
         sh.xs.exn = NULL;
+        if (sh.sess.interactive && sh.sess.login && sh.shopts.huponexit)
+                sh_job_hangup_all(&sh);
         fflush(NULL);
         return status;
 }

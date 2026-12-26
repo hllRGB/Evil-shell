@@ -41,5 +41,7 @@ void sh_getopts_restore(shell* nonnull sh, getopts_state gs);
 /* cache of reaped child statuses, so `wait PID' can be repeated */
 int sh_reaped_lookup(const shell* nonnull sh, pid_t pid, int* nonnull st);
 void sh_reaped_add(shell* nonnull sh, pid_t pid, int st);
+/* set -b: print changed job statuses asynchronously before the next prompt */
+void sh_jobs_notify(shell* nonnull sh);
 
 #endif

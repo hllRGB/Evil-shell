@@ -1457,75 +1457,255 @@ int bi_trap(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= jobs / wait / kill ================= */
 
+enum { JF_STD, JF_LONG, JF_PID, JF_CHANGED };
+
+static const char* nonnull sig_text(int sig, char* nonnull buf, size_t n)
+{
+        const char* nullable s = strsignal(sig);
+        if (s)
+                return s;
+        snprintf(buf, n, "Signal %d", sig);
+        return buf;
+}
+
+static const char* nonnull proc_status(const shell* nonnull sh, const job* nonnull j,
+                                       int k, int long_fmt, char* nonnull buf, size_t n)
+{
+        if (j->pdone[k]) {
+                int st = j->pstat[k];
+                if (WIFSIGNALED(st))
+                        return sig_text(WTERMSIG(st), buf, n);
+                if (WIFEXITED(st)) {
+                        int es = WEXITSTATUS(st);
+                        if (!es)
+                                return "Done";
+                        if (sh->opts.posix)
+                                snprintf(buf, n, "Done(%d)", es);
+                        else
+                                snprintf(buf, n, "Exit %d", es);
+                        return buf;
+                }
+                return "Unknown status";
+        }
+        if (j->pstopped[k]) {
+                if (long_fmt)
+                        return sig_text(WSTOPSIG(j->pstat[k]), buf, n);
+                return "Stopped";
+        }
+        return "Running";
+}
+
+static void job_print(const shell* nonnull sh, const job* nonnull j, int form, FILE* nonnull out)
+{
+        if (form == JF_PID) {
+                fprintf(out, "%d\n", (int)j->pid);
+                return;
+        }
+        char mark = j == sh->js.current ? '+'
+                    : j == sh->js.previous && !j->done ? '-' : ' ';
+        int running = !j->done && !j->stopped;
+        const char* nonnull amp = running && !j->foreground ? " &" : "";
+        if (form != JF_LONG) {
+                char buf[64];
+                const char* nonnull st;
+                if (j->done)
+                        st = proc_status(sh, j, j->npids - 1, 0, buf, sizeof(buf));
+                else
+                        st = j->stopped ? "Stopped" : "Running";
+                int pad = 27 - (int)strlen(st);
+                if (pad < 0)
+                        pad = 0;
+                fprintf(out, "[%d]%c  %s%*s%s%s\n", j->id, mark, st, pad, "",
+                        j->cmd ? j->cmd : "", amp);
+                return;
+        }
+        if (j->npids == 1) {
+                char buf[64];
+                const char* nonnull st = proc_status(sh, j, 0, 1, buf, sizeof(buf));
+                int pad = 27 - (int)strlen(st);
+                if (pad < 0)
+                        pad = 0;
+                fprintf(out, "[%d]%c %5d %s%*s%s%s\n", j->id, mark, (int)j->pid,
+                        st, pad, "", j->pcmd && j->pcmd[0] ? j->pcmd[0] : j->cmd ? j->cmd : "", amp);
+                return;
+        }
+        for (int k = 0; k < j->npids; k++) {
+                char buf[64];
+                const char* nonnull st = "";
+                int blank = 0;
+                if (k == 0)
+                        st = proc_status(sh, j, k, 1, buf, sizeof(buf));
+                else if (j->pdone[k] == j->pdone[0] && j->pstopped[k] == j->pstopped[0] &&
+                         j->pstat[k] == j->pstat[0])
+                        blank = 1;
+                else
+                        st = proc_status(sh, j, k, 1, buf, sizeof(buf));
+                int len = (int)strlen(st);
+                int pad = (blank || len == 0) ? 25 : 27 - len;
+                if (pad < 0)
+                        pad = 0;
+                if (k == 0)
+                        fprintf(out, "[%d]%c %5d ", j->id, mark, (int)j->pids[0]);
+                else
+                        fprintf(out, "     %5d ", (int)j->pids[k]);
+                if (len) {
+                        fputs(st, out);
+                        fprintf(out, "%*s", pad, "");
+                } else {
+                        fprintf(out, "%*s", pad, "");
+                }
+                if (k)
+                        fputs("| ", out);
+                fputs(k == 0 ? (j->pcmd && j->pcmd[0] ? j->pcmd[0] : j->cmd ? j->cmd : "")
+                             : (j->pcmd && j->pcmd[k] ? j->pcmd[k] : j->cmd ? j->cmd : ""), out);
+                if (k == j->npids - 1)
+                        fputs(amp, out);
+                fputc('\n', out);
+        }
+}
+
+static void jobs_remove_done(shell* nonnull sh)
+{
+        job* nullable j = sh->js.jobs;
+        while (j) {
+                job* nullable n = j->next;
+                if (j->done) {
+                        sh_coproc_reap(sh, j);
+                        sh_job_remove(sh, j);
+                }
+                j = n;
+        }
+}
+
+void sh_jobs_notify(shell* nonnull sh)
+{
+        if (!sh->opts.notify)
+                return;
+        sh_job_poll(sh);
+        int changed = 0;
+        for (job* nullable j = sh->js.jobs; j; j = j->next) {
+                if (!j->changed || (!j->done && !j->stopped))
+                        continue;
+                job_print(sh, j, JF_STD, stderr);
+                j->changed = 0;
+                changed = 1;
+        }
+        if (changed)
+                fflush(stderr);
+        jobs_remove_done(sh);
+}
+
 int bi_jobs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        int pids_only = 0, long_fmt = 0;
-        for (int i = 1; i < argc; i++) {
-                if (!strcmp(argv[i], "-p"))
-                        pids_only = 1;
-                else if (!strcmp(argv[i], "-l"))
-                        long_fmt = 1;
-                else if (!strcmp(argv[i], "-n") || !strcmp(argv[i], "-r") ||
-                         !strcmp(argv[i], "-s"))
-                        ; /* accepted */
-                else {
-                        warnx_("jobs: %s: invalid option", argv[i]);
+        int form = JF_STD, state = 0, exec_x = 0;
+        int i = 1;
+        for (; i < argc; i++) {
+                char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1])
+                        break;
+                if (!strcmp(a, "--")) {
+                        i++;
+                        break;
+                }
+                for (char* nonnull q = a + 1; *q; q++) {
+                        switch (*q) {
+                        case 'l': form = JF_LONG; break;
+                        case 'p': form = JF_PID; break;
+                        case 'n': form = JF_CHANGED; break;
+                        case 'r': state = 1; break;
+                        case 's': state = 2; break;
+                        case 'x':
+                                if (form != JF_STD) {
+                                        warnx_("jobs: no other options allowed with `-x'");
+                                        return 1;
+                                }
+                                exec_x = 1;
+                                break;
+                        default:
+                                warnx_("jobs: -%c: invalid option", *q);
+                                fputs("jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n", stderr);
+                                return 2;
+                        }
+                }
+        }
+        if (exec_x) {
+                char* nullable* nonnull av = xmalloc((size_t)(argc - i + 1) * sizeof(*av));
+                int n = 0;
+                for (; i < argc; i++) {
+                        char* nonnull a = argv[i];
+                        if (a[0] == '%') {
+                                job* nullable j = sh_job_by_spec(sh, a);
+                                if (j) {
+                                        char* nonnull s = xmalloc(32);
+                                        snprintf(s, 32, "%d", (int)j->pgid);
+                                        av[n++] = s;
+                                        continue;
+                                }
+                        }
+                        av[n++] = xstrdup(a);
+                }
+                if (n == 0) {
+                        free(av);
+                        fputs("jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n", stderr);
                         return 2;
                 }
+                int st = sh_run_argv(sh, n, av, 0);
+                for (int k = 0; k < n; k++)
+                        free(av[k]);
+                free(av);
+                return st;
+        }
+        sh_job_poll(sh);
+        int status = 0;
+        if (i < argc) {
+                for (; i < argc; i++) {
+                        job* nullable j = sh_job_by_spec(sh, argv[i]);
+                        if (!j) {
+                                warnx_("jobs: %s: no such job", argv[i]);
+                                status = 1;
+                                continue;
+                        }
+                        if (form == JF_CHANGED && !j->changed)
+                                continue;
+                        job_print(sh, j, form == JF_CHANGED ? JF_STD : form, stdout);
+                        j->changed = 0;
+                        if (j->done) {
+                                sh_coproc_reap(sh, j);
+                                sh_job_remove(sh, j);
+                        }
+                }
+                return status;
         }
         int total = 0;
         for (job* nullable j = sh->js.jobs; j; j = j->next)
                 total++;
-        job* nonnull* nonnull list = xmalloc(((size_t)total + 1) * sizeof(*list));
+        job* nullable* nullable list = total ? xmalloc((size_t)total * sizeof(*list)) : NULL;
         int k = 0;
         for (job* nullable j = sh->js.jobs; j; j = j->next)
                 list[k++] = j;
-        /* bash lists them oldest first, numbered %1.. */
         for (int idx = total - 1; idx >= 0; idx--) {
                 job* nonnull j = list[idx];
-                if (!j->done && !j->stopped) {
-                        int st = 0;
-                        pid_t r = waitpid(j->pid, &st, WNOHANG | WUNTRACED);
-                        if (r == j->pid) {
-                                j->status = st;
-                                if (WIFSTOPPED(st))
-                                        j->stopped = 1;
-                                else
-                                        j->done = 1;
-                        }
-                }
-                if (pids_only) {
-                        printf("%d\n", (int)j->pid);
+                if (state == 1 && !(!j->done && !j->stopped))
                         continue;
-                }
-                const char* nonnull status = j->done ? "Done" : j->stopped ? "Stopped"
-                                                                           : "Running";
-                char mark = idx == 0 ? '+' : idx == 1 ? '-'
-                                                      : ' ';
-                int pad = 27 - (int)strlen(status); /* bash's column */
-                if (pad < 0)
-                        pad = 0;
-                const char* nonnull amp = (j->done || j->stopped) ? "" : " &";
-                int n = total - idx;
-                if (long_fmt)
-                        printf("[%d]%c %5ld %s%*s%s%s\n", n, mark,
-                               (long)j->pid, status, pad, "",
-                               j->cmd ? j->cmd : "", amp);
-                else
-                        printf("[%d]%c  %s%*s%s%s\n", n, mark, status, pad, "",
-                               j->cmd ? j->cmd : "", amp);
+                if (state == 2 && !j->stopped)
+                        continue;
+                if (form == JF_CHANGED && !j->changed)
+                        continue;
+                job_print(sh, j, form == JF_CHANGED ? JF_STD : form, stdout);
+                j->changed = 0;
         }
         free(list);
+        if (state == 0)
+                jobs_remove_done(sh);
         return 0;
 }
-
-static void job_remove(shell* nonnull sh, job* nonnull target);
 
 static job* nullable job_by_pid(shell* nonnull sh, pid_t pid)
 {
         for (job* nullable j = sh->js.jobs; j; j = j->next)
-                if (j->pid == pid)
-                        return j;
+                for (int k = 0; k < j->npids; k++)
+                        if (j->pids[k] == pid)
+                                return j;
         return NULL;
 }
 
@@ -1571,6 +1751,56 @@ static int wait_pid_arg(const char* nonnull s, pid_t* nonnull out)
         return 1;
 }
 
+static int wait_status_code(int st)
+{
+        return WIFEXITED(st) ? WEXITSTATUS(st)
+               : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1;
+}
+
+static void wait_warn_stopped(const job* nonnull j)
+{
+        if (j->stopped && j->npids > 0)
+                warnx_("wait: warning: job %d[%d] stopped", j->id, (int)j->pids[0]);
+}
+
+/* reap one pid, blocking through stops; updates its job and reaped cache */
+static int wait_one_pid(shell* nonnull sh, pid_t pid, int* nonnull out)
+{
+        int st = 0;
+        for (;;) {
+                pid_t r = waitpid(pid, &st, 0);
+                if (r == pid) {
+                        sh_reaped_add(sh, pid, st);
+                        sh_job_reaped(sh, pid, st);
+                        *out = st;
+                        return 1;
+                }
+                if (r < 0 && errno == EINTR) {
+                        sh_run_pending_traps(sh);
+                        continue;
+                }
+                if (r < 0 && errno == ECHILD && sh_reaped_lookup(sh, pid, &st)) {
+                        sh_job_reaped(sh, pid, st);
+                        *out = st;
+                        return 1;
+                }
+                return 0;
+        }
+}
+
+static int wait_job_all(shell* nonnull sh, job* nonnull j)
+{
+        wait_warn_stopped(j);
+        for (int k = 0; k < j->npids; k++) {
+                if (j->pdone[k])
+                        continue;
+                int st;
+                if (!wait_one_pid(sh, j->pids[k], &st))
+                        return 127;
+        }
+        return j->done ? wait_status_code(j->status) : 127;
+}
+
 int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int status = 0;
@@ -1603,6 +1833,7 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 }
         }
         if (opt_n) {
+                sh_job_poll(sh);
                 /* optional id list: wait for any of them */
                 pid_t ids[128];
                 int nids = 0;
@@ -1635,8 +1866,8 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         assign_name_value(sh, pvar, buf);
                                 }
                                 sh_coproc_reap(sh, j);
-                                job_remove(sh, j);
-                                return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                                sh_job_remove(sh, j);
+                                return wait_status_code(st);
                         }
                         int alive = 0;
                         for (int k = 0; k < nids; k++)
@@ -1651,11 +1882,10 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         if (pid < 0)
                                 return 127;
                         sh_reaped_add(sh, pid, st);
+                        sh_job_reaped(sh, pid, st);
                         job* nullable j = job_by_pid(sh, pid);
-                        if (j) {
-                                j->status = st;
-                                j->done = 1;
-                        }
+                        if (nids == 0 && j && !j->done)
+                                continue; /* wait for the whole pipeline */
                         int listed = nids == 0;
                         for (int k = 0; k < nids; k++)
                                 if (ids[k] == pid)
@@ -1667,30 +1897,27 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 snprintf(buf, sizeof(buf), "%d", (int)pid);
                                 assign_name_value(sh, pvar, buf);
                         }
-                        if (j) {
+                        if (j && j->done) {
                                 sh_coproc_reap(sh, j);
-                                job_remove(sh, j);
+                                sh_job_remove(sh, j);
                         }
-                        return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                        return wait_status_code(st);
                 }
         }
         if (i >= argc) {
                 for (job* nullable j = sh->js.jobs; j; j = j->next) {
-                        int st = 0;
-                        if (sh_reaped_lookup(sh, j->pid, &st)) {
-                                /* already reaped */
-                        } else if (waitpid(j->pid, &st, 0) == j->pid) {
-                                sh_reaped_add(sh, j->pid, st);
+                        wait_warn_stopped(j);
+                        for (int k = 0; k < j->npids; k++) {
+                                if (j->pdone[k])
+                                        continue;
+                                int st;
+                                if (!wait_one_pid(sh, j->pids[k], &st))
+                                        break;
                         }
-                        j->status = st;
-                        j->done = 1;
                         sh_coproc_reap(sh, j);
                 }
-                while (sh->js.jobs) {
-                        job* nonnull j = sh->js.jobs;
-                        sh->js.jobs = j->next;
-                        job_free(j);
-                }
+                while (sh->js.jobs)
+                        sh_job_remove(sh, sh->js.jobs);
                 return 0; /* bash: wait without arguments returns 0 */
         }
         for (; i < argc; i++) {
@@ -1702,7 +1929,12 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 status = 127;
                                 continue;
                         }
-                        pid = j->pid;
+                        status = wait_job_all(sh, j);
+                        if (j->done) {
+                                sh_coproc_reap(sh, j);
+                                sh_job_remove(sh, j);
+                        }
+                        continue;
                 } else if (!wait_pid_arg(argv[i], &pid)) {
                         warnx_("wait: `%s': not a pid or valid job spec", argv[i]);
                         status = 1; /* bash: plain wait reports 1 here */
@@ -1711,19 +1943,19 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 job* nullable dj = job_by_pid(sh, pid);
                 if (dj && dj->done) {
                         /* reaped earlier by wait -n */
-                        status = WIFEXITED(dj->status) ? WEXITSTATUS(dj->status)
-                                                       : 128 + WTERMSIG(dj->status);
+                        status = wait_status_code(dj->status);
                         sh_coproc_reap(sh, dj);
-                        job_remove(sh, dj);
+                        sh_job_remove(sh, dj);
                         continue;
                 }
                 int st = 0;
                 if (sh_reaped_lookup(sh, pid, &st)) {
                         /* bash repeats the status of an already-waited pid */
-                        status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                        sh_job_reaped(sh, pid, st);
+                        status = wait_status_code(st);
                         continue;
                 }
-                if (waitpid(pid, &st, 0) < 0) {
+                if (!wait_one_pid(sh, pid, &st)) {
                         if (errno == ECHILD)
                                 warnx_("wait: pid %d is not a child of this shell", (int)pid);
                         else
@@ -1731,19 +1963,11 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 127;
                         continue;
                 }
-                sh_reaped_add(sh, pid, st);
-                status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
-                /* remove from job list */
-                job* nullable* nonnull pp = &sh->js.jobs;
-                while (*pp) {
-                        if ((*pp)->pid == pid) {
-                                job* nonnull dead = *pp;
-                                *pp = dead->next;
-                                sh_coproc_reap(sh, dead);
-                                job_free(dead);
-                                break;
-                        }
-                        pp = &(*pp)->next;
+                status = wait_status_code(st);
+                job* nullable done = job_by_pid(sh, pid);
+                if (done && done->done) {
+                        sh_coproc_reap(sh, done);
+                        sh_job_remove(sh, done);
                 }
         }
         return status;
@@ -1861,7 +2085,29 @@ int bi_kill(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 status = 1;
                                 continue;
                         }
-                        pid = j->pid;
+                        int ok = 1;
+                        if (j->job_control && j->pgid > 0) {
+                                ok = kill(-j->pgid, sig) == 0;
+                        } else {
+                                int sent = 0;
+                                ok = 0;
+                                for (int k = 0; k < j->npids; k++) {
+                                        if (j->pdone[k])
+                                                continue;
+                                        sent = 1;
+                                        if (kill(j->pids[k], sig) == 0)
+                                                ok = 1;
+                                }
+                                if (!sent)
+                                        ok = 0;
+                        }
+                        if (!ok) {
+                                warnx_("kill: (%d): %s", (int)j->pid, strerror(errno));
+                                status = 1;
+                        } else {
+                                killed = 1;
+                        }
+                        continue;
                 } else {
                         char* nullable end = NULL;
                         errno = 0;
@@ -3670,7 +3916,7 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int all = 0, running = 0, h_mode = 0;
         int i = 1;
         for (; i < argc; i++) {
-                if (argv[i][0] != '-')
+                if (argv[i][0] != '-' || !argv[i][1])
                         break;
                 if (!strcmp(argv[i], "--")) {
                         i++;
@@ -3682,44 +3928,56 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         else if (*q == 'r')
                                 running = 1;
                         else if (*q == 'h')
-                                h_mode = 1; /* mark, do not remove */
+                                h_mode = 1;
                         else {
                                 warnx_("disown: -%c: invalid option", *q);
+                                fputs("disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n", stderr);
                                 return 2;
                         }
                 }
         }
         if (i >= argc) {
                 if (all || running) {
-                        job* nullable* nonnull pp = &sh->js.jobs;
-                        while (*pp) {
-                                job* nonnull j = *pp;
-                                if (running && (j->done || j->stopped)) {
-                                        pp = &j->next;
-                                        continue;
+                        job* nullable j = sh->js.jobs;
+                        while (j) {
+                                job* nullable n = j->next;
+                                int is_run = !j->done && !j->stopped;
+                                if (!running || is_run) {
+                                        if (h_mode)
+                                                j->nohup = 1;
+                                        else {
+                                                sh_coproc_reap(sh, j);
+                                                sh_job_remove(sh, j);
+                                        }
                                 }
-                                *pp = j->next;
-                                job_free(j);
+                                j = n;
                         }
                         return 0;
                 }
-                /* the current job */
-                if (!sh->js.jobs) {
+                job* nullable cur = sh->js.current;
+                if (!cur) {
                         warnx_("disown: current: no such job");
                         return 1;
                 }
-                if (h_mode) {
-                        sh->js.jobs->nohup = 1;
-                        return 0;
+                if (h_mode)
+                        cur->nohup = 1;
+                else {
+                        sh_coproc_reap(sh, cur);
+                        sh_job_remove(sh, cur);
                 }
-                job* nonnull d = sh->js.jobs;
-                sh->js.jobs = d->next;
-                job_free(d);
                 return 0;
         }
         int status = 0;
         for (; i < argc; i++) {
-                job* nullable target = argv[i][0] == '%' ? sh_job_by_spec(sh, argv[i]) : NULL;
+                pid_t pid;
+                job* nullable target;
+                if (wait_pid_arg(argv[i], &pid))
+                        target = job_by_pid(sh, pid);
+                else {
+                        if (argv[i][0] != '%')
+                                warnx_("disown: warning: %s: job specification requires leading `%%'", argv[i]);
+                        target = sh_job_by_spec(sh, argv[i]);
+                }
                 if (!target) {
                         warnx_("disown: %s: no such job", argv[i]);
                         status = 1;
@@ -3729,69 +3987,130 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         target->nohup = 1;
                         continue;
                 }
-                if (running && (target->done || target->stopped))
+                if (running && !(!target->done && !target->stopped))
                         continue;
-                job* nullable* nonnull pp = &sh->js.jobs;
-                while (*pp) {
-                        if (*pp == target) {
-                                job* nonnull d = *pp;
-                                *pp = d->next;
-                                job_free(d);
-                                break;
-                        }
-                        pp = &(*pp)->next;
-                }
+                sh_coproc_reap(sh, target);
+                sh_job_remove(sh, target);
         }
         return status;
 }
 
-static void job_remove(shell* nonnull sh, job* nonnull target)
-{
-        job* nullable* nonnull pp = &sh->js.jobs;
-        while (*pp) {
-                if (*pp == target) {
-                        *pp = target->next;
-                        job_free(target);
-                        return;
-                }
-                pp = &(*pp)->next;
-        }
-}
-
 int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opts.monitor && !sh->sess.interactive) {
+        if (!sh->opts.monitor) {
                 warnx_("bg: no job control");
                 return 1;
         }
-        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->js.jobs;
-        if (!j) {
-                warnx_("bg: no such job");
-                return 1;
+        int i = 1;
+        for (; i < argc; i++) {
+                char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1])
+                        break;
+                if (!strcmp(a, "--")) {
+                        i++;
+                        break;
+                }
+                warnx_("bg: -%c: invalid option", a[1]);
+                fputs("bg: usage: bg [job_spec ...]\n", stderr);
+                return 2;
         }
-        sh_job_bg(sh, j);
-        printf("[%d]%c %s &\n", sh_job_number(sh, j), j == sh->js.jobs ? '+' : '-',
-               j->cmd ? j->cmd : "");
-        return 0;
+        sh_job_poll(sh);
+        int status = 0;
+        int count = argc - i;
+        int total = count ? count : 1;
+        for (int k = 0; k < total; k++) {
+                const char* nullable spec = count ? argv[i + k] : NULL;
+                job* nullable j = spec ? sh_job_by_spec(sh, spec) : sh->js.current;
+                if (!j) {
+                        warnx_("bg: %s: no such job", spec ? spec : "current");
+                        status = 1;
+                        continue;
+                }
+                if (!j->job_control) {
+                        warnx_("bg: job %d started without job control", j->id);
+                        status = 1;
+                        continue;
+                }
+                if (!j->done && !j->stopped) {
+                        warnx_("bg: job %d already in background", j->id);
+                        continue;
+                }
+                char mark = j == sh->js.current ? '+' : j == sh->js.previous ? '-' : ' ';
+                if (mark == ' ')
+                        printf("[%d] %s &\n", j->id, j->cmd ? j->cmd : "");
+                else
+                        printf("[%d]%c %s &\n", j->id, mark, j->cmd ? j->cmd : "");
+                sh_job_bg(sh, j);
+        }
+        return status;
 }
 
 int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        if (!sh->opts.monitor && !sh->sess.interactive) {
+        if (!sh->opts.monitor) {
                 warnx_("fg: no job control");
                 return 1;
         }
-        job* nullable j = argc > 1 ? sh_job_by_spec(sh, argv[1]) : sh->js.jobs;
+        int i = 1;
+        for (; i < argc; i++) {
+                char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1])
+                        break;
+                if (!strcmp(a, "--")) {
+                        i++;
+                        break;
+                }
+                warnx_("fg: -%c: invalid option", a[1]);
+                fputs("fg: usage: fg [job_spec]\n", stderr);
+                return 2;
+        }
+        sh_job_poll(sh);
+        const char* nullable spec = i < argc && strcmp(argv[i], "&") ? argv[i] : NULL;
+        job* nullable j = spec ? sh_job_by_spec(sh, spec) : sh->js.current;
         if (!j) {
-                warnx_("fg: no such job");
+                warnx_("fg: %s: no such job", spec ? spec : "current");
                 return 1;
         }
-        if (j->cmd)
-                puts(j->cmd);
-        int st = sh_job_fg(sh, j);
-        if (!j->stopped)
-                job_remove(sh, j);
-        return st;
+        if (!j->job_control) {
+                warnx_("fg: job %d started without job control", j->id);
+                return 1;
+        }
+        return sh_job_fg_run(sh, j);
+}
+
+int bi_suspend(shell* nonnull sh, int argc, char* nullable* nonnull argv)
+{
+        int force = 0;
+        int i = 1;
+        for (; i < argc; i++) {
+                char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1])
+                        break;
+                if (!strcmp(a, "--")) {
+                        i++;
+                        break;
+                }
+                for (char* nonnull q = a + 1; *q; q++) {
+                        if (*q == 'f')
+                                force = 1;
+                        else {
+                                warnx_("suspend: -%c: invalid option", *q);
+                                fputs("suspend: usage: suspend [-f]\n", stderr);
+                                return 2;
+                        }
+                }
+        }
+        if (!force && !sh->opts.monitor) {
+                warnx_("suspend: cannot suspend: no job control");
+                return 1;
+        }
+        if (!force && sh->sess.login) {
+                warnx_("suspend: cannot suspend a login shell");
+                return 1;
+        }
+        fflush(NULL);
+        kill(getpid(), SIGSTOP);
+        return 0;
 }
 
 #define STUB(fn, msg)                                                     \
@@ -3804,7 +4123,6 @@ int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 return 1;                                                 \
         }
 
-STUB(bi_suspend, "suspend: job control not supported")
 STUB(bi_logout, "logout: not a login shell")
 STUB(bi_fc, "fc: history not supported")
 STUB(bi_history, "history: history not supported")
