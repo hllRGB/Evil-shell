@@ -300,6 +300,9 @@ const char* nonnull parser_error(const parser* nonnull p);
 word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull text,
                                           size_t len, int extglob, int flags,
                                           int* nonnull ok);
+/* parse the RHS `(...)` of an array compound assignment into value words */
+word_list* nullable parser_parse_array_rhs(arena* nonnull a, const char* nonnull rhs,
+                                           size_t len, int extglob, int* nonnull ok);
 #if EVIL_ENABLE_DEBUG
 /* debug AST printer (EVIL_DUMP_AST), implemented in astdump.c */
 void ast_dump(const command* nullable c, FILE* nonnull out);

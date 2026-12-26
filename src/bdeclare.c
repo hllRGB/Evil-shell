@@ -4,6 +4,7 @@
 #include "arith.h"
 #include "exec.h"
 #include "expand.h"
+#include "parser.h"
 
 static int attr_bit(char c)
 {
@@ -333,6 +334,32 @@ static int assign_to_var(shell* nonnull sh, var* nonnull v, const char* nullable
         }
         free(val);
         return st;
+}
+
+static int assign_decl_value(shell* nonnull sh, var* nonnull v, const char* nullable sub,
+                             int append, const char* nonnull val)
+{
+        size_t vlen = strlen(val);
+        if (!sub && vlen >= 2 && val[0] == '(' && val[vlen - 1] == ')' &&
+            (v->attrs & (V_ARRAY | V_ASSOC))) {
+                arena local;
+                arena* a = sh_scratch_arena(sh);
+                int owned = 0;
+                if (!a) {
+                        arena_init(&local);
+                        a = &local;
+                        owned = 1;
+                }
+                int ok = 0;
+                word_list* nullable values = parser_parse_array_rhs(
+                        a, val, vlen, sh->shopts.extglob, &ok);
+                int st = ok ? sh_apply_array_values(sh, v, values, append) : -1;
+                if (owned)
+                        arena_destroy(&local);
+                if (ok)
+                        return st;
+        }
+        return assign_to_var(sh, v, sub, append, val);
 }
 
 /* returns 1 if arg was a name=value assignment */
@@ -748,7 +775,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                                 free(sub);
                                 continue;
                         }
-                        if (assign_to_var(sh, v, sub, append, val))
+                        if (assign_decl_value(sh, v, sub, append, val))
                                 status = 1;
                         if (ro_set)
                                 apply_attrs(sh, v, V_READONLY, 0);

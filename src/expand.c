@@ -1676,15 +1676,26 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                         intmax_t o = off;
                         if (o < 0)
                                 o += len;
-                        if (o < 0)
-                                o = len; /* before the start: empty */
+                        if (o < 0) {
+                                /* before the start: empty */
+                                pval_free(&tmp);
+                                pval_free(v);
+                                return;
+                        }
+                        if (has_len && llen < 0) {
+                                if (o <= len) {
+                                        pval_free(&tmp);
+                                        sh_error(sh, 1, "%jd: substring expression < 0", llen);
+                                }
+                                pval_free(&tmp);
+                                pval_free(v);
+                                return;
+                        }
                         intmax_t cnt = has_len ? llen : len - o;
-                        if (cnt < 0)
-                                cnt = len - o + cnt;
-                        if (cnt < 0)
-                                cnt = 0;
                         if (o > len)
                                 o = len;
+                        if (cnt < 0)
+                                cnt = 0;
                         if (o + cnt > len)
                                 cnt = len - o;
                         pval_free(v);
@@ -1707,16 +1718,17 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const char* nonnull in
                                 pval_free(v);
                                 return;
                         }
+                        if (has_len && llen < 0) {
+                                if (o <= maxidx)
+                                        sh_error(sh, 1, "%jd: substring expression < 0", llen);
+                                pval_free(v);
+                                return;
+                        }
                         size_t k0 = 0;
                         while (k0 < v->n && v->idx[k0] < o)
                                 k0++;
                         intmax_t avail = (intmax_t)(v->n - k0);
                         intmax_t cnt = has_len ? llen : avail;
-                        if (cnt < 0) {
-                                cnt = avail + cnt;
-                                if (cnt < 0)
-                                        sh_error(sh, 1, "substring expression < 0");
-                        }
                         pval tmp = {0};
                         tmp.a = sh_scratch_arena(sh);
                         for (intmax_t k = 0; k < cnt && k0 + (size_t)k < v->n; k++)

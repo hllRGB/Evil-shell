@@ -3924,6 +3924,35 @@ word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull 
         return w;
 }
 
+word_list* nullable parser_parse_array_rhs(arena* nonnull a, const char* nonnull rhs,
+                                           size_t len, int extglob, int* nonnull ok)
+{
+        arena_checkpoint cp = arena_save(a);
+        size_t plen = len + 2;
+        char* nonnull buf = xmalloc(plen + 1);
+        memcpy(buf, "x=", 2);
+        memcpy(buf + 2, rhs, len);
+        buf[plen] = '\0';
+        sub_table subs = {0};
+        parser p;
+        parser_init_at(&p, a, buf, plen, 1, extglob, &subs);
+        p.no_error_output = 1;
+        command* nullable c = parse_script(&p);
+        free(subs.v);
+        int good = c && c->type == CMD_SIMPLE && !c->redirs && c->u.simple.elems &&
+                   !c->u.simple.elems->next && c->u.simple.elems->type == ELEM_ARRAY &&
+                   c->u.simple.elems->u.arr.name && !strcmp(c->u.simple.elems->u.arr.name, "x") &&
+                   !c->u.simple.elems->u.arr.append;
+        word_list* nullable vals = good ? c->u.simple.elems->u.arr.values : NULL;
+        free(buf);
+        *ok = good ? 1 : 0;
+        if (!good) {
+                arena_restore(a, cp);
+                return NULL;
+        }
+        return vals;
+}
+
 command* nullable parse_script(parser* nonnull p)
 {
         if (setjmp(p->jb))

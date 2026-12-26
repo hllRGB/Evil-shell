@@ -1837,35 +1837,11 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         free(rsub);
 }
 
-static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope* nullable scope)
+int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append)
 {
-        int status = 0;
-        if (sh_restricted_name(sh, ai->name)) {
-                warnx_("%s: readonly variable", ai->name);
-                return 1;
-        }
-        var* nullable v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
-        if (v && (v->attrs & V_READONLY) && !ai->allow_ro) {
-                warnx_("%s: readonly variable", ai->name);
-                if (scope)
-                        return 1;
-                sh_throw(sh, EXN_ABORT, 1, 0);
-        }
-        if (v && (v->attrs & V_NAMEREF)) {
-                /* unresolved nameref target: create it instead of writing to the
-                 * nameref itself (bash: ref+=(x) creates the target array) */
-                v = var_set(sh->scope, ai->name);
-        } else if (scope) {
-                if (!v)
-                        v = var_create(scope, ai->name);
-                v->attrs |= V_EXPORT;
-        } else if (!v) {
-                v = var_set(sh->scope, ai->name);
-        }
-
         strvec vals;
         sv_init(&vals);
-        for (word_list* nullable w = ai->values; w; w = w->next) {
+        for (word_list* nullable w = values; w; w = w->next) {
                 const char* nonnull raw = w->w->text;
                 int assign_form = raw[0] == '[' && strstr(raw, "]=") != NULL;
                 if (assign_form) {
@@ -1878,7 +1854,7 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
                 }
         }
 
-        if (!ai->append) {
+        if (!append) {
                 /* compound assignment replaces the whole value */
                 if (v->attrs & V_ASSOC) {
                         var_assoc_clear(v);
@@ -1892,11 +1868,11 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
         }
         if (!(v->attrs & (V_ARRAY | V_ASSOC)))
                 v->attrs |= V_ARRAY; /* even an empty compound assignment is an array */
-        if (!ai->append)
+        if (!append)
                 v->assigned = 1;
 
         size_t next = 0;
-        if (ai->append) {
+        if (append) {
                 if (v->attrs & V_ASSOC)
                         next = v->assoc_len;
                 else if (v->attrs & V_ARRAY)
@@ -1957,7 +1933,35 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
                 }
         }
         sv_free(&vals);
-        return status;
+        return 0;
+}
+
+static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope* nullable scope)
+{
+        if (sh_restricted_name(sh, ai->name)) {
+                warnx_("%s: readonly variable", ai->name);
+                return 1;
+        }
+        var* nullable v = scope ? var_find_local(scope, ai->name) : var_find(sh->scope, ai->name);
+        if (v && (v->attrs & V_READONLY) && !ai->allow_ro) {
+                warnx_("%s: readonly variable", ai->name);
+                if (scope)
+                        return 1;
+                sh_throw(sh, EXN_ABORT, 1, 0);
+        }
+        if (v && (v->attrs & V_NAMEREF)) {
+                /* unresolved nameref target: create it instead of writing to the
+                 * nameref itself (bash: ref+=(x) creates the target array) */
+                v = var_set(sh->scope, ai->name);
+        } else if (scope) {
+                if (!v)
+                        v = var_create(scope, ai->name);
+                v->attrs |= V_EXPORT;
+        } else if (!v) {
+                v = var_set(sh->scope, ai->name);
+        }
+
+        return sh_apply_array_values(sh, v, ai->values, ai->append);
 }
 
 static void free_array_items(array_item* nullable a)

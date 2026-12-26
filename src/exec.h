@@ -32,6 +32,8 @@ char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* no
 /* store a value in a variable, an array element or an assoc element */
 int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* nullable key,
                    intmax_t idx, int append, const char* nonnull val);
+/* apply parsed compound array assignment values to V */
+int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append);
 void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(const shell* nonnull sh, int sig);
