@@ -568,18 +568,21 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
 static void exn_push_child(shell* nonnull sh, exn_frame* nonnull f);
 
 /* run a locally-set EXIT trap before leaving a child process */
-static void child_exit_trap(shell* nonnull sh, int st)
+static int child_exit_trap(shell* nonnull sh, int st)
 {
         const char* nullable et = sh_get_trap(sh, TRAP_EXIT);
         if (!et || !*et || et[0] == '-')
-                return;
+                return st;
         sh->lc.status = st;
         exn_frame f2;
         exn_frame* nullable save = sh->xs.exn;
         exn_push_child(sh, &f2);
         if (setjmp(f2.jb) == 0)
                 sh_run_exit_trap(sh);
+        else if (sh->xs.exn_kind == EXN_EXIT)
+                st = sh->xs.exn_code;
         sh->xs.exn = save;
+        return st;
 }
 
 static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd,
@@ -611,7 +614,7 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         } else {
                 st = exn_status(sh);
         }
-        child_exit_trap(sh, st);
+        st = child_exit_trap(sh, st);
         fflush(NULL);
         _exit(st & 0xff);
 }
@@ -4178,7 +4181,7 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
                         st = exec_command(sh, ast);
                 else
                         st = exn_status(sh);
-                child_exit_trap(sh, st);
+                st = child_exit_trap(sh, st);
                 fflush(NULL);
                 _exit(st & 0xff);
         }
@@ -4382,7 +4385,7 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                         st = exec_command(sh, ast);
                 else
                         st = exn_status(sh);
-                child_exit_trap(sh, st);
+                st = child_exit_trap(sh, st);
                 fflush(NULL);
                 _exit(st & 0xff);
         }
