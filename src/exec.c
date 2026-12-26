@@ -1948,6 +1948,9 @@ typedef struct array_item {
         int append;
         word_list* nullable values;
         int after_command;
+        /* declaration builtin arrays expand before the local exists (bash) */
+        strvec expanded;
+        int has_expanded;
         /* the command itself may make the variable readonly before this
          * item is applied (`declare -r a=(...)`): allow that one write */
         int allow_ro;
@@ -2266,10 +2269,10 @@ static void apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* 
         free(rsub);
 }
 
-int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append)
+static void expand_array_values(shell* nonnull sh, word_list* nullable values,
+                                strvec* nonnull vals)
 {
-        strvec vals;
-        sv_init(&vals);
+        sv_init(vals);
         for (word_list* nullable w = values; w; w = w->next) {
                 const char* nonnull raw = w->w->text;
                 int assign_form = raw[0] == '[' && strstr(raw, "]=") != NULL;
@@ -2277,12 +2280,16 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
                         /* [key]=value elements expand as assignment words:
                          * no field splitting, no pathname expansion */
                         char* nonnull s = expand_word_to_string_ir(sh, w->w);
-                        sv_push_owned(&vals, s);
+                        sv_push_owned(vals, s);
                 } else {
-                        expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &vals);
+                        expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, vals);
                 }
         }
+}
 
+static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
+                                       const strvec* nonnull vals, int append)
+{
         if (!append) {
                 /* compound assignment replaces the whole value */
                 if (v->attrs & V_ASSOC) {
@@ -2310,8 +2317,8 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
 
         if (v->attrs & V_ASSOC) {
                 int any_explicit = 0;
-                for (size_t i = 0; i < vals.len; i++) {
-                        const char* nullable s = vals.v[i];
+                for (size_t i = 0; i < vals->len; i++) {
+                        const char* nullable s = vals->v[i];
                         if (s[0] == '[' && strstr(s, "]=")) {
                                 any_explicit = 1;
                                 break;
@@ -2319,18 +2326,17 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
                 }
                 if (!any_explicit) {
                         /* bare key/value pairs: a=(k1 v1 k2 v2) */
-                        for (size_t i = 0; i < vals.len; i += 2) {
-                                const char* nullable key = vals.v[i];
-                                const char* nullable value = (i + 1 < vals.len) ? vals.v[i + 1] : "";
+                        for (size_t i = 0; i < vals->len; i += 2) {
+                                const char* nullable key = vals->v[i];
+                                const char* nullable value = (i + 1 < vals->len) ? vals->v[i + 1] : "";
                                 var_assoc_set(v, key, value);
                         }
                 } else {
-                        for (size_t i = 0; i < vals.len; i++) {
-                                const char* nullable s = vals.v[i];
+                        for (size_t i = 0; i < vals->len; i++) {
+                                const char* nullable s = vals->v[i];
                                 const char* nullable rb = s[0] == '[' ? strstr(s, "]=") : NULL;
                                 if (!rb) {
                                         warnx_("must use subscript when assigning associative array");
-                                        sv_free(&vals);
                                         sh_throw(sh, EXN_ABORT, 1, 0);
                                 }
                                 char* nonnull key = xstrndup(s + 1, (size_t)(rb - s - 1));
@@ -2339,8 +2345,8 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
                         }
                 }
         } else {
-                for (size_t i = 0; i < vals.len; i++) {
-                        const char* nullable s = vals.v[i];
+                for (size_t i = 0; i < vals->len; i++) {
+                        const char* nullable s = vals->v[i];
                         size_t idx = next;
                         if (s[0] == '[') {
                                 const char* nullable rb = strstr(s, "]=");
@@ -2361,8 +2367,16 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
                         next = idx + 1;
                 }
         }
-        sv_free(&vals);
         return 0;
+}
+
+int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append)
+{
+        strvec vals;
+        expand_array_values(sh, values, &vals);
+        int r = apply_expanded_array_values(sh, v, &vals, append);
+        sv_free(&vals);
+        return r;
 }
 
 static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope* nullable scope)
@@ -2390,6 +2404,8 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
                 v = var_set(sh->scope, ai->name);
         }
 
+        if (ai->has_expanded)
+                return apply_expanded_array_values(sh, v, &ai->expanded, ai->append);
         return sh_apply_array_values(sh, v, ai->values, ai->append);
 }
 
@@ -2398,6 +2414,8 @@ static void free_array_items(array_item* nullable a)
         while (a) {
                 array_item* nullable n = a->next;
                 free(a->name);
+                if (a->has_expanded)
+                        sv_free(&a->expanded);
                 free(a);
                 a = n;
         }
@@ -4588,6 +4606,12 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                                 /* let the declaration builtin see the name so
                                  * attributes (-a/-A/...) are applied first */
                                 sv_push_take(&words, xstrdup(ai->name));
+                                if (ai->after_command) {
+                                        /* bash expands the RHS before the new
+                                         * local shadows a same-named variable */
+                                        expand_array_values(sh, ai->values, &ai->expanded);
+                                        ai->has_expanded = 1;
+                                }
                         }
                         continue;
                 }
