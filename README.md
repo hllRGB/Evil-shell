@@ -18,7 +18,7 @@ Evil Shell (`evil`) aims to run real-world Bash scripts and interactive setups w
 | `ble.sh` | Works (We need your test!) |
 | `oh-my-bash` | Works (We need your test!) |
 | `bash-completion` | Works |
-| Portage | Works (most components; `ebuild` still needs testing) |
+| Portage | Works (most components; `.ebuild`s still need testing) |
 | `bashtop` / `neofetch` | Works |
 | Arch Linux tools (`mkinitcpio`, `makepkg`, `genfstab`) | Works |
 | `ldd` | Works |
