@@ -65,15 +65,44 @@ static var_sparse* nullable sparse_get(var* nonnull v, int create)
         return v->sparse;
 }
 
-static size_t sparse_slot(sparse_node * nullable * nonnull tab, size_t cap, intmax_t idx)
+/* lookup: skip tombstones until the key or a truly empty slot is found */
+static size_t sparse_find_slot(sparse_node* nullable* nonnull tab, size_t cap,
+                               intmax_t idx, int* nullable found)
 {
         size_t i = (size_t)idx & (cap - 1);
-        while (tab[i] && tab[i] != SP_TOMB) {
-                if (tab[i]->idx == idx)
+        while (tab[i]) {
+                if (tab[i] != SP_TOMB && tab[i]->idx == idx) {
+                        if (found)
+                                *found = 1;
                         return i;
+                }
                 i = (i + 1) & (cap - 1);
         }
+        if (found)
+                *found = 0;
         return i;
+}
+
+/* insertion: return existing key or the first tombstone, else the empty slot */
+static size_t sparse_insert_slot(sparse_node* nullable* nonnull tab, size_t cap, intmax_t idx,
+                                 int* nullable exists)
+{
+        size_t i = (size_t)idx & (cap - 1);
+        size_t first_tomb = (size_t)-1;
+        while (tab[i]) {
+                if (tab[i] == SP_TOMB) {
+                        if (first_tomb == (size_t)-1)
+                                first_tomb = i;
+                } else if (tab[i]->idx == idx) {
+                        if (exists)
+                                *exists = 1;
+                        return i;
+                }
+                i = (i + 1) & (cap - 1);
+        }
+        if (exists)
+                *exists = 0;
+        return first_tomb != (size_t)-1 ? first_tomb : i;
 }
 
 static void sparse_rehash(var_sparse* nonnull sp, size_t ncap)
@@ -83,7 +112,7 @@ static void sparse_rehash(var_sparse* nonnull sp, size_t ncap)
                 sparse_node* nullable nd = sp->hash[i];
                 if (!nd || nd == SP_TOMB)
                         continue;
-                size_t j = sparse_slot(nt, ncap, nd->idx);
+                size_t j = sparse_find_slot(nt, ncap, nd->idx, NULL);
                 nt[j] = nd;
         }
         free(sp->hash);
@@ -97,8 +126,9 @@ static sparse_node* nullable sparse_find(const var* nonnull v, intmax_t idx)
         var_sparse* nullable sp = v->sparse;
         if (!sp || !sp->cap)
                 return NULL;
-        sparse_node* nullable nd = sp->hash[sparse_slot(sp->hash, sp->cap, idx)];
-        return (nd && nd != SP_TOMB) ? nd : NULL;
+        int found = 0;
+        size_t i = sparse_find_slot(sp->hash, sp->cap, idx, &found);
+        return found ? sp->hash[i] : NULL;
 }
 
 static void sparse_free(var_sparse* nullable sp)
@@ -119,7 +149,7 @@ static void sparse_free(var_sparse* nullable sp)
 static void sparse_recompute_max(var* nonnull v)
 {
         var_sparse* nullable sp = v->sparse;
-        intmax_t m = v->array_len ? (intmax_t)v->array_len - 1 : -1;
+        intmax_t m = -1;
         for (sparse_node* nullable q = sp->pending_head; q; q = q->next)
                 if (q->idx > m)
                         m = q->idx;
@@ -131,23 +161,22 @@ static void sparse_recompute_max(var* nonnull v)
 static void sparse_insert(var* nonnull v, intmax_t idx, const char* nonnull val)
 {
         var_sparse* nullable sp = sparse_get(v, 1);
-        if (sp->cap == 0 || sp->used * 4 >= sp->cap * 3) {
-                size_t ncap = sp->cap ? sp->cap * 2 : 8;
-                if (sp->cap) {
-                        sparse_rehash(sp, ncap);
-                } else {
-                        sp->hash = xcalloc(ncap, sizeof(*sp->hash));
-                        sp->cap = ncap;
-                }
+        if (sp->cap == 0) {
+                sparse_rehash(sp, 8);
+        } else if ((sp->used + 1) * 4 >= sp->cap * 3) {
+                size_t ncap =
+                    (sp->count + 1) * 4 >= sp->cap * 3 ? sp->cap * 2 : sp->cap;
+                sparse_rehash(sp, ncap);
         }
-        size_t i = sparse_slot(sp->hash, sp->cap, idx);
+        int exists = 0;
+        size_t i = sparse_insert_slot(sp->hash, sp->cap, idx, &exists);
         sparse_node* nullable nd = sp->hash[i];
-        if (nd && nd != SP_TOMB) {
+        if (exists && nd && nd != SP_TOMB) {
                 free(nd->val);
                 nd->val = xstrdup(val);
                 return;
         }
-        if (!nd)
+        if (!sp->hash[i])
                 sp->used++;
         nd = xcalloc(1, sizeof(*nd));
         nd->idx = idx;
@@ -166,8 +195,9 @@ static void sparse_delete(var* nonnull v, intmax_t idx)
         var_sparse* nullable sp = v->sparse;
         if (!sp || !sp->cap)
                 return;
-        size_t i = sparse_slot(sp->hash, sp->cap, idx);
-        sparse_node* nullable nd = sp->hash[i];
+        int found = 0;
+        size_t i = sparse_find_slot(sp->hash, sp->cap, idx, &found);
+        sparse_node* nullable nd = found ? sp->hash[i] : NULL;
         if (!nd || nd == SP_TOMB)
                 return;
         sp->hash[i] = SP_TOMB;
