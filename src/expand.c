@@ -1720,12 +1720,12 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                                 pval_free(v);
                                 return;
                         }
-                        intmax_t cnt = has_len ? llen : len - o;
                         if (o > len)
                                 o = len;
+                        intmax_t cnt = has_len ? llen : len - o;
                         if (cnt < 0)
                                 cnt = 0;
-                        if (o + cnt > len)
+                        if (cnt > len - o)
                                 cnt = len - o;
                         pval_free(v);
                         for (intmax_t k = 0; k < cnt; k++)
@@ -1783,7 +1783,9 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                                 if (cnt < 0)
                                         sh_error(sh, 1, "substring expression < 0");
                         }
-                        if (o + cnt > len)
+                        if (cnt < 0)
+                                cnt = 0;
+                        if (cnt > len - o)
                                 cnt = len - o;
                         pval tmp = {0};
                         tmp.a = sh_scratch_arena(sh);
@@ -1810,7 +1812,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         }
                         if (cnt < 0)
                                 cnt = 0;
-                        if (o + cnt > len)
+                        if (cnt > len - o)
                                 cnt = len - o;
                         size_t bs = str_byte_off(s, (size_t)o);
                         size_t be = str_byte_off(s, (size_t)(o + cnt));
