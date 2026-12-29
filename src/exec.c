@@ -6284,6 +6284,46 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
 
 /* ================= init ================= */
 
+/* Import one exported function from the environment. Accept exactly one
+ * function definition; reject trailing commands and other definitions. */
+static int import_env_function(shell* nonnull sh, const char* nonnull fn,
+                               const char* nonnull definition)
+{
+        if (!sh_is_valid_name(fn))
+                return -1;
+        strbuf b;
+        sb_init(&b);
+        sb_puts(&b, fn);
+        sb_puts(&b, definition);
+        char* nonnull text = sb_finish(&b);
+        arena a;
+        arena_init(&a);
+        sub_table subs = {0};
+        parser p;
+        parser_init_at(&p, &a, text, strlen(text), 1, sh->shopts.extglob, &subs);
+        parser_enable_alias(&p, 0, NULL);
+        p.nest_max = sh->ps.nest_max;
+        p.braceexpand = sh->opts.braceexpand;
+        p.shell_braceexpand = sh->opts.braceexpand;
+        command* nullable c = parse_script(&p);
+        int ok = !p.err.msg[0] && c && c->type == CMD_FUNCTION &&
+                 c->u.func.name && !strcmp(c->u.func.name, fn);
+        if (ok) {
+                if (define_function(sh, c->u.func.name, c->u.func.body, c->redirs,
+                                    c->u.func.src_text, c->u.func.body_text, c->line) != 0)
+                        ok = 0;
+                else {
+                        func_entry* nullable fe = sh_find_function(sh, fn);
+                        if (fe)
+                                fe->attrs |= V_EXPORT;
+                }
+        }
+        free(subs.v);
+        arena_destroy(&a);
+        free(text);
+        return ok ? 0 : -1;
+}
+
 void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
 {
         memset(sh, 0, sizeof(*sh));
@@ -6356,16 +6396,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                         size_t fl = strlen(fn);
                         if (fl > 2 && !strcmp(fn + fl - 2, "%%")) {
                                 fn[fl - 2] = 0;
-                                strbuf b;
-                                sb_init(&b);
-                                sb_puts(&b, fn);
-                                sb_puts(&b, eq + 1);
-                                char* nonnull text = sb_finish(&b);
-                                sh_parse_and_exec(sh, text, 0);
-                                free(text);
-                                func_entry* nullable fe = sh_find_function(sh, fn);
-                                if (fe)
-                                        fe->attrs |= V_EXPORT;
+                                (void)import_env_function(sh, fn, eq + 1);
                         }
                         free(name);
                         continue;
