@@ -401,7 +401,9 @@ nodiscard char* nonnull decode_escapes(const char* nonnull s)
                         } else if (MB_CUR_MAX <= 1) {
                                 sb_putc(&b, '\\');
                                 sb_putc(&b, c);
-                                char hb[16];
+                                /* wide enough for any unsigned long */
+                                // char hb[2 * sizeof(unsigned long) + 1]; // wha 
+                                char hb[17]; // gcc says 17 here
                                 snprintf(hb, sizeof(hb), "%0*lX", max, (unsigned long)v);
                                 sb_puts(&b, hb);
                         } else if (v < 0x800) {

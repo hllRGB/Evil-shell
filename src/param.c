@@ -157,7 +157,7 @@ int sh_param_slice_colon(const char* nonnull s, size_t n, size_t from)
         return -1;
 }
 
-size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start, char op[nonnull 3])
+size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start, char* nonnull op)
 {
         size_t i = op_start;
         op[0] = op[1] = op[2] = 0;
