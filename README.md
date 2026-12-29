@@ -68,4 +68,4 @@ For the full set of targets, see the [`Makefile`](Makefile). The Make targets wr
 
 ## License
 
-Evil Shell is licensed under the GNU General Public License v2. See [`LICENSE`](LICENSE) for details.
+Evil Shell is licensed under the `GNU General Public License v2 or later`. See [`LICENSE`](LICENSE) for details.
