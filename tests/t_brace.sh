@@ -36,3 +36,5 @@ echo {a\,b}
 echo "a b"{c,d}
 
 echo done
+
+echo "Execution finish:t_brace.sh"

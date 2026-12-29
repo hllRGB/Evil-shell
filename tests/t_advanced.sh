@@ -87,3 +87,5 @@ echo 'a'"b"'c'
 echo "${v:-'lit'}"
 
 echo done
+
+echo "Execution finish:t_advanced.sh"

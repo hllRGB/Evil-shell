@@ -197,3 +197,5 @@ printf 'echo "src: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"\n' > ${TMPDIR:-/tmp}/evi
 ( shopt -s extdebug; f_ac2() { g_ac() { echo "g: [${BASH_ARGC[*]}] [${BASH_ARGV[*]}]"; }; g_ac x y; }; f_ac2 p q )
 rm -f ${TMPDIR:-/tmp}/evil_regress_ac.sh
 
+
+echo "Execution finish:t_regress_07.sh"

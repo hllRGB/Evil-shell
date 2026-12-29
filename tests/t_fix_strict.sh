@@ -1,0 +1,25 @@
+# Targeted regression tests for strict integer parsing (SEM-08).
+
+read -n 999999999999 x </dev/null; echo "read_n=$?"
+read -u 999999999999 x </dev/null; echo "read_u=$?"
+mapfile -n 999999999999 a <<< hi; echo "map_n=$?"
+mapfile -s 999999999999 a <<< hi; echo "map_s=$?"
+mapfile -O 999999999999 a <<< hi; echo "map_O=$?"
+mapfile -u 999999999999 a <<< hi; echo "map_u=$?"
+mapfile -c 999999999999 a <<< hi; echo "map_c=$?"
+trap : 999999999999; echo "trap=$?"
+kill -l 999999999999; echo "kill_l=$?"
+test -t 999999999999; echo "test_t=$?"
+[[ -t 999999999999 ]]; echo "cond_t=$?"
+dirs +999999999999; echo "dirs=$?"
+pushd +999999999999; echo "pushd=$?"
+popd +999999999999; echo "popd=$?"
+caller 999999999999; echo "caller=$?"
+ulimit -n 999999999999999999999999; echo "ulimit=$?"
+( 999999999999> "$TMPDIR/fd" ); echo "redir_big=$?"
+( 2147483648> "$TMPDIR/fd" ); echo "redir_word=$?"
+( 2147483647> "$TMPDIR/fd" ); echo "redir_max=$?"
+echo "arg=$999999999999"
+( set --; shift 0; echo "shift0=$?" )
+
+echo "Execution finish:t_fix_strict.sh"

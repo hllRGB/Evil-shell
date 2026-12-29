@@ -19,3 +19,5 @@ tf="$TMPDIR/xtracefd.out"
 printf 'fd-file:'
 cat "$tf"
 printf '\n'
+
+echo "Execution finish:t_regress_24.sh"

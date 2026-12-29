@@ -14,3 +14,5 @@ ret="foo bar"
 ((ret+=1)); echo "compound st=$? ret=$ret"
 ret="foo"
 ((ret+=1)); echo "compound-var st=$? ret=$ret"
+
+echo "Execution finish:t_regress_29.sh"

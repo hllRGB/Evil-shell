@@ -90,3 +90,5 @@ while [ $i -le 6 ]; do
 done
 rm -rf "$tmp"
 echo done
+
+echo "Execution finish:t_stress.sh"

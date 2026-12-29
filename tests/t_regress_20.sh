@@ -81,3 +81,5 @@ printf '>\n'
 printf 'hp3=<'
 history -p -- '!echo'
 printf '>\n'
+
+echo "Execution finish:t_regress_20.sh"

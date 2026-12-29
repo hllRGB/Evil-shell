@@ -61,3 +61,5 @@ EOF
 t <<'EOF'
 echo ${x:-$'a}b'}
 EOF
+
+echo "Execution finish:t_dolbrace.sh"

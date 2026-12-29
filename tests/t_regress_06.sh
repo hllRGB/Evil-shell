@@ -194,3 +194,5 @@ kill -l 128; echo "st=$?"
 echo "== source: sourcepath defaults on =="
 ( cd /tmp; shopt -q sourcepath; echo "sp=$?"; source evilinfo >/dev/null; echo "st=$?"; shopt -u sourcepath; source evilinfo >/dev/null; echo "st=$?" )
 
+
+echo "Execution finish:t_regress_06.sh"

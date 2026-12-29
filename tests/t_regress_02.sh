@@ -260,3 +260,5 @@ echo "== declare: -p/-F formats =="
 ( f_df(){ :; }; declare -F f_df; declare -pF f_df )
 ( declare -p nope ); echo "st=$?"
 
+
+echo "Execution finish:t_regress_02.sh"

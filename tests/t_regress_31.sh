@@ -11,3 +11,5 @@ echo "on=$?"
 mkdir -p d
 d
 echo "st=$? pwd=$PWD"
+
+echo "Execution finish:t_regress_31.sh"

@@ -41,11 +41,12 @@ for t in "$@"; do
 		TMPDIR=$tmp "$evil" "$t" > "$eo" 2> "$ee"
 		es=$?
 	fi
-	if diff -q "$bo" "$eo" > /dev/null && [ "$bs" = "$es" ]; then
+	san_bad=0
+	if grep -Eq 'ERROR: .*Sanitizer|SUMMARY: .*Sanitizer|runtime error:' "$ee"; then
+		san_bad=1
+	fi
+	if diff -q "$bo" "$eo" > /dev/null && [ "$bs" = "$es" ] && [ "$san_bad" = 0 ]; then
 		echo "PASS $name"
-		if grep -q 'Sanitizer' "$ee"; then
-			grep -E 'SUMMARY|runtime error' "$ee" | head -3
-		fi
 	else
 		echo "FAIL $name (status bash=$bs evil=$es)"
 		diff -u "$bo" "$eo" | head -20

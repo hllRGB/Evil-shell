@@ -43,3 +43,5 @@ echo "${#x}" "${#arr[0]}" "${#arr[1]}" "${#arr[@]}" "${#1}" "${#11}"
 ( echo "${#+}" ); echo "st=$?"
 ( echo "${#x#y}" ); echo "st=$?"
 ( echo "${#1x}" ); echo "st=$?"
+
+echo "Execution finish:t_hashparam.sh"

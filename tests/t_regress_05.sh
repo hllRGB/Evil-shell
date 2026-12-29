@@ -86,3 +86,5 @@ echo "== enable/disable builtins =="
 ( enable -n echo; echo hi; enable echo; echo hi )
 ( enable -n echo; enable -n | grep -c '^enable -n echo$'; enable -a | grep -c '^enable -n echo$'; enable -a | grep -c '^enable cd$' )
 ( enable nosuch ); echo "st=$?"
+
+echo "Execution finish:t_regress_05.sh"

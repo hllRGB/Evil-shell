@@ -21,3 +21,5 @@ x=$(cat <<EOF
 $(echo {a,b})
 EOF
 ); echo "[$x]"
+
+echo "Execution finish:t_regress_11.sh"

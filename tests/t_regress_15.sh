@@ -30,3 +30,5 @@ callee() {
 	printf 'args:'; printf ' %s' "${mycmakeargs[@]}"; echo
 }
 caller
+
+echo "Execution finish:t_regress_15.sh"

@@ -10,3 +10,5 @@ set -o vi
 bind '"\e[Z": menu-complete-backward' 2>"$d"
 echo "vi rc=$? bytes=$(wc -c < "$d")"
 rm -f "$d"
+
+echo "Execution finish:t_regress_27.sh"

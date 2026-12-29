@@ -77,3 +77,5 @@ if x=${ false; }; then echo t; else echo f; fi
 
 echo "== funsub: big output =="
 x=${ seq 1 100000; }; echo "${#x}"
+
+echo "Execution finish:t_funsub.sh"

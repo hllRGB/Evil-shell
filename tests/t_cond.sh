@@ -62,3 +62,5 @@ x ]]; echo "st=$?" )
 ( eval '[[ -n @(a) ]]'; echo "st=$?" )
 
 echo done
+
+echo "Execution finish:t_cond.sh"

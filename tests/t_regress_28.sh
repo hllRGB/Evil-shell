@@ -7,3 +7,5 @@ read -r -- y <<< 'raw\value'
 echo "y=$y st=$?"
 read -- <<< "reply"
 echo "reply=$REPLY st=$?"
+
+echo "Execution finish:t_regress_28.sh"

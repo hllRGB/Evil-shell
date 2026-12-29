@@ -19,3 +19,5 @@ echo "n=$# second=$2"
 echo "== funsub strict boundary in brace =="
 echo {${ echo a,b; },x}
 echo {${ case x in x) echo hi;; esac; },x}
+
+echo "Execution finish:t_regress_23.sh"

@@ -11,3 +11,5 @@ echo "== nested and multiline arithmetic =="
   1 < 2
 )) && echo ok4
 echo $(( (1 + 2) * 3 ))
+
+echo "Execution finish:t_regress_26.sh"

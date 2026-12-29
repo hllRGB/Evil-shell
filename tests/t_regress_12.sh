@@ -7,3 +7,5 @@ sh -c 'echo $$ > "$1"; kill -STOP $$; echo resumed' sh "$pidf"
 echo after
 wait "$helper"
 rm -f "$pidf"
+
+echo "Execution finish:t_regress_12.sh"

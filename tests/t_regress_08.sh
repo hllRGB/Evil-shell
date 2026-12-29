@@ -353,3 +353,5 @@ case ${a[@]} in "a bc") echo "22 nullarr concat";; esac
 )
 
 echo done
+
+echo "Execution finish:t_regress_08.sh"

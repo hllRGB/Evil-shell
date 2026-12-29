@@ -25,3 +25,5 @@ echo "[${comp[*]:start:end*2-start}]"; echo "st=$?"
 set -- x y z
 ( echo "${@:4:-1}" ); echo "st=$?"
 echo "[${@:5:-1}]"; echo "st=$?"
+
+echo "Execution finish:t_regress_10.sh"

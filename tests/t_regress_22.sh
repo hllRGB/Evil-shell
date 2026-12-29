@@ -175,3 +175,5 @@ mkdir "$H/bad_dir"
 BENV=bad_dir
 runc -c 'echo CMD'
 show "directory BASH_ENV"
+
+echo "Execution finish:t_regress_22.sh"

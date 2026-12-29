@@ -47,3 +47,5 @@ f
 echo "== eval/source definition survives =="
 eval 'ev() { echo eval-ok; }'
 ev
+
+echo "Execution finish:t_func_lifetime.sh"

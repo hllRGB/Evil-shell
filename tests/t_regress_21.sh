@@ -27,3 +27,5 @@ for opt in on off; do
         S=
         printf 'esc=<%s>\n' "${v/b/"$P"&"$S"}"
 done
+
+echo "Execution finish:t_regress_21.sh"

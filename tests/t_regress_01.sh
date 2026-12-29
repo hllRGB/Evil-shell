@@ -120,3 +120,5 @@ echo "empty-arith=$(( ))"
 x=abcdef
 echo "empty-offset=[${x::2}]"
 
+
+echo "Execution finish:t_regress_01.sh"

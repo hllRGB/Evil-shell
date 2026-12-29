@@ -26,3 +26,5 @@ echo "${x#@(a|b)}" "${x##*(ab)}" "${x%+(a|b)}" "${x%%?(a)}"
 echo "${x/@(a|b)c/X}" "${x/+(a|b)/X}" "${x/?(a)/X}"
 echo "${x/!(a)/X}" "${x//!(a)b/X}"
 echo "${t#@(中文|abc)}" "${t/+(文|测)/X}"
+
+echo "Execution finish:t_patmatch.sh"

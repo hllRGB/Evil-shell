@@ -81,3 +81,5 @@ wait -n
 echo "trap-rest=$?"
 wait
 trap - USR1
+
+echo "Execution finish:t_regress_14.sh"

@@ -44,3 +44,5 @@ d=/a/b
 printf '<%s>\n' "${plugin_path/"$d/"/}"
 p="a/b/c"
 printf '<%s>\n' "${p/"a/b"/X}"
+
+echo "Execution finish:t_regress_16.sh"

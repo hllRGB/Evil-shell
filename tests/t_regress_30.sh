@@ -28,3 +28,5 @@ unset LC_ALL
 echo "topBack=${#s}"
 unset LANG
 echo "noLang=${#s}"
+
+echo "Execution finish:t_regress_30.sh"

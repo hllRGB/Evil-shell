@@ -33,3 +33,5 @@ echo $(
 )
 for i in $(seq 1 20000); do :; done; echo $(echo tail)
 echo done
+
+echo "Execution finish:t_subcache.sh"

@@ -38,3 +38,5 @@ export PATH=/usr/bin:/bin
 fp() { command -v rm; echo "found=$?"; }
 PATH+=":/nonexistent" fp
 echo "after=[$PATH]"
+
+echo "Execution finish:t_regress_18.sh"

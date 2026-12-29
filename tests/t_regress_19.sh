@@ -359,3 +359,5 @@ unset x
 x=1 export | grep '^declare -x x='
 echo "st=$? after=${x-U}"
 )
+
+echo "Execution finish:t_regress_19.sh"

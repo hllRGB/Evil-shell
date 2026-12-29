@@ -12,3 +12,5 @@ min_posix='test / -ef / && path=Bad && case $PATH in (Bad) exit 1;; esac && '\
 '! { ! case x in ( x ) : ${0##*/} || : $( : ) ;; esac; } && '\
 'trap "exit 0" 0 && exit 1'
 if (eval "$min_posix"); then echo "selfcheck=good"; else echo "selfcheck=bad"; fi
+
+echo "Execution finish:t_regress_09.sh"

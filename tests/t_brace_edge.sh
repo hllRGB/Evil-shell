@@ -23,3 +23,5 @@ x=1
 echo "$x"{a,b}
 echo '{a,b}'{,}
 echo {1..3}{1..3}
+
+echo "Execution finish:t_brace_edge.sh"

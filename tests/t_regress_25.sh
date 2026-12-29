@@ -13,3 +13,5 @@ a^(){ echo acaret; }
 a~(){ echo atilde; }
 a#(){ echo ahash; }
 .?; a?; a*; a!; a]; a{; a}; a,; a%; a^; a~; a#
+
+echo "Execution finish:t_regress_25.sh"

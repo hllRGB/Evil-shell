@@ -229,3 +229,5 @@ echo "== getopts: name validation =="
 ( readonly o=v; getopts a o -a ); echo "st=$?"
 ( getopts a o -a; echo "st=$? o=$o" )
 
+
+echo "Execution finish:t_regress_03.sh"

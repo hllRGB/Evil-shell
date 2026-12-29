@@ -63,3 +63,5 @@ echo "== assigning builtins return failure =="
 ( (( BASH_SOURCE=5 )); echo "arith=$?" )
 ( let BASH_SOURCE=5; echo "let=$?" )
 ( set -- -a; getopts a BASH_SOURCE; echo "getopts=$?" )
+
+echo "Execution finish:t_regress_17.sh"

@@ -100,3 +100,5 @@ echo "== test =="
 [[ -f /etc/passwd ]] && echo file
 
 echo done
+
+echo "Execution finish:t_basic.sh"

@@ -10,3 +10,5 @@ echo "rep=${s/√/X}"
 t='中文测试'
 echo "cn=${#t} ${t:1:2}"
 echo "cls=${t//[[:alpha:]]/_}"
+
+echo "Execution finish:t_multibyte.sh"

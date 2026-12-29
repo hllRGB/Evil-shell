@@ -85,3 +85,5 @@ if complete -p mycmd2; then
 else
         echo 'removed mycmd2'
 fi
+
+echo "Execution finish:t_complete.sh"

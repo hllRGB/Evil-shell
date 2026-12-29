@@ -195,3 +195,5 @@ echo 'echo two' >> ${TMPDIR:-/tmp}/evil_regress_one.sh
 "$BASH" -v -c 'echo hi' 2>&1
 rm -f ${TMPDIR:-/tmp}/evil_regress_one.sh
 
+
+echo "Execution finish:t_regress_04.sh"

@@ -29,3 +29,5 @@ echo "${!EVILT_@}" "${!EVILT_*}"
 unset EVILT_A EVILT_B
 echo "${!EVILT_@}"
 echo done
+
+echo "Execution finish:t_param.sh"
