@@ -823,8 +823,8 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                         /* the value is assigned before the variable becomes
                          * readonly, so `readonly -a a=(1)' works (bash) */
                         int ro_set = o->set_mask & V_READONLY;
-                        o->set_mask &= ~V_READONLY;
-                        if (apply_attrs(sh, v, o->set_mask, o->clear_mask)) {
+                        int set_mask = o->set_mask & ~V_READONLY;
+                        if (apply_attrs(sh, v, set_mask, o->clear_mask)) {
                                 status = 1;
                                 free(name);
                                 free(sub);
