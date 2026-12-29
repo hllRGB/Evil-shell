@@ -192,13 +192,14 @@ static int unary_test(shell* nonnull sh, const char* nonnull op, const char* non
         if (sp >= 0)
                 return sp;
         if (!strcmp(op, "-t")) {
-                char* nullable end = NULL;
-                long fd = strtol(arg, &end, 10);
-                if (!*arg || (end && *end)) {
+                intmax_t fd = 0;
+                if (!sh_parse_int(arg, 10, INTMAX_MIN, INTMAX_MAX, &fd)) {
                         warnx_("[[: %s: integer expected", arg);
                         *error = 1;
                         return 0;
                 }
+                if (fd < INT_MIN || fd > INT_MAX)
+                        return 0;
                 return isatty((int)fd) == 1;
         }
         return file_test(op, arg);
@@ -434,7 +435,7 @@ static cond_node* nullable cp_primary(cctx* nonnull c, arena* nonnull a)
         return n;
 }
 
-static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a)
+static cond_node* nullable cp_not_impl(cctx* nonnull c, arena* nonnull a)
 {
         if (c->type == CT_BANG) {
                 c_next(c);
@@ -448,6 +449,16 @@ static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a)
                 return n;
         }
         return cp_primary(c, a);
+}
+
+static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a)
+{
+        if (c->depth >= 512)
+                return cp_error(c);
+        c->depth++;
+        cond_node* nullable r = cp_not_impl(c, a);
+        c->depth--;
+        return r;
 }
 
 static cond_node* nullable cp_and(cctx* nonnull c, arena* nonnull a)
@@ -532,15 +543,18 @@ static int cn_eval(const cond_node* nonnull n, ectx* nonnull e)
                         char* nonnull pat = expand_pattern_word(sh, n->u.binary.rhs, &q);
                         char* nullable pat_l = NULL;
                         char* nullable a_l = NULL;
+                        unsigned char* nullable q_l = NULL;
                         const char* nonnull pu = pat;
                         const char* nonnull su = a;
                         if (sh->shopts.nocasematch) {
                                 pat_l = str_tolower_dup(pat);
                                 a_l = str_tolower_dup(a);
+                                q_l = sh_lower_qmask(pat, q, pat_l);
                                 pu = pat_l;
                                 su = a_l;
                         }
-                        int m = sh_match_extglob(pu, q, su); /* [[ == ]] always uses extglob */
+                        int m = sh_match_extglob(pu, q_l ? q_l : q, su); /* [[ == ]] always uses extglob */
+                        free(q_l);
                         free(pat_l);
                         free(a_l);
                         free(pat);
@@ -582,8 +596,8 @@ int shell_unary_special(shell* nonnull sh, const char* nonnull op, const char* n
                 if (arg[0] && strspn(arg, "0123456789") == strlen(arg)) {
                         if (!strcmp(arg, "0"))
                                 return 1;
-                        long n = strtol(arg, NULL, 10);
-                        return n > 0 && n <= sh->cf.argc;
+                        intmax_t n = 0;
+                        return sh_parse_int(arg, 10, 1, INT_MAX, &n) && n <= sh->cf.argc;
                 }
                 const char* nullable br = strchr(arg, '[');
                 if (br) {

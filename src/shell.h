@@ -70,6 +70,8 @@ typedef struct job {
         char* nullable cmd;            /* full rendered command text */
         char* nullable* nullable pcmd; /* per-member text for jobs -l */
         char* nullable coproc_name;
+        int coproc_fds[2];
+        int ncoproc_fds;
         struct job* nullable next;
 } job;
 
@@ -140,9 +142,10 @@ typedef struct trap_entry {
 typedef struct trap_state {
         trap_entry traps[SH_MAX_SIG + 8];
         int ntrap_entries;
-        /* signals whose disposition is not SIG_DFL (bit per signal):
+        /* signals whose disposition is not SIG_DFL:
          * a forked child only has to reset those */
-        unsigned long long sig_dirty;
+        unsigned char sig_dirty[SH_MAX_SIG + 1];
+        unsigned char exit_armed[SH_MAX_SIG + 1];
         volatile sig_atomic_t signal_pending[SH_MAX_SIG + 1];
         volatile sig_atomic_t signal_any; /* fast check: any pending signal */
         int in_trap;
@@ -283,6 +286,10 @@ typedef struct exception_state {
         int resume_top;   /* resume after arithmetic errors at top-level commands */
         int resume_abort; /* ... and after assignment-abort errors (file units) */
         int errexit_ignore;
+        /* explicit return/break/continue propagation (no longjmp) */
+        int flow_kind;  /* EXN_NONE / EXN_RETURN / EXN_BREAK / EXN_CONTINUE */
+        int flow_code;
+        int flow_count;
 } exception_state;
 
 /* hooks into exec.c (avoid header cycles) */

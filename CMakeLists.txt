@@ -183,6 +183,10 @@ if(PYTHON3_EXECUTABLE AND EXISTS ${OILS_DIR}/spec)
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Running the oils spec suite against evil"
     VERBATIM)
+else()
+  add_custom_target(check-oils
+    COMMAND ${CMAKE_COMMAND} -E echo "Skipping check-oils: OILS_DIR not found (${OILS_DIR})"
+    VERBATIM)
 endif()
 
 # PTY interaction tests (differential against bash)

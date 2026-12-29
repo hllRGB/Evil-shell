@@ -760,12 +760,20 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         return make_token(lx, TOK_NEWLINE, start, lx->pos);
                 }
 
-                /* IO number: digits directly before < or > */
-                if (c >= '0' && c <= '9') {
+                /* IO number: digits directly before < or >, within INT_MAX */
+                if (c >= '0' && c <= '9' && (lexer_mask & TOK_IO_NUMBER)) {
                         size_t q = lx->pos;
-                        while (q < lx->len && text[q] >= '0' && text[q] <= '9')
+                        uintmax_t fdv = 0;
+                        int overflow = 0;
+                        while (q < lx->len && text[q] >= '0' && text[q] <= '9') {
+                                unsigned d = (unsigned)(text[q] - '0');
+                                if (fdv > ((uintmax_t)INT_MAX - d) / 10)
+                                        overflow = 1;
+                                else
+                                        fdv = fdv * 10 + d;
                                 q++;
-                        if (q < lx->len && (text[q] == '<' || text[q] == '>')) {
+                        }
+                        if (!overflow && q < lx->len && (text[q] == '<' || text[q] == '>')) {
                                 token tok = make_token(lx, TOK_IO_NUMBER, start, q);
                                 tok.text = arena_strndup(lx->a, text + start, q - start);
                                 lx->pos = q;
@@ -1544,9 +1552,11 @@ static word_list* nonnull new_word_list(parser* nonnull p, word* nonnull w)
 static command* nonnull new_pipeline(parser* nonnull p, command * nonnull * nonnull cmds, int n, unsigned char* nonnull amp, int negate)
 {
         command* nonnull c = new_cmd(p, CMD_PIPELINE);
-        c->u.pipeline.cmds = cmds;
+        c->u.pipeline.cmds = arena_alloc(p->a, (size_t)n * sizeof(*cmds));
+        memcpy(c->u.pipeline.cmds, cmds, (size_t)n * sizeof(*cmds));
+        c->u.pipeline.pipe_amp = arena_alloc(p->a, (size_t)n);
+        memcpy(c->u.pipeline.pipe_amp, amp, (size_t)n);
         c->u.pipeline.n = n;
-        c->u.pipeline.pipe_amp = amp;
         c->u.pipeline.negate = negate;
         return c;
 }
@@ -1607,7 +1617,10 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
 {
         int fd = -1;
         if (p->tok.type == TOK_IO_NUMBER) {
-                fd = atoi(p->tok.text);
+                intmax_t fdv = 0;
+                if (!sh_parse_int(p->tok.text, 10, 0, INT_MAX, &fdv))
+                        perror_tok(p, &p->tok, "file descriptor out of range");
+                fd = (int)fdv;
                 advance(p);
         }
         redirect* nonnull r = arena_alloc(p->a, sizeof(*r));
@@ -1654,7 +1667,7 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
         }
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
-        p->lexer_mask = TOK_WORD_POS;
+        p->lexer_mask = TOK_WORD_POS & ~(token_mask)TOK_IO_NUMBER;
         p->term_mask = TOK_EOF;
         advance(p);
         if (p->tok.type != TOK_WORD) {
@@ -1861,6 +1874,12 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
         if (term_is(p, "elif")) {
                 /* the redirects after the shared fi belong to the whole if,
                  * so only the outermost call takes them */
+                if (p->depth >= p->nest_max || p->depth >= 512) {
+                        p->err.kind = PERR_NESTING;
+                        perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded",
+                                   p->nest_max < 512 ? p->nest_max : 512);
+                }
+                p->depth++;
                 if (p->tok.type == TOK_EOF) {
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
@@ -1869,6 +1888,7 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
                 } else {
                         c->u.if_cmd.else_part = parse_if_impl(p, 0, 0);
                 }
+                p->depth--;
                 if (top)
                         parse_trailing_redirects(p, c);
                 p->lexer_mask = save_lex;
@@ -2534,7 +2554,10 @@ static command* nonnull parse_pipeline(parser* nonnull p)
                                    tok_name(&p->tok));
                 first = parse_command(p);
         }
-        return new_pipeline(p, cmds, n, amp, negate);
+        command* nonnull r = new_pipeline(p, cmds, n, amp, negate);
+        free(cmds);
+        free(amp);
+        return r;
 }
 
 static command* nonnull parse_and_or(parser* nonnull p)
@@ -3720,7 +3743,20 @@ static int compile_special(unsigned char ch, int flags, int in_dq)
         return 0;
 }
 
+static void compile_range_impl(cwctx* nonnull c, const char* nonnull s, const char* nonnull end);
+
 static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* nonnull end)
+{
+        if (c->rec >= 512) {
+                c->p->err.kind = PERR_NESTING;
+                perror_tok(c->p, &c->p->tok, "maximum nesting level (512) exceeded");
+        }
+        c->rec++;
+        compile_range_impl(c, s, end);
+        c->rec--;
+}
+
+static void compile_range_impl(cwctx* nonnull c, const char* nonnull s, const char* nonnull end)
 {
         while (s < end) {
                 char ch = *s;
@@ -3905,7 +3941,7 @@ static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* n
         }
 }
 
-static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags)
+static word* nonnull compile_word_impl(parser* nonnull p, const char* nonnull text, size_t len, int flags)
 {
         int in_dq = (flags & (WCF_HEREDOC | WCF_PARAM_DQWORD)) ? 1 : 0;
         if (len > 0) {
@@ -3984,6 +4020,19 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
         compile_range(&c, text, text + len);
         cw_flush(&c);
         sb_free(&c.lit);
+        return w;
+}
+
+static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags)
+{
+        int lim = p->nest_max < 512 ? p->nest_max : 512;
+        if (p->word_depth >= lim) {
+                p->err.kind = PERR_NESTING;
+                perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", lim);
+        }
+        p->word_depth++;
+        word* nonnull w = compile_word_impl(p, text, len, flags);
+        p->word_depth--;
         return w;
 }
 

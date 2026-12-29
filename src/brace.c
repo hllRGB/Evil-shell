@@ -706,7 +706,21 @@ static void drop_empty_results(BRACE_CTX_T* nonnull a, BRACE_LIST_T* nonnull l)
         l->n = w;
 }
 
+static BRACE_LIST_T* nullable br_expand_impl(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top);
+
 static BRACE_LIST_T* nullable br_expand(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top)
+{
+        if (a->depth >= 512) {
+                a->overflow = 1;
+                return NULL;
+        }
+        a->depth++;
+        BRACE_LIST_T* nullable r = br_expand_impl(a, s, n, top);
+        a->depth--;
+        return r;
+}
+
+static BRACE_LIST_T* nullable br_expand_impl(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n, int top)
 {
         GOB_T g;
         gob_init(&g, a, s, n, 0);

@@ -200,8 +200,9 @@ char* nullable evil_readline_read_edit(FILE* nonnull instream,
         int old_ret_type = 0, old_delim_type = 0;
         rl_command_func_t* nullable old_ret_func = NULL;
         rl_command_func_t* nullable old_delim_func = NULL;
+        Keymap edit_keymap = rl_get_keymap();
         if (opts->delim != '\n') {
-                Keymap cmap = rl_get_keymap();
+                Keymap cmap = edit_keymap;
                 old_ret_type = cmap[RETURN].type;
                 old_ret_func = cmap[RETURN].function;
                 cmap[RETURN].type = ISFUNC;
@@ -243,7 +244,7 @@ char* nullable evil_readline_read_edit(FILE* nonnull instream,
                         rl_startup_hook = save_startup;
         }
         if (delim_saved) {
-                Keymap cmap = rl_get_keymap();
+                Keymap cmap = edit_keymap;
                 cmap[RETURN].type = old_ret_type;
                 cmap[RETURN].function = old_ret_func;
                 if (opts->delim >= 0) {
@@ -266,6 +267,14 @@ int evil_readline_take_interrupt(void)
         int r = readline_interrupted;
         readline_interrupted = 0;
         return r;
+}
+
+void evil_readline_restore_terminal(void)
+{
+#if defined(HAVE_READLINE)
+        if (RL_ISSTATE(RL_STATE_TERMPREPPED))
+                rl_deprep_terminal();
+#endif
 }
 
 void evil_readline_add_history(const char* nonnull line)

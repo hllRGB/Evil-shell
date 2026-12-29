@@ -366,65 +366,81 @@ int bi_printf(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 p += 2;
                                 continue;
                         }
-                        char spec[64];
-                        int n = 0;
-                        int left = 0, width = 0;
-                        spec[n++] = '%';
+                        char flags[8];
+                        int nf = 0;
+                        int left = 0, width = 0, prec = -1;
+                        int has_prec = 0;
                         p++;
                         while (*p && strchr("#0-+ '", *p)) {
                                 if (*p == '-')
                                         left = 1;
-                                spec_put(spec, &n, *p++);
+                                int seen = 0;
+                                for (int k = 0; k < nf; k++)
+                                        if (flags[k] == *p)
+                                                seen = 1;
+                                if (!seen && nf < (int)sizeof(flags))
+                                        flags[nf++] = *p;
+                                p++;
                         }
-                        while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
-                                if (*p == '*') { /* width from the argument list */
-                                        int wv = argi < argc
-                                                     ? (int)strtol(argv[argi++], NULL, 10)
-                                                     : 0;
-                                        width = wv;
-                                        char nb[16];
-                                        int nl = snprintf(nb, sizeof(nb), "%d", wv);
-                                        for (int k = 0; k < nl; k++)
-                                                spec_put(spec, &n, nb[k]);
+                        if (*p == '*') {
+                                intmax_t wv = 0;
+                                int ok = 1;
+                                if (argi < argc)
+                                        ok = sh_parse_int(argv[argi++], 10, INT_MIN, INT_MAX, &wv);
+                                if (!ok) {
+                                        num_err = 1;
+                                        wv = 0;
+                                }
+                                if (wv < 0) {
+                                        left = 1;
+                                        width = wv == INT_MIN ? INT_MAX : (int)-wv;
+                                } else {
+                                        width = (int)wv;
+                                }
+                                p++;
+                        } else if (isdigit((unsigned char)*p)) {
+                                while (isdigit((unsigned char)*p)) {
+                                        int d = *p++ - '0';
+                                        if (width > (INT_MAX - d) / 10) {
+                                                warnx_("printf: Value too large for defined data type");
+                                                fmt_err = 1;
+                                                goto done;
+                                        }
+                                        width = width * 10 + d;
+                                }
+                        }
+                        if (*p == '.') {
+                                has_prec = 1;
+                                p++;
+                                if (*p == '*') {
+                                        intmax_t pv = 0;
+                                        int ok = 1;
+                                        if (argi < argc)
+                                                ok = sh_parse_int(argv[argi++], 10, INT_MIN, INT_MAX, &pv);
+                                        if (!ok) {
+                                                num_err = 1;
+                                                pv = -1;
+                                        }
+                                        if (pv >= 0)
+                                                prec = (int)pv;
+                                        else
+                                                has_prec = 0; /* negative *: omitted */
                                         p++;
                                 } else {
-                                        width = width * 10 + (*p - '0');
-                                        spec_put(spec, &n, *p++);
-                                }
-                        }
-                        int prec = -1;
-                        if (*p == '.') {
-                                int dot_pos = n;
-                                int neg_star = 0;
-                                spec_put(spec, &n, *p++);
-                                while (*p && (isdigit((unsigned char)*p) || *p == '*')) {
-                                        if (*p == '*') {
-                                                int pv = argi < argc
-                                                             ? (int)strtol(argv[argi++], NULL, 10)
-                                                             : 0;
-                                                if (pv >= 0) {
-                                                        prec = pv;
-                                                        char pb[16];
-                                                        int pl = snprintf(pb, sizeof(pb), "%d", pv);
-                                                        for (int k = 0; k < pl; k++)
-                                                                spec_put(spec, &n, pb[k]);
-                                                } else {
-                                                        neg_star = 1;
-                                                        prec = -1;
+                                        prec = 0;
+                                        while (isdigit((unsigned char)*p)) {
+                                                int d = *p++ - '0';
+                                                if (prec > (INT_MAX - d) / 10) {
+                                                        warnx_("printf: Value too large for defined data type");
+                                                        fmt_err = 1;
+                                                        goto done;
                                                 }
-                                                p++;
-                                        } else {
-                                                prec = (prec < 0 ? 0 : prec) * 10 + (*p - '0');
-                                                spec_put(spec, &n, *p++);
+                                                prec = prec * 10 + d;
                                         }
                                 }
-                                if (neg_star && prec < 0)
-                                        n = dot_pos; /* negative *: precision omitted */
                         }
                         while (*p && strchr("hlLjzt", *p))
                                 p++;
-                        if (n > 60)
-                                n = 60; /* room for the conversion + NUL */
                         if (*p == '(') {
                                 /* %(strftime-format)T, possibly with a width */
                                 const char* nonnull fs = p + 1;
@@ -455,11 +471,12 @@ int bi_printf(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                                 setenv("TZ", tzv->value, 1);
                                         tzset();
                                         struct tm tmv;
-                                        localtime_r(&tval, &tmv);
                                         /* bash's result buffer is 128 bytes:
                                          * a longer result prints nothing */
                                         char tbuf[128];
-                                        size_t tl = strftime(tbuf, sizeof(tbuf), tfmt, &tmv);
+                                        size_t tl = localtime_r(&tval, &tmv)
+                                                        ? strftime(tbuf, sizeof(tbuf), tfmt, &tmv)
+                                                        : 0;
                                         if (prec >= 0 && (size_t)prec < tl)
                                                 tl = (size_t)prec;
                                         if (tl) {
@@ -473,6 +490,33 @@ int bi_printf(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 }
                         }
                         char conv = *p ? *p++ : 0;
+                        char spec[64];
+                        int n = 0;
+                        spec_put(spec, &n, '%');
+                        int numeric = conv && strchr("diuoxXfFeEgGaA", conv);
+                        for (int k = 0; k < nf; k++) {
+                                char f = flags[k];
+                                if (f == '-')
+                                        continue;
+                                if (!numeric && !(f == '0'))
+                                        continue;
+                                spec_put(spec, &n, f);
+                        }
+                        if (left)
+                                spec_put(spec, &n, '-');
+                        if (width > 0) {
+                                char nb[16];
+                                int nl = snprintf(nb, sizeof(nb), "%d", width);
+                                for (int k = 0; k < nl; k++)
+                                        spec_put(spec, &n, nb[k]);
+                        }
+                        if (has_prec && prec >= 0) {
+                                spec_put(spec, &n, '.');
+                                char pb[16];
+                                int pl = snprintf(pb, sizeof(pb), "%d", prec);
+                                for (int k = 0; k < pl; k++)
+                                        spec_put(spec, &n, pb[k]);
+                        }
                         int have_arg = argi < argc;
                         const char* nonnull arg = have_arg ? argv[argi++] : "";
                         char* nullable endp = NULL;

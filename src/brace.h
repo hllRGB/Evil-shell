@@ -41,6 +41,7 @@ typedef struct brace_ctx {
         const char* nullable root; /* original text for span offset lookup */
         const brace_span* nullable spans;
         size_t nspans;
+        int depth;
 } BRACE_CTX_T;
 
 typedef struct gob {

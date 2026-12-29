@@ -468,10 +468,21 @@ unsigned long var_generation(void)
         return var_gen;
 }
 
+static intmax_t resolve_neg_idx(const var* nonnull v, intmax_t idx)
+{
+        if (idx >= 0)
+                return idx;
+        intmax_t max = var_array_max(v);
+        if (max == INTMAX_MAX)
+                return INTMAX_MAX + (idx + 1);
+        if (idx < -(max + 1))
+                return -1;
+        return idx + max + 1;
+}
+
 char* nullable var_array_get(const var* nonnull v, intmax_t idx)
 {
-        if (idx < 0)
-                idx += var_array_max(v) + 1;
+        idx = resolve_neg_idx(v, idx);
         if (idx < 0)
                 return NULL;
         if (idx < (intmax_t)v->array_len && idx < (intmax_t)V_DENSE_MAX)
@@ -482,8 +493,7 @@ char* nullable var_array_get(const var* nonnull v, intmax_t idx)
 
 void var_array_unset(var* nonnull v, intmax_t idx)
 {
-        if (idx < 0)
-                idx += var_array_max(v) + 1;
+        idx = resolve_neg_idx(v, idx);
         if (idx < 0)
                 return;
         if (idx < (intmax_t)V_DENSE_MAX) {
@@ -724,6 +734,8 @@ var* nonnull var_set(var_scope* nonnull s, const char* nonnull name)
                         return raw;
                 return var_create(scope_root(s), name);
         }
+        if (!final_name)
+                return var_create(scope_root(s), name); /* conflicting nameref subscript */
         var* nonnull created = var_create(scope_root(s), final_name);
         free(final_name);
         return created;
@@ -742,10 +754,11 @@ void var_remove(var_scope* nullable s, const char* nonnull name)
                         if (s->cache == v)
                                 s->cache = NULL;
                         vcache_drop_name(hh, name); /* a cached binding was removed */
-                        var_free(v);
                         s->count--;
                         var_bump();
+                        /* name may point into v->name (unset of a nameref) */
                         locale_var_touched(name);
+                        var_free(v);
                         return;
                 }
                 pp = &(*pp)->next;

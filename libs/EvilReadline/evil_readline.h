@@ -18,6 +18,7 @@ char* nullable evil_readline_read(const char* nonnull prompt);
 
 /* Last evil_readline_read was aborted by Ctrl-C; clears the flag. */
 int evil_readline_take_interrupt(void);
+void evil_readline_restore_terminal(void);
 
 /* read -e / read -E helper. */
 typedef struct evil_readline_edit_opts {
@@ -119,7 +120,7 @@ typedef struct comp_ctx {
         int comp_type;
         int comp_key;
         int is_compgen;
-        const char* nullable compspec_name;
+        char* nullable compspec_name;
 } comp_ctx;
 
 typedef struct parsed_comp {

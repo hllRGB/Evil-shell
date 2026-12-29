@@ -27,6 +27,7 @@ typedef struct ap {
         atok t;
         int err;
         int depth;
+        int rec; /* grammar recursion depth */
         int noeval;
         const char* nullable err_name; /* err == 5: the unbound variable */
         size_t err_name_len;

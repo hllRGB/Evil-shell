@@ -144,8 +144,9 @@ void stpoison(STAREA_T* nonnull area, STCHECKPOINT_T cp, unsigned char poison)
         (void)area;
         for (STBLOCK_T* nonnull b = cp.blk; b; b = b->next) {
                 uint8_t* from = b == cp.blk ? cp.ptr : b->body;
-                if (from < b->top)
-                        memset(from, poison, (size_t)(b->top - from));
+                uint8_t* end = b->top <= b->capa ? b->top : b->capa;
+                if (from < end)
+                        memset(from, poison, (size_t)(end - from));
         }
 }
 #endif

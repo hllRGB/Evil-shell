@@ -5,6 +5,7 @@
 #include "exec.h"
 #include "shell.h"
 #include "var.h"
+#include "util.h"
 
 #if defined(HAVE_READLINE)
 #include <readline/history.h>
@@ -987,7 +988,9 @@ int evil_fc_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         histbeg = last_visible;
         }
         char dir[PATH_MAX];
-        const char* nullable tmpdir = getenv("TMPDIR");
+        const char* nullable tmpdir = hist_var(sh, "TMPDIR");
+        if (!tmpdir || !*tmpdir)
+                tmpdir = getenv("TMPDIR");
         snprintf(dir, sizeof(dir), "%s", tmpdir && *tmpdir ? tmpdir : "/tmp");
         strbuf path;
         sb_init(&path);
@@ -1023,7 +1026,9 @@ int evil_fc_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 editor = "vi";
         strbuf cmd;
         sb_init(&cmd);
-        sb_printf(&cmd, "%s %s", editor, fn);
+        char* nonnull qfn = sh_quote_single(fn);
+        sb_printf(&cmd, "%s %s", editor, qfn);
+        free(qfn);
         char* nonnull editcmd = sb_finish(&cmd);
         int retval = sh_run_top(sh, editcmd, 1);
         free(editcmd);
@@ -1059,6 +1064,10 @@ int evil_fc_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 }
 
 #else
+void evil_history_preinit(shell* nonnull sh)
+{
+        (void)sh;
+}
 void evil_history_init(shell* nonnull sh)
 {
         (void)sh;

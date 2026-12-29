@@ -304,6 +304,27 @@ static void a_expect_op(ap* nonnull a, const char* nonnull op)
         a_next(a);
 }
 
+#define ARITH_REC_MAX 512
+
+static int a_enter(ap* nonnull a)
+{
+        if (a->rec >= ARITH_REC_MAX) {
+                if (!a->err)
+                        a->err = 1;
+                a->p += strlen(a->p);
+                a_next(a);
+                return 0;
+        }
+        a->rec++;
+        return 1;
+}
+
+static void a_leave(ap* nonnull a)
+{
+        if (a->rec > 0)
+                a->rec--;
+}
+
 /* ---- values ---- */
 
 /* A plain decimal integer (no leading zero, so no octal reinterpretation)
@@ -357,7 +378,7 @@ static intmax_t elem_value(ap* nonnull a, var* nullable v, int has_idx, intmax_t
         } else if (has_idx || (v->attrs & V_ARRAY)) {
                 if (has_idx && idx < 0) {
                         intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : -1;
-                        if (idx + max + 1 < 0)
+                        if (max < INTMAX_MAX && idx < -(max + 1))
                                 warnx_("%s: bad array subscript", v->name);
                 }
                 s = var_array_get(v, idx);
@@ -419,7 +440,8 @@ static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
                 warnx_("%.*s[%jd]: bad array subscript", (int)l->name_len, l->name, l->idx);
                 return;
         }
-        if (!l->v && l->name) {
+        var* nullable v = l->v;
+        if (l->name) {
                 char nbuf[256];
                 size_t n = l->name_len < sizeof(nbuf) - 1 ? l->name_len
                                                           : sizeof(nbuf) - 1;
@@ -430,9 +452,12 @@ static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
                                 a->err = 4;
                         return;
                 }
-                l->v = var_set(a->sh->scope, nbuf);
+                /* the RHS may have unset or rebound the variable */
+                v = var_find(a->sh->scope, nbuf);
+                if (!v)
+                        v = var_set(a->sh->scope, nbuf);
+                l->v = v;
         }
-        var* nullable v = l->v;
         if (!v)
                 return;
         if (v->attrs & V_READONLY) {
@@ -456,7 +481,13 @@ static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
                 if (i < 0) {
                         /* a scalar still has element 0 for writes (bash) */
                         intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC)) ? var_array_max(v) : 0;
-                        i += max + 1;
+                        if (max == INTMAX_MAX) {
+                                i = INTMAX_MAX;
+                        } else if (i < -(max + 1)) {
+                                i = -1;
+                        } else {
+                                i += max + 1;
+                        }
                 }
                 if (i < 0)
                         return; /* the read of the element already warned */
@@ -555,26 +586,35 @@ static aval a_primary(ap* nonnull a)
                                 r.lval = 1;
                                 r.v = v;
                                 r.is_assoc = 1;
-                                r.key = xstrdup(sub);
+                                arena* nullable ar = sh_scratch_arena(a->sh);
+                                r.key = ar ? arena_strdup(ar, sub) : xstrdup(sub);
+                                r.name = name_span;
+                                r.name_len = name_span_len;
                                 r.val = skip_old ? 0 : elem_value(a, v, 0, 0, 1, sub, a->depth);
                                 return r;
                         }
                         intmax_t idx = 0;
                         if (!a->noeval) {
                                 int err = 0;
-                                char* nonnull subexp = expand_to_string(a->sh, sub);
-                                idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
-                                free(subexp);
+                                if (a->depth >= 256) {
+                                        a->err = 1;
+                                } else {
+                                        char* nonnull subexp = expand_to_string(a->sh, sub);
+                                        idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
+                                        free(subexp);
+                                }
                                 if (err)
                                         a->err = 1;
                         }
+                        /* expansion may have unset or rebound the variable */
+                        v = var_find(a->sh->scope, name);
                         r.has_idx = 1;
                         r.idx = idx;
+                        r.name = name_span;
+                        r.name_len = name_span_len;
                         if (!v) {
                                 /* do not create on plain reference; only on assignment */
                                 r.lval = 1;
-                                r.name = name_span;
-                                r.name_len = name_span_len;
                                 r.val = 0;
                                 r.unset = !a->noeval;
                                 return r;
@@ -633,12 +673,18 @@ static aval a_primary(ap* nonnull a)
                 }
                 r.lval = 1;
                 r.v = v;
+                r.name = name_span;
+                r.name_len = name_span_len;
                 r.val = skip_old ? 0 : elem_value(a, v, 0, 0, 0, NULL, a->depth);
                 return r;
         }
         if (a_is_op(a, "(")) {
                 a_next(a);
-                intmax_t v = a_comma(a);
+                intmax_t v = 0;
+                if (a_enter(a)) {
+                        v = a_comma(a);
+                        a_leave(a);
+                }
                 a_expect_op(a, ")");
                 r.val = v;
                 return r;
@@ -657,7 +703,9 @@ static aval a_postfix(ap* nonnull a)
                         a->err = 1;
                 a_check_unset(a, &v);
                 intmax_t old = v.val;
-                assign_lval(a, &v, old + (inc ? 1 : -1));
+                intmax_t nv = inc ? (intmax_t)((uintmax_t)old + 1)
+                                   : (intmax_t)((uintmax_t)old - 1);
+                assign_lval(a, &v, nv);
                 v.val = old;
                 v.lval = 0;
         }
@@ -797,11 +845,16 @@ static intmax_t binop_apply(ap* nonnull a, char c0, char c1, intmax_t l, intmax_
 static aval a_pre_incdec(ap* nonnull a, int inc)
 {
         a_next(a);
-        aval v = a_unary(a);
+        aval v = {0};
+        if (a_enter(a)) {
+                v = a_unary(a);
+                a_leave(a);
+        }
         if (!v.lval)
                 a->err = 1;
         a_check_unset(a, &v);
-        intmax_t nv = v.val + (inc ? 1 : -1);
+        intmax_t nv = inc ? (intmax_t)((uintmax_t)v.val + 1)
+                           : (intmax_t)((uintmax_t)v.val - 1);
         assign_lval(a, &v, nv);
         return (aval){.val = nv};
 }
@@ -814,20 +867,33 @@ static aval a_unary(ap* nonnull a)
                 case '!':
                         if (!c1) {
                                 a_next(a);
-                                aval v = a_unary(a);
+                                aval v = {0};
+                                if (a_enter(a)) {
+                                        v = a_unary(a);
+                                        a_leave(a);
+                                }
                                 return (aval){.val = !v.val, .unset = v.unset};
                         }
                         break;
                 case '~':
                         a_next(a);
                         {
-                                aval v = a_unary(a);
+                                aval v = {0};
+                                if (a_enter(a)) {
+                                        v = a_unary(a);
+                                        a_leave(a);
+                                }
                                 return (aval){.val = ~v.val, .unset = v.unset};
                         }
                 case '+':
                         if (!c1) {
                                 a_next(a);
-                                return a_unary(a);
+                                aval v = {0};
+                                if (a_enter(a)) {
+                                        v = a_unary(a);
+                                        a_leave(a);
+                                }
+                                return v;
                         }
                         if (c1 == '+')
                                 return a_pre_incdec(a, 1);
@@ -835,7 +901,11 @@ static aval a_unary(ap* nonnull a)
                 case '-':
                         if (!c1) {
                                 a_next(a);
-                                aval v = a_unary(a);
+                                aval v = {0};
+                                if (a_enter(a)) {
+                                        v = a_unary(a);
+                                        a_leave(a);
+                                }
                                 return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val), .unset = v.unset};
                         }
                         if (c1 == '-')
@@ -863,17 +933,28 @@ static aval a_binary(ap* nonnull a, int min_prec)
                         int skip = c0 == '&' ? !l.val : l.val;
                         if (skip && !a->noeval) {
                                 a->noeval = 1;
-                                a_binary(a, prec + 1);
+                                if (a_enter(a)) {
+                                        a_binary(a, prec + 1);
+                                        a_leave(a);
+                                }
                                 a->noeval = 0;
                                 l.val = c0 == '|' ? 1 : 0;
                         } else {
-                                aval r = a_binary(a, prec + 1);
+                                aval r = {0};
+                                if (a_enter(a)) {
+                                        r = a_binary(a, prec + 1);
+                                        a_leave(a);
+                                }
                                 a_check_unset(a, &r);
                                 l.val = c0 == '&' ? (l.val && r.val)
                                                   : (l.val || r.val);
                         }
                 } else {
-                        aval r = a_binary(a, prec + (right ? 0 : 1));
+                        aval r = {0};
+                        if (a_enter(a)) {
+                                r = a_binary(a, prec + (right ? 0 : 1));
+                                a_leave(a);
+                        }
                         a_check_unset(a, &l);
                         a_check_unset(a, &r);
                         l.val = binop_apply(a, c0, c1, l.val, r.val);
@@ -891,21 +972,35 @@ static aval a_ternary(ap* nonnull a)
         a_check_unset(a, &c); /* the condition is read */
         a_next(a);
         if (c.val && !a->noeval) {
-                aval m = a_assign(a);
+                aval m = {0};
+                if (a_enter(a)) {
+                        m = a_assign(a);
+                        a_leave(a);
+                }
                 a_expect_op(a, ":");
                 int saved = a->noeval;
                 a->noeval = 1;
-                a_ternary(a);
+                if (a_enter(a)) {
+                        a_ternary(a);
+                        a_leave(a);
+                }
                 a->noeval = saved;
                 m.lval = 0; /* the result of ?: is not an lvalue */
                 return m;
         }
         int saved = a->noeval;
         a->noeval = 1;
-        a_assign(a);
+        if (a_enter(a)) {
+                a_assign(a);
+                a_leave(a);
+        }
         a->noeval = saved;
         a_expect_op(a, ":");
-        aval e = a_ternary(a);
+        aval e = {0};
+        if (a_enter(a)) {
+                e = a_ternary(a);
+                a_leave(a);
+        }
         e.lval = 0;
         return e;
 }
@@ -927,7 +1022,11 @@ static aval a_assign(ap* nonnull a)
                 char op[4];
                 snprintf(op, sizeof(op), "%s", a->t.op);
                 a_next(a);
-                aval r = a_assign(a);
+                aval r = {0};
+                if (a_enter(a)) {
+                        r = a_assign(a);
+                        a_leave(a);
+                }
                 if (!strcmp(op, "=")) {
                         l.unset = 0; /* the target is assigned, not read */
                         a_check_unset(a, &r);

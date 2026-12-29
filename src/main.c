@@ -552,13 +552,22 @@ int main(int argc, char* nullable* nonnull argv)
                         free(script_file);
                         return 127;
                 }
+                struct stat sst;
+                if (fstat(fd, &sst) == 0 && S_ISDIR(sst.st_mode)) {
+                        warnx_("%s: Is a directory", argv[i]);
+                        close(fd);
+                        free(script_file);
+                        return 126;
+                }
                 int seekable = lseek(fd, 0, SEEK_CUR) >= 0;
-                char magic[4];
-                ssize_t m = read(fd, magic, sizeof(magic));
+                unsigned char probe[512];
+                ssize_t m = read(fd, probe, sizeof(probe));
                 if (m < 0)
                         m = 0;
-                if (m == 4 && (unsigned char)magic[0] == 0x7f &&
-                    !strncmp(magic + 1, "ELF", 3)) {
+                int is_binary =
+                    m > 0 && ((m >= 4 && probe[0] == 0x7f && !strncmp((char*)probe + 1, "ELF", 3)) ||
+                              memchr(probe, 0, (size_t)m) != NULL);
+                if (is_binary) {
                         warnx_("%s: cannot execute binary file", argv[i]);
                         close(fd);
                         free(script_file);
@@ -569,7 +578,7 @@ int main(int argc, char* nullable* nonnull argv)
                 input_source* nullable limit = sh.ps.input;
                 input_push_fd(&sh.ps.input, fd);
                 if (m > 0 && !seekable)
-                        input_push_string(&sh.ps.input, magic, (size_t)m);
+                        input_push_string(&sh.ps.input, (char*)probe, (size_t)m);
                 status = sh_run_input(&sh, limit);
                 while (sh.ps.input != limit)
                         input_pop(&sh.ps.input);
@@ -599,6 +608,7 @@ int main(int argc, char* nullable* nonnull argv)
                 evil_history_save(&sh);
         if (sh.sess.interactive && sh.sess.login && sh.shopts.huponexit)
                 sh_job_hangup_all(&sh);
+        shell_shutdown();
         fflush(NULL);
         return status;
 }

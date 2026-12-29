@@ -1118,11 +1118,8 @@ static void gen_actions(comp_ctx* nonnull cc, unsigned long actions, const char*
                 collect_commands(sh, word, out);
         if (actions & (CA_FILE | CA_DIRECTORY)) {
                 cc->filename_desired = 1;
-                if (actions & CA_DIRECTORY) {
+                if (actions & CA_DIRECTORY)
                         collect_file_candidates(word, 1, out);
-                        if ((actions & CA_FILE) == 0)
-                                return;
-                }
                 if (actions & CA_FILE)
                         collect_file_candidates(word, 0, out);
         }
@@ -2147,18 +2144,30 @@ int evil_compgen_command(shell* nonnull sh, int argc, char* nullable* nonnull ar
                 free(dq);
         }
         int ret = list.len ? 0 : 1;
-        if (p.varname) {
-                var* nonnull v = var_set(sh->scope, p.varname);
-                if (v->attrs & V_ASSOC)
-                        var_assoc_clear(v);
-                if (v->attrs & V_ARRAY)
-                        var_array_clear(v);
-                free(v->value);
-                v->value = NULL;
-                v->attrs |= V_ARRAY;
-                v->attrs &= ~V_ASSOC;
-                for (size_t i = 0; i < list.len; i++)
-                        var_array_set(v, i, list.v[i]);
+        if (p.varname && !sh_is_valid_name(p.varname)) {
+                warnx_("compgen: `%s': not a valid identifier", p.varname);
+                ret = 1;
+        } else if (p.varname && sh_var_noassign(sh, p.varname)) {
+                warnx_("compgen: %s: variable may not be assigned value", p.varname);
+                ret = 1;
+        } else if (p.varname) {
+                var* nullable cur = var_find(sh->scope, p.varname);
+                if (cur && (cur->attrs & V_READONLY)) {
+                        warnx_("%s: readonly variable", p.varname);
+                        ret = 1;
+                } else {
+                        var* nonnull v = var_set(sh->scope, p.varname);
+                        if (v->attrs & V_ASSOC)
+                                var_assoc_clear(v);
+                        if (v->attrs & V_ARRAY)
+                                var_array_clear(v);
+                        free(v->value);
+                        v->value = NULL;
+                        v->attrs |= V_ARRAY;
+                        v->attrs &= ~V_ASSOC;
+                        for (size_t i = 0; i < list.len; i++)
+                                var_array_set(v, i, list.v[i]);
+                }
         } else {
                 for (size_t i = 0; i < list.len; i++)
                         printf("%s\n", list.v[i]);
@@ -2488,7 +2497,7 @@ static char** nullable evil_attempt_completion(const char* nonnull text, int sta
                         }
                 }
         }
-        cc.compspec_name = matched_name;
+        cc.compspec_name = matched_name ? xstrdup(matched_name) : NULL;
         strvec list;
         sv_init(&list);
         unsigned long found_options = 0;
@@ -2519,6 +2528,8 @@ static char** nullable evil_attempt_completion(const char* nonnull text, int sta
         compspec_free(cs_copy);
         free(cs_copy);
         free(wctx.cmdname);
+        free(cc.compspec_name);
+        cc.compspec_name = NULL;
         (void)matched_name;
         return matches;
 }

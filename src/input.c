@@ -121,7 +121,10 @@ void input_sync(input_source* nullable stack)
                         continue;
                 if (!s->u.fd.seekable)
                         continue; /* cannot give bytes back: keep them buffered */
-                lseek(s->u.fd.fd, -(off_t)(s->u.fd.len - s->u.fd.pos), SEEK_CUR);
+                if (lseek(s->u.fd.fd, -(off_t)(s->u.fd.len - s->u.fd.pos), SEEK_CUR) < 0) {
+                        s->u.fd.seekable = 0; /* keep buffered bytes instead */
+                        continue;
+                }
                 s->u.fd.pos = s->u.fd.len = 0;
         }
 }

@@ -688,8 +688,8 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         return r;
                 }
                 if (name[0] && strspn(name, "0123456789") == strlen(name)) {
-                        long idx = strtol(name, NULL, 10);
-                        if (idx > 0 && idx <= sh->cf.argc)
+                        intmax_t idx = 0;
+                        if (sh_parse_int(name, 10, 1, sh->cf.argc, &idx))
                                 pval_push(&r, sh->cf.argv[idx - 1]);
                         return r;
                 }
@@ -2683,11 +2683,13 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
         const char* nullable slash = strchr(pat, '/');
         size_t clen = slash ? (size_t)(slash - pat) : strlen(pat);
         if (clen == 0) {
-                if (slash)
-                        glob_walk(sh, a, slash + 1, q + 1, "/", out, depth + 1);
+                if (slash) {
+                        const char* nonnull nextdir = (*dir == 0 && slash == pat) ? "/" : dir;
+                        glob_walk(sh, a, slash + 1, q + 1, nextdir, out, depth + 1);
+                }
                 return;
         }
-        if (clen == 2 && sh->shopts.globstar && !strncmp(pat, "**", 2)) {
+        if (clen == 2 && sh->shopts.globstar && !strncmp(pat, "**", 2) && !q[0] && !q[1]) {
                 /* recursive ** component */
                 if (!slash) {
                         globstar_all(sh, a, dir, out, depth, 1);
@@ -2703,13 +2705,13 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
         /* literal components need no directory scan */
         int magic = 0;
         for (size_t i = 0; i < clen; i++)
-                if (pat[i] == '*' || pat[i] == '?' || pat[i] == '[') {
+                if (!q[i] && (pat[i] == '*' || pat[i] == '?' || pat[i] == '[')) {
                         magic = 1;
                         break;
                 }
         if (sh->shopts.extglob && !magic) {
                 for (size_t i = 0; i + 1 < clen; i++)
-                        if (strchr("@+!?", pat[i]) && pat[i + 1] == '(') {
+                        if (!q[i] && !q[i + 1] && strchr("@+!?", pat[i]) && pat[i + 1] == '(') {
                                 magic = 1;
                                 break;
                         }
@@ -2830,17 +2832,24 @@ static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, 
 #endif
         if (need_walk) {
                 /* the walker only knows 0/1: literal source text is
-                 * glob-active, i.e. unquoted */
+                 * glob-active, i.e. unquoted. Views are not NUL-terminated,
+                 * so give it private NUL-terminated copies. */
+                char* nonnull patbuf = xstrndup(f->s, f->len);
+                unsigned char* nonnull qbuf = xmalloc(f->len + 1);
+                memcpy(qbuf, f->q, f->len);
+                qbuf[f->len] = 0;
                 for (size_t i = 0; i < f->len; i++)
-                        if (f->q[i] == 2)
-                                f->q[i] = 0;
+                        if (qbuf[i] == 2)
+                                qbuf[i] = 0;
                 strvec res;
                 sv_init(&res);
                 res.a = a;
                 res.elems_in_arena = a != NULL;
-                glob_walk(sh, a, f->s, f->q, "", &res, 0);
+                glob_walk(sh, a, patbuf, qbuf, "", &res, 0);
+                free(patbuf);
+                free(qbuf);
                 if (res.len)
-                        qsort(res.v, res.len, sizeof(char*), str_ptr_cmp);
+                        sh_qsort(res.v, res.len, sizeof(char*), str_ptr_cmp);
                 globignore_filter(sh, a, &res, 0);
                 if (res.len == 0) {
                         char* nonnull lit = field_literal(a, f);

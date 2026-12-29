@@ -32,6 +32,9 @@ void sb_puts(strbuf* nonnull b, const char* nonnull s);
 void sb_printf(strbuf* nonnull b, const char* nonnull fmt, ...) PRINTF_FMT(2, 3);
 char* nonnull sb_finish(strbuf* nonnull b);
 void sb_free(strbuf* nonnull b);
+char* nonnull sh_quote_single(const char* nonnull s);
+unsigned char* nonnull sh_lower_qmask(const char* nonnull pat, const unsigned char* nullable q,
+                                      const char* nonnull low);
 
 /* ---- string vector ---- */
 typedef struct strvec {
@@ -108,6 +111,16 @@ char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end,
 
 /* heap copy converted to lowercase (byte-wise; non-ASCII bytes unchanged) */
 char* nonnull str_tolower_dup(const char* nonnull s);
+
+/* strict integer parsing: whole string must be consumed and fit [min,max] */
+int sh_parse_int(const char* nonnull s, int base, intmax_t min, intmax_t max,
+                 intmax_t* nonnull out);
+int sh_parse_uint(const char* nonnull s, int base, uintmax_t max,
+                  uintmax_t* nonnull out);
+
+/* qsort wrapper: never calls qsort with a NULL base / zero count */
+void sh_qsort(void* nullable base, size_t n, size_t sz,
+              int (*nonnull cmp)(const void* nonnull, const void* nonnull));
 
 /* qsort comparator for arrays of char* */
 int str_ptr_cmp(const void* nonnull a, const void* nonnull b);

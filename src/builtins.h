@@ -94,6 +94,7 @@ typedef struct decl_opts {
 typedef struct bread_reader {
         int fd;
         int seekable;
+        int64_t deadline; /* monotonic ms, -1 = no timeout */
         size_t pos;
         size_t len;
         char buf[BREAD_BUF_SIZE];
@@ -107,6 +108,7 @@ typedef struct texpr {
         int pos;
         int err;
         const char* nonnull cmdname;
+        int depth;
 } texpr;
 
 struct ulimit_ent {

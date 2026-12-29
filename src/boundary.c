@@ -77,6 +77,7 @@ const char* nonnull scan_skip_dq(const char* nonnull p, const char* nullable end
 
 const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end)
 {
+        end = to_end(p, end);
         if (p + 1 >= end)
                 return p + 1;
         char n = p[1];

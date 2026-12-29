@@ -252,6 +252,7 @@ typedef struct parser {
         size_t hdq_len;
         size_t hdq_cap;
         int depth;                     /* current compound nesting */
+        int word_depth;                /* nested word compilation depth */
         int nest_max;                  /* EVIL_NEST_MAX, default 5000 */
         token_mask lexer_mask;         /* tokens the caller accepts */
         token_mask term_mask;          /* tokens that end the current construct */
@@ -316,6 +317,7 @@ typedef struct cwctx {
         int tilde_next;
         int assign_eq_seen;
         int tilde_eq_next;
+        int rec; /* compile_range recursion depth */
         const char* nonnull wbase; /* the text being compiled */
         size_t wlen;
         sub_ref* nullable subs; /* refs of the current token mapped into wbase */

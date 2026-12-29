@@ -9,10 +9,19 @@
  * pipes and ttys stay byte-wise so nothing beyond the delimiter is consumed,
  * and the unused tail of a regular file is seeked back on finish. */
 
+static int64_t mono_ms(void)
+{
+        struct timespec ts;
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+                return 0;
+        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static void reader_init(bread_reader* nonnull r, int fd)
 {
         struct stat st;
         r->fd = fd;
+        r->deadline = -1;
         r->pos = 0;
         r->len = 0;
         r->seekable = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
@@ -34,8 +43,12 @@ static int read_one(shell* nonnull sh, bread_reader* nonnull r, char* nonnull c,
                         return 1;
                 }
                 if (timeout_ms >= 0) {
+                        int64_t rem = r->deadline - mono_ms();
+                        if (rem < 0)
+                                return -2; /* timeout */
+                        int wait_ms = rem > INT_MAX ? INT_MAX : (int)rem;
                         struct pollfd pfd = {.fd = r->fd, .events = POLLIN};
-                        int pr = poll(&pfd, 1, timeout_ms);
+                        int pr = poll(&pfd, 1, wait_ms);
                         if (pr == 0)
                                 return -2; /* timeout */
                         if (pr < 0) {
@@ -61,6 +74,8 @@ static int read_one(shell* nonnull sh, bread_reader* nonnull r, char* nonnull c,
                         int sig = (int)sh->ts.last_signal;
                         sh->ts.last_signal = 0;
                         sh_run_pending_traps(sh);
+                        if (sh->xs.flow_kind != EXN_NONE)
+                                return -1; /* let read restore terminal state */
                         if (sig == SIGINT || sig == SIGQUIT || sig == SIGTERM)
                                 return -(128 + sig); /* interrupted by the user */
                                                      /* other trapped signal: retry */
@@ -91,14 +106,27 @@ static int is_ifs_ws_char(char c)
 static void strip_escapes(char* nonnull s)
 {
         char* nonnull d = s;
-        for (; *s; s++)
-                if (*s != '\001')
-                        *d++ = *s;
+        for (; *s; s++) {
+                if (*s == '\001') {
+                        if (!s[1])
+                                break;
+                        s++;
+                }
+                *d++ = *s;
+        }
         *d = 0;
 }
 
+/* literal 0x01 is doubled so it cannot be mistaken for the escape marker */
+static void put_line_char(strbuf* nonnull b, char c)
+{
+        if (c == '\001')
+                sb_putc(b, '\001');
+        sb_putc(b, c);
+}
+
 static int assign_fields(shell* nonnull sh, char* nonnull line, int nnames, char* nullable* nonnull names, var* nullable arr,
-                         int no_split)
+                         int no_split, int raw)
 {
         int st = 0;
         /* copy: assigning to a variable may free the IFS value */
@@ -115,7 +143,7 @@ static int assign_fields(shell* nonnull sh, char* nonnull line, int nnames, char
         for (size_t i = 0; line[i]; i++) {
                 if (line[i] == '\001' && line[i + 1]) {
                         i++;
-                        prot[m] = 1;
+                        prot[m] = raw ? 0 : 1;
                 } else {
                         prot[m] = 0;
                 }
@@ -283,9 +311,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         val = argv[++argi];
                                 else
                                         val = "0";
-                                char* nullable end = NULL;
-                                long lv = strtol(val, &end, 10);
-                                if (!*val || (end && *end) || lv < 0) {
+                                intmax_t lv = 0;
+                                if (!sh_parse_int(val, 10, 0, INT_MAX, &lv)) {
                                         warnx_("read: %s: invalid number", val);
                                         bad = 1;
                                         lv = 0;
@@ -305,12 +332,13 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         val = "0";
                                 char* nullable end = NULL;
                                 double t = strtod(val, &end);
-                                if (!*val || (end && *end) || t < 0) {
+                                if (!*val || (end && *end) || !isfinite(t) || t < 0 ||
+                                    t > (double)INT_MAX / 1000.0) {
                                         warnx_("read: %s: invalid timeout specification", val);
                                         bad = 1;
                                         t = 0;
                                 }
-                                timeout_ms = (int)(t * 1000);
+                                timeout_ms = (int)(t * 1000.0);
                                 break;
                         }
                         case 'u': {
@@ -322,9 +350,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         val = argv[++argi];
                                 else
                                         val = "0";
-                                char* nullable end = NULL;
-                                long lv = strtol(val, &end, 10);
-                                if (!*val || (end && *end)) {
+                                intmax_t lv = 0;
+                                if (!sh_parse_int(val, 10, 0, INT_MAX, &lv)) {
                                         warnx_("read: %s: invalid file descriptor specification", val);
                                         bad = 1;
                                         lv = 0;
@@ -372,8 +399,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 const char* nullable tm = var_get_str(sh->scope, "TMOUT");
                 if (tm && *tm) {
                         double t = atof(tm);
-                        if (t > 0)
-                                timeout_ms = (int)(t * 1000);
+                        if (isfinite(t) && t > 0 && t <= (double)INT_MAX / 1000.0)
+                                timeout_ms = (int)(t * 1000.0);
                 }
         }
         if (fd < 0 || fcntl(fd, F_GETFD) < 0) {
@@ -398,6 +425,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         }
         bread_reader rd;
         reader_init(&rd, fd);
+        if (timeout_ms >= 0)
+                rd.deadline = mono_ms() + timeout_ms;
         if (prompt && input_is_tty && !edit) {
                 fputs(prompt, stderr);
                 fflush(stderr);
@@ -453,7 +482,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 } else if (!rl) {
                         eof = 1;
                 } else if (raw) {
-                        sb_puts(&line, rl);
+                        for (const char* nonnull p = rl; *p; p++)
+                                put_line_char(&line, *p);
                 } else {
                         for (const char* nonnull p = rl; *p; p++) {
                                 if (*p == '\\' && p[1]) {
@@ -461,7 +491,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                         sb_putc(&line, '\001');
                                         sb_putc(&line, *p);
                                 } else if (*p != '\\') {
-                                        sb_putc(&line, *p);
+                                        put_line_char(&line, *p);
                                 }
                         }
                 }
@@ -542,7 +572,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 if (escaped)
                                         sb_putc(&line, '\001');
                                 for (size_t k = 0; k < chn; k++)
-                                        sb_putc(&line, chbuf[k]);
+                                        put_line_char(&line, chbuf[k]);
                                 nread++;
                                 continue;
                         }
@@ -555,7 +585,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 nread++;
                                 continue;
                         }
-                        sb_putc(&line, c);
+                        put_line_char(&line, c);
                         nread++;
                         if (exact && nread >= maxchars)
                                 break;
@@ -597,7 +627,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 for (int i = 1; i < nnames; i++)
                         ast |= set_var_str(sh, argv[argi + i], "");
         } else if (nnames > 0 || arr) {
-                ast = assign_fields(sh, text, nnames, argv + argi, arr, exact);
+                ast = assign_fields(sh, text, nnames, argv + argi, arr, exact, raw);
         } else {
                 strip_escapes(text);
                 var* nullable rv = var_find(sh->scope, "REPLY");

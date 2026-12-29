@@ -183,16 +183,14 @@ static int evil_execute_unix_command(int count, int key)
         maybe_make_readline_line(vline ? vline : "");
         const char* nullable vpoint = var_get_str(sh->scope, "READLINE_POINT");
         if (vpoint) {
-                char* nullable end = NULL;
-                long v = strtol(vpoint, &end, 10);
-                if (end && end != vpoint && *end == '\0')
+                intmax_t v = 0;
+                if (sh_parse_int(vpoint, 10, INT_MIN, INT_MAX, &v))
                         rl_point = rl_byte_offset((int)v);
         }
         const char* nullable vmark = var_get_str(sh->scope, "READLINE_MARK");
         if (vmark) {
-                char* nullable end = NULL;
-                long v = strtol(vmark, &end, 10);
-                if (end && end != vmark && *end == '\0')
+                intmax_t v = 0;
+                if (sh_parse_int(vmark, 10, INT_MIN, INT_MAX, &v))
                         rl_mark = rl_byte_offset((int)v);
         }
         const char* nonnull names[] = {"READLINE_LINE", "READLINE_POINT", "READLINE_MARK",

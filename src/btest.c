@@ -39,13 +39,14 @@ static int t_unary(shell* nonnull sh, int* nonnull errp, const char* nonnull op,
                 return -1;
         char o = op[1];
         if (o == 't') {
-                char* nullable end = NULL;
-                long fd = strtol(arg, &end, 10);
-                if (!*arg || (end && *end)) {
+                intmax_t fd = 0;
+                if (!sh_parse_int(arg, 10, INTMAX_MIN, INTMAX_MAX, &fd)) {
                         warnx_("%s: integer expected", arg);
                         *errp = 1;
                         return 0;
                 }
+                if (fd < INT_MIN || fd > INT_MAX)
+                        return 0;
                 return isatty((int)fd) == 1;
         }
         return sh_file_test(o, arg);
@@ -108,7 +109,15 @@ static int t_prim(texpr* nonnull t)
                 return 0;
         if (!strcmp(t->argv[t->pos], "(")) {
                 t->pos++;
-                int v = t_or(t);
+                int v = 0;
+                if (t->depth >= 512) {
+                        t->err = 1;
+                        t->pos = t->argc;
+                        return 0;
+                }
+                t->depth++;
+                v = t_or(t);
+                t->depth--;
                 if (t->pos < t->argc && !strcmp(t->argv[t->pos], ")"))
                         t->pos++;
                 else
@@ -139,7 +148,15 @@ static int t_not(texpr* nonnull t)
 {
         if (t->pos < t->argc && !strcmp(t->argv[t->pos], "!")) {
                 t->pos++;
-                return !t_not(t);
+                if (t->depth >= 512) {
+                        t->err = 1;
+                        t->pos = t->argc;
+                        return 0;
+                }
+                t->depth++;
+                int v = !t_not(t);
+                t->depth--;
+                return v;
         }
         return t_prim(t);
 }
@@ -311,7 +328,7 @@ int bi_test(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 warnx_("%s: %s: binary operator expected", nm, av[1]);
                 return 2;
         }
-        texpr t = {sh, ac, av, 0, 0, nm};
+        texpr t = {sh, ac, av, 0, 0, nm, 0};
         int v = t_or(&t);
         if (t.err || t.pos != ac) {
                 if (t.err != 2) /* 2: already reported */

@@ -11,6 +11,8 @@ static inline arena* nullable sh_scratch_arena(shell* nonnull sh)
 }
 
 void shell_init(shell* nonnull sh, char* nullable* nonnull envp);
+/* detach signal handlers from SH before its stack frame goes away */
+void shell_shutdown(void);
 int exec_command(shell* nonnull sh, command* nullable c);
 int sh_exec_text(shell* nonnull sh, const char* nonnull text);
 /* run the input stack until LIMIT is the top source (NULL = empty).
@@ -81,7 +83,7 @@ job* nullable sh_job_by_number(const shell* nonnull sh, int n);
 int sh_job_number(const shell* nonnull sh, const job* nonnull target);
 /* full job spec: %N, %+, %-, %%, %?str, %str */
 job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec);
-void sh_throw(shell* nonnull sh, int kind, int code, int count) NORETURN;
+void sh_throw(shell* nonnull sh, int kind, int code, int count);
 int sh_job_bg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg(shell* nonnull sh, job* nonnull j);
 int sh_job_fg_run(shell* nonnull sh, job* nonnull j);

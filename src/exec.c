@@ -5,6 +5,7 @@
 #include "astcopy.h"
 #include "builtins.h"
 #include "cond.h"
+#include "evil_readline.h"
 #include "expand.h"
 #include "parser.h"
 #include "pattern.h"
@@ -46,6 +47,14 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
 static int procsub_mark(shell* nonnull sh);
 
 static void procsub_close(shell* nonnull sh, int mark);
+
+/* close an fd stored as text only when it is a valid non-negative integer */
+static void close_fd_text(const char* nullable s)
+{
+        intmax_t v = 0;
+        if (s && sh_parse_int(s, 10, 0, INT_MAX, &v))
+                close((int)v);
+}
 
 /* ================= traps ================= */
 
@@ -351,7 +360,7 @@ static int pending_wait_signal(shell* nonnull sh)
                 if (!sh->ts.signal_pending[sig] || sig == SIGCHLD)
                         continue;
                 const char* nullable tr = sh_get_trap(sh, sig);
-                if (tr && *tr && tr[0] != '-')
+                if (tr && *tr && strcmp(tr, "-"))
                         return sig;
         }
         return 0;
@@ -683,21 +692,17 @@ static void set_bash_command(shell* nonnull sh, const command* nullable c)
 
 static void sig_dirty_set(trap_state* nonnull ts, int sig, int dirty)
 {
-        if (sig <= 0 || sig >= SH_MAX_SIG)
+        if (sig <= 0 || sig > SH_MAX_SIG)
                 return;
-        if (dirty)
-                ts->sig_dirty |= 1ull << sig;
-        else
-                ts->sig_dirty &= ~(1ull << sig);
+        ts->sig_dirty[sig] = dirty ? 1 : 0;
 }
 
 static void reset_child_signals(shell* nonnull sh)
 {
         /* signals ignored via `trap \"\" SIG' stay ignored in subshells */
         struct sigaction sa;
-        for (size_t i = 0; i < sizeof(child_sigs) / sizeof(child_sigs[0]); i++) {
-                int sig = child_sigs[i];
-                if (!(sh->ts.sig_dirty & (1ull << sig)))
+        for (int sig = 1; sig <= SH_MAX_SIG; sig++) {
+                if (!sh->ts.sig_dirty[sig])
                         continue; /* already SIG_DFL: no syscall needed */
                 const char* nullable tr = sh_get_trap(sh, sig);
                 memset(&sa, 0, sizeof(sa));
@@ -747,15 +752,19 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
                 sh->js.nreaped = 0; /* inherited statuses are not ours either */
         }
         sh->nest.loop = 0;
+        sh->ts.exit_trap_armed = 0;
+        memset(sh->ts.exit_armed, 0, sizeof(sh->ts.exit_armed));
         sh->sess.job_control = 0; /* bash without_job_control in subshells */
         /* a forked child starts a fresh scratch-arena region: the parent's
          * checkpoint is meaningless here (never restore below it) */
         sh->ec.scratch_depth = 0;
         /* BASH_SUBSHELL counts the subshell nesting level */
         var* nonnull sv = hot_var_get(sh->globals, &hv_subshell, "BASH_SUBSHELL");
-        int lvl = sv->value ? atoi(sv->value) : 0;
+        intmax_t lvl = 0;
+        if (sv->value && (!sh_parse_int(sv->value, 10, INT_MIN, INT_MAX - 1, &lvl) || lvl < 0))
+                lvl = 0;
         char buf[32];
-        int n = snprintf(buf, sizeof(buf), "%d", lvl + 1);
+        int n = snprintf(buf, sizeof(buf), "%d", (int)lvl + 1);
         /* reuse the value buffer when the new level fits: no alloc per fork */
         if (sv->value && strlen(sv->value) >= (size_t)n) {
                 memcpy(sv->value, buf, (size_t)n + 1);
@@ -769,7 +778,7 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
 static int child_exit_trap(shell* nonnull sh, int st)
 {
         const char* nullable et = sh_get_trap(sh, TRAP_EXIT);
-        if (!et || !*et || et[0] == '-')
+        if (!et || !*et || !strcmp(et, "-"))
                 return st;
         sh->lc.status = st;
         exn_frame f2;
@@ -811,6 +820,10 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, c);
+                if (sh->xs.flow_kind != EXN_NONE) {
+                        st = sh->xs.flow_code;
+                        sh->xs.flow_kind = EXN_NONE;
+                }
         } else {
                 st = exn_status(sh);
         }
@@ -977,6 +990,10 @@ static void exec_command_vector(shell* nonnull sh, char* nullable* nonnull argv,
                 warnx_(": command not found");
                 _exit(127);
         }
+        if (sh->opts.restricted && strchr(cmd, '/')) {
+                warnx_("%s: restricted: cannot specify `/' in command names", cmd);
+                _exit(1);
+        }
         if (strchr(cmd, '/')) {
                 execve(cmd, argv, envp);
                 e = errno;
@@ -1082,6 +1099,10 @@ static int wait_fg_job(shell* nonnull sh, job* nonnull j)
 
 static int exec_external(shell* nonnull sh, char* nullable* nonnull argv)
 {
+        if (sh->opts.restricted && argv[0] && strchr(argv[0], '/')) {
+                warnx_("%s: restricted: cannot specify `/' in command names", argv[0]);
+                return 1;
+        }
         /* resolve through the hash table, filling it on a PATH hit */
         char* nullable resolved = NULL;
         if (argv[0] && argv[0][0] && !strchr(argv[0], '/')) {
@@ -1384,12 +1405,12 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                                         close(fd);
                                         return -1;
                                 }
-                                if (fd > 2)
+                                if (fd != 1 && fd != 2)
                                         close(fd);
                                 continue;
                         }
                         if (r->fd_var) {
-                                int nfd = fcntl(fd, F_DUPFD, 10);
+                                int nfd = fcntl(fd, F_DUPFD_CLOEXEC, 10);
                                 close(fd);
                                 if (nfd < 0)
                                         return -1;
@@ -1420,16 +1441,22 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                                 if (r->fd_var) {
                                         /* bash closes the fd but keeps the variable */
                                         char* nullable old = var_get_str(sh->scope, r->fd_var);
-                                        if (old && *old)
-                                                close(atoi(old));
+                                        close_fd_text(old);
                                 } else {
                                         save_fd(sv, target);
                                         close(target);
                                 }
                         } else if (name[0] && strspn(name, "0123456789") == strlen(name)) {
-                                int from = atoi(name);
+                                intmax_t fdv = 0;
+                                int from;
+                                if (!sh_parse_int(name, 10, 0, INT_MAX, &fdv)) {
+                                        warnx_("%s: bad file descriptor", name);
+                                        free(name);
+                                        return -1;
+                                }
+                                from = (int)fdv;
                                 if (r->fd_var) {
-                                        int nfd = fcntl(from, F_DUPFD, 10);
+                                        int nfd = fcntl(from, F_DUPFD_CLOEXEC, 10);
                                         if (nfd < 0) {
                                                 warnx_("%d: bad file descriptor", from);
                                                 free(name);
@@ -1464,7 +1491,7 @@ static int apply_redirects(shell* nonnull sh, redirect* nullable r, redir_save* 
                                         free(name);
                                         return -1;
                                 }
-                                if (ofd > 2)
+                                if (ofd != 1 && ofd != 2)
                                         close(ofd);
                         } else {
                                 warnx_("%s: ambiguous redirect", name);
@@ -2274,12 +2301,14 @@ static void args_frame_pop(shell* nonnull sh)
         if (!av || !(av->attrs & V_ARRAY))
                 return;
         char* nullable top = var_array_get(av, 0);
-        int count = top ? atoi(top) : 0;
+        intmax_t count = 0;
+        if (top && !sh_parse_int(top, 10, 0, INT_MAX, &count))
+                count = 0;
         arr_shift_left(av);
         var* nullable vv = var_find_raw(sh->scope, "BASH_ARGV");
         if (!vv || !(vv->attrs & V_ARRAY))
                 return;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < (int)count; i++)
                 arr_shift_left(vv);
 }
 
@@ -2329,9 +2358,10 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
 
         const char* nullable fnc = var_get_str(sh->scope, "FUNCNEST");
         if (fnc && *fnc) {
-                long lim = strtol(fnc, NULL, 10);
-                if (lim > 0 && sh->cf.func_depth >= lim) {
-                        warnx_("%s: maximum function nesting level exceeded (%ld)",
+                intmax_t lim = 0;
+                if (sh_parse_int(fnc, 10, 1, INT_MAX, &lim) &&
+                    sh->cf.func_depth >= lim) {
+                        warnx_("%s: maximum function nesting level exceeded (%jd)",
                                fn->name, lim);
                         sh_throw(sh, EXN_FATAL, 1, 0);
                 }
@@ -2402,6 +2432,10 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         sh->cf.main_frames = 1;
                 }
                 st = exec_command(sh, fb->cmd);
+                if (sh->xs.flow_kind == EXN_RETURN) {
+                        st = sh->xs.flow_code;
+                        sh->xs.flow_kind = EXN_NONE; /* returned from this function */
+                }
         } else {
                 exn_unwind(sh, &f);
                 fsaved = 0;
@@ -2446,7 +2480,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         /* RETURN only runs in the scope where it was set (or with -T),
          * and never recursively from inside a trap action */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
-        if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
+        if (rt && *rt && strcmp(rt, "-") && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
              sh->opts.functrace || sh->shopts.extdebug)) {
                 sh->ts.in_trap = 1;
@@ -2468,16 +2502,40 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         return st;
 }
 
-/* when an EXIT trap exists, catch fatal signals so it can run first */
+/* when an EXIT trap exists, catch fatal signals so it can run first.
+ * Only take over signals still at SIG_DFL, and restore only those. */
 static void arm_exit_trap_signals(shell* nonnull sh, int arm)
 {
         struct sigaction sa;
-        memset(&sa, 0, sizeof(sa));
-        sa.sa_handler = arm ? trap_handler : SIG_DFL;
         sigemptyset(&sa.sa_mask);
         for (size_t i = 0; i < sizeof(fatal_sigs) / sizeof(fatal_sigs[0]); i++) {
-                sigaction(fatal_sigs[i], &sa, NULL);
-                sig_dirty_set(&sh->ts, fatal_sigs[i], arm);
+                int sig = fatal_sigs[i];
+                if (arm) {
+                        struct sigaction cur;
+                        if (sh->ts.exit_armed[sig] || sigaction(sig, NULL, &cur) != 0)
+                                continue;
+                        if (cur.sa_handler != SIG_DFL)
+                                continue;
+                        memset(&sa, 0, sizeof(sa));
+                        sa.sa_handler = trap_handler;
+                        sigaction(sig, &sa, NULL);
+                        sh->ts.exit_armed[sig] = 1;
+                        sig_dirty_set(&sh->ts, sig, 1);
+                } else {
+                        if (!sh->ts.exit_armed[sig])
+                                continue;
+                        sh->ts.exit_armed[sig] = 0;
+                        const char* nullable tr = sh_get_trap(sh, sig);
+                        if (tr && *tr && strcmp(tr, "-"))
+                                continue; /* an explicit trap owns it now */
+                        struct sigaction cur;
+                        if (sigaction(sig, NULL, &cur) == 0 && cur.sa_handler == trap_handler) {
+                                memset(&sa, 0, sizeof(sa));
+                                sa.sa_handler = SIG_DFL;
+                                sigaction(sig, &sa, NULL);
+                                sig_dirty_set(&sh->ts, sig, 0);
+                        }
+                }
         }
         sh->ts.exit_trap_armed = arm;
 }
@@ -2522,10 +2580,10 @@ static void install_signal_trap(shell* nonnull sh, int sig, const char* nullable
 {
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
-        if (!action || !*action) {
-                sa.sa_handler = SIG_IGN;
-        } else if (action[0] == '-') {
+        if (!action || !strcmp(action, "-")) {
                 sa.sa_handler = SIG_DFL;
+        } else if (!*action) {
+                sa.sa_handler = SIG_IGN;
         } else {
                 sa.sa_handler = trap_handler;
                 /* no SA_RESTART: blocking reads must be interruptible so the
@@ -2552,7 +2610,7 @@ static void run_err_trap(shell* nonnull sh)
         if (sh->cf.func_depth != err_depth && !sh->opts.errtrace)
                 return;
         const char* nullable action = sh_get_trap(sh, TRAP_ERR);
-        if (!action || !*action || action[0] == '-')
+        if (!action || !*action || !strcmp(action, "-"))
                 return;
         int save = sh->lc.status;
         int save_ignore = sh->xs.errexit_ignore;
@@ -2657,7 +2715,7 @@ static int run_command_argv(shell* nonnull sh, int argc, char* nullable* nonnull
 static int run_debug_trap(shell* nonnull sh, int line)
 {
         const char* nullable action = sh_get_trap(sh, TRAP_DEBUG);
-        if (!action || !*action || action[0] == '-' || sh->ts.in_trap)
+        if (!action || !*action || !strcmp(action, "-") || sh->ts.in_trap)
                 return 0;
         if (!sh_debug_trap_active(sh))
                 return 0;
@@ -2885,6 +2943,8 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                 } else {
                         st = exec_command(sh, c->u.pipeline.cmds[0]);
                 }
+                if (sh->xs.flow_kind != EXN_NONE)
+                        return sh->xs.flow_code;
                 set_pipestatus(sh, &st, 1);
                 return negate ? !st : st;
         }
@@ -2919,9 +2979,11 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                                 prev_read = -1;
                                 saved = 1;
                         }
+                        if (saved)
+                                save_stack_push(&sv);
                         last_here = exec_command(sh, c->u.pipeline.cmds[i]);
                         if (saved)
-                                restore_fds(&sv);
+                                save_stack_restore(&sv);
                         pids[i] = 0;
                         continue;
                 }
@@ -3026,6 +3088,8 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
         set_pipestatus(sh, sts, n);
         free(sts);
         free(pids);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         if (negate)
                 st = !st;
         return st;
@@ -3076,6 +3140,8 @@ static int exec_cond(shell* nonnull sh, command* nonnull c)
 static int exec_if(shell* nonnull sh, command* nonnull c)
 {
         int st = exec_cond(sh, c->u.if_cmd.cond);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         if (st == 0)
                 return exec_command(sh, c->u.if_cmd.then_part);
         if (c->u.if_cmd.else_part)
@@ -3131,6 +3197,23 @@ static int run_loop_body(shell* nonnull sh, command* nonnull body, int* nonnull 
         sh->xs.exn_kind = EXN_NONE; /* break/continue fully handled here */
         sh->xs.errexit_ignore = save_ei;
         sh->xs.exn = f.prev;
+        if (sh->xs.flow_kind == EXN_BREAK || sh->xs.flow_kind == EXN_CONTINUE) {
+                int kind = sh->xs.flow_kind;
+                int code = sh->xs.flow_code;
+                int count = --sh->xs.flow_count;
+                if (count > 0 && sh->nest.loop > 1) {
+                        /* leave pending for the enclosing loop level */
+                } else {
+                        sh->xs.flow_kind = EXN_NONE;
+                        sh->xs.flow_count = 0;
+                        if (kind == EXN_BREAK) {
+                                *st = code;
+                                res = 1;
+                        } else {
+                                res = 2;
+                        }
+                }
+        }
         if (scratch)
                 scratch_restore(sh, scratch_cp);
         return res;
@@ -3154,6 +3237,8 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                  * there too (bash increments loop_level for the test) */
                 int cs = 0;
                 int lr = run_loop_cmd(sh, c->u.loop.cond, &cs, 1);
+                if (sh->xs.flow_kind != EXN_NONE)
+                        return sh->xs.flow_code;
                 if (lr == 1)
                         break;
                 if (until ? (cs == 0) : (cs != 0))
@@ -3163,6 +3248,8 @@ static int exec_loop(shell* nonnull sh, command* nonnull c, int until)
                 if (!c->u.loop.body)
                         continue;
                 lr = run_loop_cmd(sh, c->u.loop.body, &st, 0);
+                if (sh->xs.flow_kind != EXN_NONE)
+                        return sh->xs.flow_code;
                 if (lr == 1)
                         break;
         }
@@ -3184,9 +3271,9 @@ static void select_print_menu(shell* nonnull sh, strvec* nonnull words)
         int COLS = 80;
         const char* nullable cs = var_get_str(sh->scope, "COLUMNS");
         if (cs && *cs) {
-                int v = atoi(cs);
-                if (v > 0)
-                        COLS = v;
+                intmax_t v = 0;
+                if (sh_parse_int(cs, 10, 1, INT_MAX, &v))
+                        COLS = (int)v;
         }
         size_t list_len = words->len;
         int indices_len = number_len(list_len);
@@ -3281,6 +3368,8 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         }
                         if (c->u.for_cmd.body) {
                                 int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
+                                if (sh->xs.flow_kind != EXN_NONE)
+                                        return sh->xs.flow_code;
                                 if (brk == 1)
                                         break;
                         }
@@ -3306,8 +3395,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 for (word_list* nullable w = c->u.for_cmd.words; w; w = w->next)
                         expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
         } else {
-                for (int i = 0; i < sh->cf.argc; i++)
-                        sv_push(&words, xstrdup(sh->cf.argv[i]));
+                for (int i = 0; i < sh->cf.argc; i++) {
+                        const char* nonnull av = sh->cf.argv[i] ? sh->cf.argv[i] : "";
+                        sv_push(&words, words.a ? arena_strdup(words.a, av) : xstrdup(av));
+                }
         }
         if (sh_var_noassign(sh, c->u.for_cmd.var)) {
                 sv_free(&words);
@@ -3359,7 +3450,8 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                 continue; /* empty reply reprints the menu */
                         }
                         menu = 0;
-                        long sel = strtol(line, NULL, 10);
+                        intmax_t sel = 0;
+                        int sel_ok = sh_parse_int(line, 10, INT_MIN, INT_MAX, &sel);
                         free(line);
                         var* nonnull lv = var_set(sh->scope, c->u.for_cmd.var);
                         if (lv->attrs & V_READONLY) {
@@ -3368,7 +3460,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                                 break;
                         }
                         free(lv->value);
-                        lv->value = (sel >= 1 && (size_t)sel <= words.len)
+                        lv->value = (sel_ok && sel >= 1 && (size_t)sel <= words.len)
                                         ? xstrdup(words.v[sel - 1])
                                         : xstrdup("");
                         if (lv->name[0] == 'L')
@@ -3376,6 +3468,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         if (!c->u.for_cmd.body)
                                 continue;
                         int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
+                        if (sh->xs.flow_kind != EXN_NONE) {
+                                sv_free(&words);
+                                return sh->xs.flow_code;
+                        }
                         if (brk == 1)
                                 break;
                 }
@@ -3402,6 +3498,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 if (!c->u.for_cmd.body)
                         continue;
                 int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
+                if (sh->xs.flow_kind != EXN_NONE) {
+                        sv_free(&words);
+                        return sh->xs.flow_code;
+                }
                 if (brk == 1)
                         break;
         }
@@ -3436,16 +3536,19 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                                 char* nonnull pat = expand_pattern_word(sh, pw->w, &q);
                                 char* nullable pat_l = NULL;
                                 char* nullable subj_l = NULL;
+                                unsigned char* nullable q_l = NULL;
                                 const char* nonnull pat_use = pat;
                                 const char* nonnull subj_use = subject;
                                 if (sh->shopts.nocasematch) {
                                         pat_l = str_tolower_dup(pat);
                                         subj_l = str_tolower_dup(subject);
+                                        q_l = sh_lower_qmask(pat, q, pat_l);
                                         pat_use = pat_l;
                                         subj_use = subj_l;
                                 }
-                                int m = sh->shopts.extglob ? sh_match_extglob(pat_use, q, subj_use)
-                                                           : sh_match(pat_use, q, subj_use);
+                                int m = sh->shopts.extglob
+                                            ? sh_match_extglob(pat_use, q_l ? q_l : q, subj_use)
+                                            : sh_match(pat_use, q_l ? q_l : q, subj_use);
 #if EVIL_ENABLE_DEBUG
                                 if (sh->dbg.case_trace && !strcmp(subject, "arch"))
                                         fprintf(stderr, "CASE pat=[%s] subj=[%s] m=%d executing=%d\n",
@@ -3453,6 +3556,7 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
 #endif
                                 free(pat);
                                 free(q);
+                                free(q_l);
                                 free(pat_l);
                                 free(subj_l);
                                 if (m) {
@@ -3465,6 +3569,8 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
                         continue;
                 if (cl->body)
                         st = exec_command(sh, cl->body);
+                if (sh->xs.flow_kind != EXN_NONE)
+                        break;
                 if (cl->term == 0) {
                         break;
                 } else if (cl->term == 1) {
@@ -3475,6 +3581,8 @@ static int exec_case(shell* nonnull sh, command* nonnull c)
         }
         sv_free(&wv);
         free(subject_s);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         return st;
 }
 
@@ -3575,10 +3683,14 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
                 job_pgid_set(sh, 0, 0, 1);
                 close(to_child[1]);
                 close(from_child[0]);
-                dup2(to_child[0], 0);
-                dup2(from_child[1], 1);
-                close(to_child[0]);
-                close(from_child[1]);
+                if (to_child[0] != 0) {
+                        dup2(to_child[0], 0);
+                        close(to_child[0]);
+                }
+                if (from_child[1] != 1) {
+                        dup2(from_child[1], 1);
+                        close(from_child[1]);
+                }
                 sh->sess.async_child = 1;
                 if (sh->sess.job_control)
                         sh->sess.job_pgid = getpgrp();
@@ -3637,6 +3749,9 @@ static int exec_coproc(shell* nonnull sh, command* nonnull c)
         job_add(sh, &pid, 1, pid, ctxt, NULL, 0);
         free(ctxt);
         sh->js.jobs->coproc_name = xstrdup(c->u.coproc.name);
+        sh->js.jobs->coproc_fds[0] = rfd;
+        sh->js.jobs->coproc_fds[1] = wfd;
+        sh->js.jobs->ncoproc_fds = 2;
         sh->lc.bg_pid = pid;
         return 0;
 }
@@ -3781,6 +3896,8 @@ static int exec_time(shell* nonnull sh, command* nonnull c)
         timeval_sub(&u1, &u0);
         timeval_sub(&s1, &s0);
         print_times(sh, c->u.time_cmd.posix, &t1, &u1, &s1);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         return st;
 }
 
@@ -3929,9 +4046,8 @@ static void xtrace_emit(shell* nonnull sh, const strbuf* nonnull b)
         int fd = 2;
         const char* nullable xfd = var_get_str(sh->scope, "BASH_XTRACEFD");
         if (xfd && *xfd) {
-                char* nullable end = NULL;
-                long n = strtol(xfd, &end, 10);
-                if (end && *end == '\0' && n >= 0 && n <= INT_MAX && fcntl((int)n, F_GETFD) >= 0)
+                intmax_t n = 0;
+                if (sh_parse_int(xfd, 10, 0, INT_MAX, &n) && fcntl((int)n, F_GETFD) >= 0)
                         fd = (int)n;
         }
         fflush(stdout);
@@ -3992,6 +4108,8 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
         if (saved)
                 save_stack_restore(&sv);
         procsub_close(sh, pmark);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         if (err)
                 return 1; /* (( )) errors are not fatal (bash) */
         return v == 0 ? 1 : 0;
@@ -4032,6 +4150,8 @@ static int exec_cond_cmd(shell* nonnull sh, command* nonnull c)
         if (saved)
                 save_stack_restore(&sv);
         procsub_close(sh, pmark);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         if (r == -2)
                 sh_error(sh, 2, "syntax error in conditional expression");
         if (r == 2)
@@ -4060,6 +4180,8 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                                 } else {
                                         st = exec_command(sh, c->u.andor.cmds[i]);
                                 }
+                                if (sh->xs.flow_kind != EXN_NONE)
+                                        return sh->xs.flow_code;
                         }
                         skip = 0;
                         if (i + 1 < n) {
@@ -4082,6 +4204,8 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                                 st = exec_list_resume(sh, c->u.list.cmds[i]);
                         else
                                 st = exec_command(sh, c->u.list.cmds[i]);
+                        if (sh->xs.flow_kind != EXN_NONE)
+                                return sh->xs.flow_code;
                 }
                 return st;
         }
@@ -4100,10 +4224,12 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                 return wait_for_pid(sh, pid);
         }
         case CMD_GROUP: {
+                int pmark = procsub_mark(sh);
                 if (c->redirs) {
                         redir_save sv = {0};
                         if (apply_redirects(sh, c->redirs, &sv) < 0) {
                                 restore_fds(&sv);
+                                procsub_close(sh, pmark);
                                 /* no inner command ran: report the ERR trap,
                                  * with bash's stale line number */
                                 int save = sh->ps.current_line;
@@ -4121,9 +4247,12 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                         save_stack_push(&sv);
                         int st = exec_command(sh, c->u.group.sub);
                         save_stack_restore(&sv);
+                        procsub_close(sh, pmark);
                         return st;
                 }
-                return exec_command(sh, c->u.group.sub);
+                int st = exec_command(sh, c->u.group.sub);
+                procsub_close(sh, pmark);
+                return st;
         }
         case CMD_IF:
         case CMD_WHILE:
@@ -4143,6 +4272,8 @@ static int exec_node_inner(shell* nonnull sh, command* nonnull c)
                 sh->xs.errexit_ignore++;
                 int st = exec_command(sh, c->u.negate.cmd);
                 sh->xs.errexit_ignore--;
+                if (sh->xs.flow_kind != EXN_NONE)
+                        return sh->xs.flow_code;
                 return !st;
         }
         case CMD_TIME:
@@ -4200,6 +4331,10 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
         set_bash_command(sh, c);
         if (sh->ts.ntrap_entries) {
                 int dbgst = run_debug_trap(sh, c->line);
+                if (sh->xs.flow_kind != EXN_NONE) {
+                        procsub_close(sh, pmark);
+                        return sh->xs.flow_code;
+                }
                 if (sh->shopts.extdebug && dbgst != 0) {
                         procsub_close(sh, pmark);
                         return dbgst;
@@ -4504,6 +4639,8 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                 free_array_items(arrays);
         if (sh->ec.procsub_n > pmark)
                 procsub_close(sh, pmark);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         return st;
 }
 
@@ -4522,8 +4659,10 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
         }
         if (pid == 0) {
                 close(fds[0]);
-                dup2(fds[1], 1);
-                close(fds[1]);
+                if (fds[1] != 1) {
+                        dup2(fds[1], 1);
+                        close(fds[1]);
+                }
                 if (!sh->shopts.inherit_errexit)
                         sh->opts.errexit = 0;
                 sh->sess.subshell++;
@@ -4533,10 +4672,15 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
                 exn_frame f;
                 exn_push_child(sh, &f);
                 int st = 0;
-                if (setjmp(f.jb) == 0)
+                if (setjmp(f.jb) == 0) {
                         st = exec_command(sh, ast);
-                else
+                        if (sh->xs.flow_kind != EXN_NONE) {
+                                st = sh->xs.flow_code;
+                                sh->xs.flow_kind = EXN_NONE;
+                        }
+                } else {
                         st = exn_status(sh);
+                }
                 st = child_exit_trap(sh, st);
                 fflush(NULL);
                 _exit(st & 0xff);
@@ -4608,15 +4752,21 @@ static int run_ast_stdout(shell* nonnull sh, command* nonnull ast, char* nullabl
 {
         fflush(NULL);
         FILE* nullable tf = tmpfile();
-        int fd = tf ? fileno(tf) : -1;
+        int fd = -1;
+        if (tf) {
+                int tfd = fileno(tf);
+                if (tfd >= 0)
+                        fd = fcntl(tfd, F_DUPFD_CLOEXEC, 10);
+                fclose(tf);
+        }
         int saved = fd >= 0 ? fcntl(1, F_DUPFD_CLOEXEC, 10) : -1;
         int saved_errno = errno;
         if (fd < 0 || (saved < 0 && saved_errno != EBADF) || dup2(fd, 1) < 0) {
                 warnx_("cannot capture standard output: %s", strerror(errno));
                 if (saved >= 0)
                         close(saved);
-                if (tf)
-                        fclose(tf);
+                if (fd >= 0)
+                        close(fd);
                 *out = xstrdup("");
                 sh->lc.subst = 1;
                 return 1;
@@ -4631,6 +4781,10 @@ static int run_ast_stdout(shell* nonnull sh, command* nonnull ast, char* nullabl
         int st = 0;
         if (setjmp(f.jb) == 0) {
                 st = exec_command(sh, ast);
+                if (sh->xs.flow_kind == EXN_RETURN) {
+                        st = sh->xs.flow_code;
+                        sh->xs.flow_kind = EXN_NONE;
+                }
                 sh->nest.funsub--;
                 fflush(NULL);
                 if (saved >= 0) {
@@ -4647,6 +4801,7 @@ static int run_ast_stdout(shell* nonnull sh, command* nonnull ast, char* nullabl
                 if (sh->xs.exn_kind == EXN_EXIT) {
                         /* bash leaves stdout captured while the EXIT trap runs;
                          * the process is leaving anyway */
+                        close(fd);
                         rethrow(sh);
                 }
                 fflush(NULL);
@@ -4661,13 +4816,14 @@ static int run_ast_stdout(shell* nonnull sh, command* nonnull ast, char* nullabl
                         st = sh->xs.exn_code;
                         sh->xs.exn_kind = EXN_NONE; /* handled by this frame */
                 } else {
+                        close(fd);
                         rethrow(sh);
                 }
         }
         if (lseek(fd, 0, SEEK_SET) < 0)
                 warnx_("capture: %s", strerror(errno));
         *out = read_captured_output(fd);
-        fclose(tf);
+        close(fd);
         sh->lc.subst = st;
         return st;
 }
@@ -4686,6 +4842,10 @@ static int run_ast_capture(shell* nonnull sh, command* nonnull ast, int valsub,
                 rv->value = NULL;
         }
         int st = exec_command(sh, ast);
+        if (sh->xs.flow_kind == EXN_RETURN) {
+                st = sh->xs.flow_code;
+                sh->xs.flow_kind = EXN_NONE;
+        }
         const char* nullable rep = var_get_str(sh->scope, "REPLY");
         *out = xstrdup(rep ? rep : "");
         /* restore REPLY */
@@ -4718,11 +4878,11 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                 return -1;
         }
         if (pid == 0) {
-                if (in_fd >= 0) {
+                if (in_fd >= 0 && in_fd != 0) {
                         dup2(in_fd, 0);
                         close(in_fd);
                 }
-                if (out_fd >= 0) {
+                if (out_fd >= 0 && out_fd != 1) {
                         dup2(out_fd, 1);
                         close(out_fd);
                 }
@@ -4739,10 +4899,15 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                 exn_frame f;
                 exn_push_child(sh, &f);
                 int st = 0;
-                if (setjmp(f.jb) == 0)
+                if (setjmp(f.jb) == 0) {
                         st = exec_command(sh, ast);
-                else
+                        if (sh->xs.flow_kind != EXN_NONE) {
+                                st = sh->xs.flow_code;
+                                sh->xs.flow_kind = EXN_NONE;
+                        }
+                } else {
                         st = exn_status(sh);
+                }
                 st = child_exit_trap(sh, st);
                 fflush(NULL);
                 _exit(st & 0xff);
@@ -4763,9 +4928,8 @@ static int nest_limit(shell* nonnull sh)
         const char* nullable v = var_get_str(sh->scope, "EVIL_NEST_MAX");
         if (!v || !*v)
                 return 5000;
-        char* nullable end = NULL;
-        long n = strtol(v, &end, 10);
-        if (end == v || (end && *end) || n <= 0 || n > 1000000)
+        intmax_t n = 0;
+        if (!sh_parse_int(v, 10, 1, 1000000, &n))
                 return 5000;
         return (int)n;
 }
@@ -4856,7 +5020,8 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                 st = exec_list_resume(sh, c);
                                 /* an alias may inject several commands: keep
                                  * reading from the same (rewritten) input */
-                                if (!parser_alias_pending(&q))
+                                if (sh->xs.flow_kind != EXN_NONE ||
+                                    !parser_alias_pending(&q))
                                         break;
                         }
                         free(subs.v); /* only needed while parsing/compiling */
@@ -4867,6 +5032,8 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                         line++;
                         pos += used;
                         if (sh->opts.onecmd && sh->ps.script_mode)
+                                break;
+                        if (sh->xs.flow_kind != EXN_NONE)
                                 break;
                 }
         } else {
@@ -5036,7 +5203,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                         sh->ps.current_line = *line;
                         st = exec_list_resume(sh, c);
                         *ran = 1;
-                        if (!parser_alias_pending(&q)) {
+                        if (!parser_alias_pending(&q) || sh->xs.flow_kind != EXN_NONE) {
                                 count_unit_lines(&q, pi, *pos, used, line);
                                 *pos += used;
                                 break;
@@ -5091,11 +5258,19 @@ shell* nullable sh_current(void)
 
 void sh_throw(shell* nonnull sh, int kind, int code, int count)
 {
+        if (kind == EXN_RETURN || kind == EXN_BREAK || kind == EXN_CONTINUE) {
+                sh->xs.flow_kind = kind;
+                sh->xs.flow_code = code;
+                sh->xs.flow_count = count;
+                return;
+        }
         sh->xs.exn_kind = kind;
         sh->xs.exn_code = code;
         sh->xs.exn_count = count;
-        if (!sh->xs.exn)
+        if (!sh->xs.exn) {
+                evil_readline_restore_terminal();
                 exit(kind == EXN_EXIT ? code : (code ? code : 1));
+        }
         longjmp(sh->xs.exn->jb, 1);
 }
 
@@ -5109,6 +5284,7 @@ void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
         va_end(ap);
         fputc('\n', stderr);
         sh_throw(sh, EXN_FATAL, status, 0);
+        __builtin_unreachable();
 }
 
 void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
@@ -5121,6 +5297,7 @@ void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...
         va_end(ap);
         fputc('\n', stderr);
         sh_throw(sh, EXN_EXPAND, status, 0);
+        __builtin_unreachable();
 }
 
 void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...)
@@ -5133,6 +5310,7 @@ void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...)
         va_end(ap);
         fputc('\n', stderr);
         sh_throw(sh, EXN_ARITH, 1, 0);
+        __builtin_unreachable();
 }
 
 int sh_random_next(shell* nonnull sh)
@@ -5391,8 +5569,12 @@ job* nullable sh_job_by_spec(const shell* nonnull sh, const char* nonnull spec)
                                 return j;
                 return NULL;
         }
-        if (isdigit((unsigned char)*spec))
-                return sh_job_by_number(sh, atoi(spec));
+        if (isdigit((unsigned char)*spec)) {
+                intmax_t n = 0;
+                if (!sh_parse_int(spec, 10, 0, INT_MAX, &n))
+                        return NULL;
+                return sh_job_by_number(sh, (int)n);
+        }
         for (job* nullable j = sh->js.jobs; j; j = j->next)
                 if (j->cmd && !strncmp(j->cmd, spec, strlen(spec)))
                         return j;
@@ -5591,6 +5773,13 @@ void sh_job_hangup_all(shell* nonnull sh)
 
 void sh_job_init_control(shell* nonnull sh)
 {
+        if (sh->sess.interactive) {
+                static const int ign[] = {SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN};
+                for (size_t i = 0; i < sizeof(ign) / sizeof(ign[0]); i++) {
+                        signal(ign[i], SIG_IGN);
+                        sig_dirty_set(&sh->ts, ign[i], 1);
+                }
+        }
         if (!sh->sess.interactive || !sh->opts.monitor) {
                 sh->sess.job_control = 0;
                 return;
@@ -5848,6 +6037,8 @@ void sh_args_init(shell* nonnull sh)
 
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
 {
+        if (action && !strcmp(action, "-"))
+                action = NULL;
         if (sig < TRAP_RETURN || sig > SH_MAX_SIG) {
                 warnx_("trap: %d: invalid signal number", sig);
                 return;
@@ -5887,7 +6078,7 @@ void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action)
         if (sig > 0)
                 install_signal_trap(sh, sig, action);
         if (sig == TRAP_EXIT)
-                arm_exit_trap_signals(sh, action && *action && action[0] != '-');
+                arm_exit_trap_signals(sh, action && *action && strcmp(action, "-"));
 }
 
 /* whether DEBUG trap executes in the current frame (bash semantics) */
@@ -5938,10 +6129,10 @@ void sh_run_pending_traps(shell* nonnull sh)
                         continue;
                 sh->ts.signal_pending[sig] = 0;
                 const char* nullable action = sh_get_trap(sh, sig);
-                if (!action || !*action || action[0] == '-') {
+                if (!action || !*action || !strcmp(action, "-")) {
                         if (sig == SIGCHLD)
                                 continue; /* drives reaping, never terminates */
-                        if (sh->ts.exit_trap_armed && (!action || action[0] == '-')) {
+                        if (sh->ts.exit_trap_armed && (!action || !strcmp(action, "-"))) {
                                 sh_run_exit_trap(sh);
                                 /* re-raise with the default action */
                                 struct sigaction sa;
@@ -5959,6 +6150,8 @@ void sh_run_pending_traps(shell* nonnull sh)
                         continue;
                 }
                 run_trap_text(sh, action);
+                if (sh->xs.flow_kind != EXN_NONE)
+                        break;
         }
         sh->ts.in_trap = 0;
 }
@@ -5966,7 +6159,7 @@ void sh_run_pending_traps(shell* nonnull sh)
 void sh_run_exit_trap(shell* nonnull sh)
 {
         const char* nullable action = sh_get_trap(sh, TRAP_EXIT);
-        if (!action || !*action || action[0] == '-')
+        if (!action || !*action || !strcmp(action, "-"))
                 return;
         char* nonnull copy = xstrdup(action);
         sh_set_trap(sh, TRAP_EXIT, NULL);
@@ -5975,9 +6168,16 @@ void sh_run_exit_trap(shell* nonnull sh)
         sh->ts.in_exit_trap = 1;
         sh->ts.exit_trap_status = sh->lc.status;
         run_trap_text(sh, copy);
+        sh->xs.flow_kind = EXN_NONE;
+        sh->xs.flow_count = 0;
         sh->ts.in_exit_trap = save_in;
         sh->ts.exit_trap_status = save_st;
         free(copy);
+}
+
+void shell_shutdown(void)
+{
+        g_sig_shell = NULL;
 }
 
 int sh_run_argv(shell* nonnull sh, int argc, char* nullable* nonnull argv, int bypass_functions)
@@ -6002,14 +6202,12 @@ void sh_coproc_reap(shell* nonnull sh, job* nonnull j)
 {
         if (!j || !j->coproc_name)
                 return;
+        for (int i = 0; i < j->ncoproc_fds; i++)
+                if (j->coproc_fds[i] >= 0)
+                        close(j->coproc_fds[i]);
+        j->ncoproc_fds = 0;
         var* nullable v = var_find_raw(sh->scope, j->coproc_name);
         if (v && (v->attrs & V_ARRAY)) {
-                var_array_iter it;
-                intmax_t ai;
-                char* nonnull av;
-                var_array_iter_init(&it, v);
-                while (var_array_iter_next(&it, &ai, &av))
-                        close(atoi(av));
                 var_clear(v);
                 v->attrs = 0;
         }
@@ -6024,6 +6222,8 @@ void sh_coproc_reap(shell* nonnull sh, job* nonnull j)
 
 int exec_command(shell* nonnull sh, command* nullable c)
 {
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         if (!c)
                 return 0;
         if (sh->ts.sigchld || sh->js.qhead != sh->js.qtail || sh->js.procs)
@@ -6067,6 +6267,8 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 arena_restore(&sh->ec.xf_arena, xf_cp);
         }
         sh->xs.exn = f.prev;
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         int check = c->type != CMD_ANDOR && c->type != CMD_LIST &&
                     c->type != CMD_NEGATE;
         if (c->type == CMD_PIPELINE && c->u.pipeline.negate)
@@ -6092,12 +6294,17 @@ int exec_command(shell* nonnull sh, command* nullable c)
                 /* the ERR trap sees this command's line, not the line of
                  * the last command executed inside it (bash) */
                 sh->ps.current_line = c->line;
-                if (err_check && !sh->ts.in_err_trap)
+                if (err_check && !sh->ts.in_err_trap) {
                         run_err_trap(sh);
+                        if (sh->xs.flow_kind != EXN_NONE)
+                                return sh->xs.flow_code;
+                }
                 if (sh->opts.errexit && sh->xs.exn)
                         sh_throw(sh, EXN_ERREXIT, st, 0);
         }
         sh_run_pending_traps(sh);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         sh->ps.last_cmd_line = c->line;
         return st;
 }
@@ -6155,11 +6362,15 @@ int sh_run_input(shell* nonnull sh, const input_source* nullable limit)
         int input_is_fd = sh->ps.input && sh->ps.input != limit && sh->ps.input->kind == INPUT_FD;
         size_t pos = 0;
         for (;;) {
+                if (sh->xs.flow_kind != EXN_NONE)
+                        break;
                 int end = 0;
                 int ran = 0;
                 int st = reader_unit(sh, &pi, &pos, &line, &end, &ran);
                 if (ran)
                         status = st;
+                if (sh->xs.flow_kind != EXN_NONE)
+                        break;
                 /* an expansion error discards the current top-level command
                  * and the reader continues with the next one, but only when
                  * reading a real file: for eval, -c or trap text it aborts
@@ -6262,6 +6473,10 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         sh->ps.current_line = save_line;
         sh->sess.xtrace_level--;
         sh->cf.source_depth--;
+        if (sh->xs.flow_kind == EXN_RETURN) {
+                st = sh->xs.flow_code;
+                sh->xs.flow_kind = EXN_NONE; /* return only leaves the sourced file */
+        }
         if (sh->xs.exn_kind == EXN_RETURN) {
                 st = sh->xs.exn_code;
                 sh->xs.exn_kind = EXN_NONE; /* return only leaves the sourced file */
@@ -6285,7 +6500,7 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc, char* nulla
         args_frame_pop(sh);
         /* RETURN trap after a sourced file, when in scope (bash) */
         const char* nullable rt = sh_get_trap(sh, TRAP_RETURN);
-        if (rt && *rt && *rt != '-' && !sh->ts.in_trap &&
+        if (rt && *rt && strcmp(rt, "-") && !sh->ts.in_trap &&
             (sh_trap_set_depth(sh, TRAP_RETURN) == sh->cf.func_depth ||
              sh->opts.functrace || sh->shopts.extdebug)) {
                 sh->ts.in_trap = 1;
@@ -6529,11 +6744,17 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 free(gs);
         }
         var* nullable shlvl = var_find(sh->globals, "SHLVL");
-        int lvl = shlvl && shlvl->value ? atoi(shlvl->value) + 1 : 1;
+        intmax_t oldlvl = 0;
+        if (shlvl && shlvl->value &&
+            sh_parse_int(shlvl->value, 10, INT_MIN, INT_MAX - 1, &oldlvl) &&
+            oldlvl >= 0)
+                oldlvl++;
+        else
+                oldlvl = 1;
         shlvl = var_set(sh->globals, "SHLVL");
         free(shlvl->value);
         shlvl->value = xmalloc(16);
-        snprintf(shlvl->value, 16, "%d", lvl);
+        snprintf(shlvl->value, 16, "%d", (int)oldlvl);
         shlvl->attrs |= V_EXPORT;
         if (!var_find(sh->globals, "PATH")) {
                 var* nonnull v = var_set(sh->globals, "PATH");

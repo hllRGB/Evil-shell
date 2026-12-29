@@ -562,7 +562,7 @@ static int decl_functions(shell* nonnull sh, int argc, char* nullable* nonnull a
                                 continue;
                         sv_push(&names, xstrdup(f->name));
                 }
-                qsort(names.v, names.len, sizeof(char*), cmp_name);
+                sh_qsort(names.v, names.len, sizeof(char*), cmp_name);
                 for (size_t i = 0; i < names.len; i++) {
                         func_entry* nullable f = sh_find_function(sh, names.v[i]);
                         if (!o->func_name_only)
@@ -628,7 +628,7 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                                 list[n++] = v;
                         }
                 if (n > 1)
-                        qsort(list, n, sizeof(*list), cmp_var);
+                        sh_qsort(list, n, sizeof(*list), cmp_var);
                 for (size_t k = 0; k < n; k++) {
                         sh_sync_special_var(sh, list[k]);
                         print_decl(list[k]);
@@ -664,7 +664,7 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                 }
         }
         if (n > 1)
-                qsort(list, n, sizeof(*list), cmp_var);
+                sh_qsort(list, n, sizeof(*list), cmp_var);
         for (size_t k = 0; k < n; k++) {
                 var* nonnull v = list[k];
                 if (o->set_mask && (v->attrs & o->set_mask) != o->set_mask)

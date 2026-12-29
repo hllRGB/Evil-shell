@@ -39,6 +39,7 @@ typedef struct cctx {
         void* nullable owner;
         int error;        /* regex error: [[ ]] returns 2 */
         int syntax_error; /* malformed [[ ]] expression: fatal */
+        int depth;        /* parse recursion depth */
 } cctx;
 
 typedef struct nodevec {

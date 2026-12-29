@@ -66,12 +66,26 @@ static void sb_grow(strbuf* nonnull b, size_t extra)
 static void sv_reserve(strvec* nonnull sv, size_t extra)
 {
         /* keep one trailing NULL slot so the vector doubles as a C array */
+        if (extra > SIZE_MAX - sv->len - 1)
+                die("string vector size overflow");
         size_t need = sv->len + extra + 1;
         if (need <= sv->cap)
                 return;
-        size_t nc = sv->cap ? sv->cap * 2 : 8;
-        while (nc < need)
+        size_t maxcap = SIZE_MAX / sizeof(char*);
+        if (need > maxcap)
+                die("string vector size overflow");
+        size_t nc = sv->cap ? sv->cap : 8;
+        if (nc > maxcap / 2)
+                nc = need;
+        else
                 nc *= 2;
+        while (nc < need) {
+                if (nc > maxcap / 2) {
+                        nc = need;
+                        break;
+                }
+                nc *= 2;
+        }
         if (sv->a) {
                 char* nullable* nonnull nv = arena_alloc(sv->a, nc * sizeof(char*));
                 if (sv->v && sv->len)
@@ -242,6 +256,82 @@ void sb_free(strbuf* nonnull b)
         sb_init(b);
 }
 
+int sh_parse_int(const char* nonnull s, int base, intmax_t min, intmax_t max,
+                 intmax_t* nonnull out)
+{
+        if (!s || !*s)
+                return 0;
+        char* nullable end = NULL;
+        errno = 0;
+        intmax_t v = strtoimax(s, &end, base);
+        if (errno == ERANGE || end == s || (end && *end) || v < min || v > max)
+                return 0;
+        *out = v;
+        return 1;
+}
+
+int sh_parse_uint(const char* nonnull s, int base, uintmax_t max,
+                  uintmax_t* nonnull out)
+{
+        if (!s || !*s)
+                return 0;
+        const char* nonnull p = s;
+        while (*p && isspace((unsigned char)*p))
+                p++;
+        if (*p == '-')
+                return 0;
+        char* nullable end = NULL;
+        errno = 0;
+        uintmax_t v = strtoumax(s, &end, base);
+        if (errno == ERANGE || end == s || (end && *end) || v > max)
+                return 0;
+        *out = v;
+        return 1;
+}
+
+void sh_qsort(void* nullable base, size_t n, size_t sz,
+              int (*nonnull cmp)(const void*, const void*))
+{
+        if (base && n > 1)
+                qsort(base, n, sz, cmp);
+}
+
+char* nonnull sh_quote_single(const char* nonnull s)
+{
+        strbuf b;
+        sb_init(&b);
+        sb_putc(&b, '\'');
+        for (const char* nonnull p = s; *p; p++) {
+                if (*p == '\'')
+                        sb_puts(&b, "'\\''");
+                else
+                        sb_putc(&b, *p);
+        }
+        sb_putc(&b, '\'');
+        return sb_finish(&b);
+}
+
+unsigned char* nonnull sh_lower_qmask(const char* nonnull pat, const unsigned char* nullable q,
+                                      const char* nonnull low)
+{
+        size_t n = strlen(low);
+        unsigned char* nonnull nq = xcalloc(n + 1, 1);
+        size_t si = 0, di = 0;
+        while (pat[si] && di < n) {
+                size_t sl = mb_char_bytes(pat + si);
+                if (sl > strlen(pat + si))
+                        sl = strlen(pat + si);
+                size_t dl = mb_char_bytes(low + di);
+                if (di + dl > n)
+                        dl = n - di;
+                if (q && q[si] && dl)
+                        memset(nq + di, q[si], dl);
+                si += sl;
+                di += dl;
+        }
+        return nq;
+}
+
 /* ---- string vector ---- */
 
 void sv_init(strvec* nonnull sv)
@@ -366,7 +456,8 @@ nodiscard char* nonnull decode_escapes(const char* nonnull s)
                 case 'x': {
                         int v = 0, k = 0;
                         while (k < 2 && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
+                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0'
+                                                                          : tolower((unsigned char)*s) - 'a' + 10);
                                 s++;
                                 k++;
                         }
@@ -385,9 +476,12 @@ nodiscard char* nonnull decode_escapes(const char* nonnull s)
                         long v = 0;
                         int k = 0;
                         while (k < max && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower(*s) - 'a' + 10);
+                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0'
+                                                                          : tolower((unsigned char)*s) - 'a' + 10);
                                 s++;
                                 k++;
+                                if (v > 0x10FFFF)
+                                        v = 0xFFFD;
                         }
                         if (k == 0) {
                                 /* no hex digits: the escape is literal (bash) */

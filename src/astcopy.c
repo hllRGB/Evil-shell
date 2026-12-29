@@ -62,59 +62,63 @@ static void free_elem(elem* nullable e);
 
 static word_part* nullable copy_word_part(const word_part* nullable p)
 {
-        if (!p)
-                return NULL;
-        word_part* nonnull d = xmalloc(sizeof(*d));
-        *d = *p;
-        d->next = copy_word_part(p->next);
-        switch (p->type) {
-        case WE_LITERAL:
-                d->u.lit.text = xstrndup(p->u.lit.text, p->u.lit.len);
-                break;
-        case WE_PARAM: {
-                const param* nonnull src = &p->u.param;
-                param* nonnull dst = &d->u.param;
-                dst->op = src->op;
-                dst->has_sub = src->has_sub;
-                dst->length = src->length;
-                dst->indirect = src->indirect;
-                dst->at_char = src->at_char;
-                dst->target = copy_param_target(src);
-                dst->u.word = NULL;
-                if (param_op_uses_word(src->op)) {
-                        dst->u.word = copy_word(src->u.word);
-                } else if (src->op == POP_SUBST || src->op == POP_SUBST_ALL ||
-                           src->op == POP_SUBST_PREFIX || src->op == POP_SUBST_SUFFIX) {
-                        param_subst* nonnull s = xmalloc(sizeof(*s));
-                        s->pat = copy_word(src->u.subst->pat);
-                        s->repl = copy_word(src->u.subst->repl);
-                        dst->u.subst = s;
-                } else if (src->op == POP_SLICE) {
-                        param_slice* nonnull s = xmalloc(sizeof(*s));
-                        s->off = xstrdup(src->u.slice->off);
-                        s->len = copy_str(src->u.slice->len);
-                        dst->u.slice = s;
+        word_part* head = NULL;
+        word_part** nonnull tail = &head;
+        for (; p; p = p->next) {
+                word_part* nonnull d = xmalloc(sizeof(*d));
+                *d = *p;
+                d->next = NULL;
+                *tail = d;
+                tail = &d->next;
+                switch (p->type) {
+                case WE_LITERAL:
+                        d->u.lit.text = xstrndup(p->u.lit.text, p->u.lit.len);
+                        break;
+                case WE_PARAM: {
+                        const param* nonnull src = &p->u.param;
+                        param* nonnull dst = &d->u.param;
+                        dst->op = src->op;
+                        dst->has_sub = src->has_sub;
+                        dst->length = src->length;
+                        dst->indirect = src->indirect;
+                        dst->at_char = src->at_char;
+                        dst->target = copy_param_target(src);
+                        dst->u.word = NULL;
+                        if (param_op_uses_word(src->op)) {
+                                dst->u.word = copy_word(src->u.word);
+                        } else if (src->op == POP_SUBST || src->op == POP_SUBST_ALL ||
+                                   src->op == POP_SUBST_PREFIX || src->op == POP_SUBST_SUFFIX) {
+                                param_subst* nonnull s = xmalloc(sizeof(*s));
+                                s->pat = copy_word(src->u.subst->pat);
+                                s->repl = copy_word(src->u.subst->repl);
+                                dst->u.subst = s;
+                        } else if (src->op == POP_SLICE) {
+                                param_slice* nonnull s = xmalloc(sizeof(*s));
+                                s->off = xstrdup(src->u.slice->off);
+                                s->len = copy_str(src->u.slice->len);
+                                dst->u.slice = s;
+                        }
+                        break;
                 }
-                break;
+                case WE_ARITH:
+                        d->u.arith.text = xstrndup(p->u.arith.text, p->u.arith.len);
+                        break;
+                case WE_CMDSUB:
+                case WE_BACKTICK:
+                        d->u.cmdsub.ast = copy_command(p->u.cmdsub.ast);
+                        break;
+                case WE_PROCSUB:
+                        d->u.procsub.ast = copy_command(p->u.procsub.ast);
+                        break;
+                case WE_ANSI_C:
+                        d->u.ansi_c.text = copy_str(p->u.ansi_c.text);
+                        break;
+                case WE_TILDE:
+                        d->u.tilde.text = copy_str(p->u.tilde.text);
+                        break;
+                }
         }
-        case WE_ARITH:
-                d->u.arith.text = xstrndup(p->u.arith.text, p->u.arith.len);
-                break;
-        case WE_CMDSUB:
-        case WE_BACKTICK:
-                d->u.cmdsub.ast = copy_command(p->u.cmdsub.ast);
-                break;
-        case WE_PROCSUB:
-                d->u.procsub.ast = copy_command(p->u.procsub.ast);
-                break;
-        case WE_ANSI_C:
-                d->u.ansi_c.text = copy_str(p->u.ansi_c.text);
-                break;
-        case WE_TILDE:
-                d->u.tilde.text = copy_str(p->u.tilde.text);
-                break;
-        }
-        return d;
+        return head;
 }
 
 static void free_word_part(word_part* nullable p)
@@ -165,15 +169,19 @@ static void free_word_part(word_part* nullable p)
 
 static word* nullable copy_word(const word* nullable w)
 {
-        if (!w)
-                return NULL;
-        word* nonnull d = xmalloc(sizeof(*d));
-        *d = *w;
-        d->text = xstrdup(w->text);
-        d->alt_next = copy_word(w->alt_next);
-        d->parts = copy_word_part(w->parts);
-        d->assign_rhs = copy_word(w->assign_rhs);
-        return d;
+        word* head = NULL;
+        word** nonnull tail = &head;
+        for (; w; w = w->alt_next) {
+                word* nonnull d = xmalloc(sizeof(*d));
+                *d = *w;
+                d->text = xstrdup(w->text);
+                d->alt_next = NULL;
+                d->parts = copy_word_part(w->parts);
+                d->assign_rhs = copy_word(w->assign_rhs);
+                *tail = d;
+                tail = &d->alt_next;
+        }
+        return head;
 }
 
 static void free_word(word* nullable w)
@@ -190,12 +198,16 @@ static void free_word(word* nullable w)
 
 static word_list* nullable copy_word_list(const word_list* nullable wl)
 {
-        if (!wl)
-                return NULL;
-        word_list* nonnull d = xmalloc(sizeof(*d));
-        d->w = copy_word(wl->w);
-        d->next = copy_word_list(wl->next);
-        return d;
+        word_list* head = NULL;
+        word_list** nonnull tail = &head;
+        for (; wl; wl = wl->next) {
+                word_list* nonnull d = xmalloc(sizeof(*d));
+                d->w = copy_word(wl->w);
+                d->next = NULL;
+                *tail = d;
+                tail = &d->next;
+        }
+        return head;
 }
 
 static void free_word_list(word_list* nullable wl)
@@ -272,17 +284,21 @@ static void free_cond(cond_node* nullable n)
 
 static redirect* nullable copy_redirect(const redirect* nullable r)
 {
-        if (!r)
-                return NULL;
-        redirect* nonnull d = xmalloc(sizeof(*d));
-        *d = *r;
-        d->fd_var = copy_str(r->fd_var);
-        d->target = copy_word(r->target);
-        d->hdoc_body = copy_str(r->hdoc_body);
-        d->hdoc_ir = copy_word(r->hdoc_ir);
-        d->hdoc_err = copy_str(r->hdoc_err);
-        d->next = copy_redirect(r->next);
-        return d;
+        redirect* head = NULL;
+        redirect** nonnull tail = &head;
+        for (; r; r = r->next) {
+                redirect* nonnull d = xmalloc(sizeof(*d));
+                *d = *r;
+                d->fd_var = copy_str(r->fd_var);
+                d->target = copy_word(r->target);
+                d->hdoc_body = copy_str(r->hdoc_body);
+                d->hdoc_ir = copy_word(r->hdoc_ir);
+                d->hdoc_err = copy_str(r->hdoc_err);
+                d->next = NULL;
+                *tail = d;
+                tail = &d->next;
+        }
+        return head;
 }
 
 static void free_redirect(redirect* nullable r)
@@ -311,18 +327,22 @@ void astfree_redirects(redirect* nullable r)
 
 static elem* nullable copy_elem(const elem* nullable e)
 {
-        if (!e)
-                return NULL;
-        elem* nonnull d = xmalloc(sizeof(*d));
-        *d = *e;
-        if (e->type == ELEM_WORD) {
-                d->u.w = copy_word(e->u.w);
-        } else {
-                d->u.arr.name = xstrdup(e->u.arr.name);
-                d->u.arr.values = copy_word_list(e->u.arr.values);
+        elem* head = NULL;
+        elem** nonnull tail = &head;
+        for (; e; e = e->next) {
+                elem* nonnull d = xmalloc(sizeof(*d));
+                *d = *e;
+                if (e->type == ELEM_WORD) {
+                        d->u.w = copy_word(e->u.w);
+                } else {
+                        d->u.arr.name = xstrdup(e->u.arr.name);
+                        d->u.arr.values = copy_word_list(e->u.arr.values);
+                }
+                d->next = NULL;
+                *tail = d;
+                tail = &d->next;
         }
-        d->next = copy_elem(e->next);
-        return d;
+        return head;
 }
 
 static void free_elem(elem* nullable e)
@@ -342,14 +362,18 @@ static void free_elem(elem* nullable e)
 
 static case_clause* nullable copy_case_clause(const case_clause* nullable cl)
 {
-        if (!cl)
-                return NULL;
-        case_clause* nonnull d = xmalloc(sizeof(*d));
-        *d = *cl;
-        d->patterns = copy_word_list(cl->patterns);
-        d->body = copy_command(cl->body);
-        d->next = copy_case_clause(cl->next);
-        return d;
+        case_clause* head = NULL;
+        case_clause** nonnull tail = &head;
+        for (; cl; cl = cl->next) {
+                case_clause* nonnull d = xmalloc(sizeof(*d));
+                *d = *cl;
+                d->patterns = copy_word_list(cl->patterns);
+                d->body = copy_command(cl->body);
+                d->next = NULL;
+                *tail = d;
+                tail = &d->next;
+        }
+        return head;
 }
 
 static void free_case_clause(case_clause* nullable cl)
