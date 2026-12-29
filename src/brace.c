@@ -517,7 +517,8 @@ static bool seq_parse(BRACE_CTX_T* nonnull a, const char* nonnull s, size_t n,
 }
 
 /* one term value -> NUL-terminated text in buf; returns length */
-static inline size_t seq_format(const SEQSPEC_T* nonnull sp, long long v, char* nonnull buf)
+static inline size_t seq_format(const SEQSPEC_T* nonnull sp, long long v, char* nonnull buf,
+                                size_t cap)
 {
         if (!sp->numeric) {
                 buf[0] = (char)v;
@@ -530,6 +531,8 @@ static inline size_t seq_format(const SEQSPEC_T* nonnull sp, long long v, char* 
         size_t sign = v < 0 ? 1 : 0;
         size_t need = dl + sign;
         size_t tl = need < sp->width ? sp->width : need;
+        if (tl + 1 > cap)
+                tl = cap - 1; /* callers guarantee room; keep the write bounded */
         size_t pos = 0;
         if (sign)
                 buf[pos++] = '-';
@@ -558,8 +561,8 @@ static BRACE_LIST_T* nullable expand_seqterm(BRACE_CTX_T* nonnull a, const char*
          * when every value itself is in range */
         long long v = sp.from;
         for (size_t k = 0; k < out->n; k++) {
-                char tmp[24];
-                size_t len = seq_format(&sp, v, tmp);
+                char tmp[64];
+                size_t len = seq_format(&sp, v, tmp, sizeof(tmp));
                 /* generated text lives in the arena, not in the input */
                 char* nonnull d = br_sink_take(a, &sink, len + 1);
                 memcpy(d, tmp, len + 1);
@@ -590,8 +593,8 @@ static char* nonnull* nullable seq_direct(BRACE_CTX_T* nonnull a, const char* no
         BR_SINK_T sink = {.cur = NULL, .left = 0};
         long long v = sp.from;
         for (size_t k = 0; k < count; k++) {
-                char tmp[24];
-                size_t len = seq_format(&sp, v, tmp);
+                char tmp[64];
+                size_t len = seq_format(&sp, v, tmp, sizeof(tmp));
                 char* nonnull d = br_sink_take(a, &sink, len + 1);
                 memcpy(d, tmp, len + 1);
                 out[k] = d;
