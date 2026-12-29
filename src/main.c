@@ -231,8 +231,17 @@ static void execute_profile_file(shell* nonnull sh, int act_like_sh)
 
 static void execute_bashrc_file(shell* nonnull sh, const char* nullable rcfile)
 {
-        if (*EVIL_SYSTEM_RCFILE)
-                (void)maybe_execute_file(sh, EVIL_SYSTEM_RCFILE);
+        static const char* const system_rcfiles[] = {
+                "/etc/bash.bashrc",
+                "/etc/bash/bashrc",
+                "/data/data/com.termux/files/usr/etc/bash.bashrc",
+        };
+        for (size_t i = 0; i < sizeof(system_rcfiles) / sizeof(system_rcfiles[0]); i++) {
+                if (file_readable(system_rcfiles[i])) {
+                        (void)maybe_execute_file(sh, system_rcfiles[i]);
+                        break;
+                }
+        }
         if (rcfile) {
                 (void)maybe_execute_file(sh, rcfile);
                 return;
