@@ -8,7 +8,7 @@
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang",
-        "CMAKE_C_FLAGS": "-std=gnu23",
+        "CMAKE_C_FLAGS": "-std=gnu23 -Wall -Wextra",
         "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
@@ -27,10 +27,10 @@
       }
     },
     {
-      "name": "release",
+      "name": "nrelease",
       "inherits": "dev",
       "displayName": "release (clang + lld + ninja, gnu23, -O3 -flto -march=native)",
-      "binaryDir": "${sourceDir}/build/release",
+      "binaryDir": "${sourceDir}/build/nrelease",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "EVIL_ENABLE_DEBUG": "OFF",
@@ -39,10 +39,10 @@
       }
     },
     {
-      "name": "irelease",
-      "inherits": "release",
+      "name": "release",
+      "inherits": "nrelease",
       "displayName": "interactive release (clang + lld + ninja, gnu23, all features)",
-      "binaryDir": "${sourceDir}/build/irelease",
+      "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "EVIL_ENABLE_DEBUG": "ON",
         "EVIL_ENABLE_HELP": "ON",
@@ -69,12 +69,12 @@
       "configurePreset": "asan"
     },
     {
-      "name": "release",
-      "configurePreset": "release"
+      "name": "nrelease",
+      "configurePreset": "nrelease"
     },
     {
-      "name": "irelease",
-      "configurePreset": "irelease"
+      "name": "release",
+      "configurePreset": "release"
     },
     {
       "name": "static",
