@@ -11,7 +11,10 @@
 #include <sys/stat.h>
 
 #ifndef EVIL_SYSTEM_RCFILE
-#define EVIL_SYSTEM_RCFILE "/etc/bash.bashrc"
+#define EVIL_SYSTEM_RCFILE ""
+#endif
+#ifndef EVIL_SYSTEM_PROFILE
+#define EVIL_SYSTEM_PROFILE ""
 #endif
 
 static int repl(shell* nonnull sh)
@@ -220,7 +223,8 @@ static void execute_env_file(shell* nonnull sh, const char* nullable env_file)
 
 static void execute_profile_file(shell* nonnull sh, int act_like_sh)
 {
-        (void)maybe_execute_file(sh, "/etc/profile");
+        if (*EVIL_SYSTEM_PROFILE)
+                (void)maybe_execute_file(sh, EVIL_SYSTEM_PROFILE);
         if (act_like_sh) {
                 (void)maybe_execute_file(sh, "~/.profile");
         } else if (maybe_execute_file(sh, "~/.bash_profile") == 0 &&
@@ -231,17 +235,8 @@ static void execute_profile_file(shell* nonnull sh, int act_like_sh)
 
 static void execute_bashrc_file(shell* nonnull sh, const char* nullable rcfile)
 {
-        static const char* const system_rcfiles[] = {
-                "/etc/bash.bashrc",
-                "/etc/bash/bashrc",
-                "/data/data/com.termux/files/usr/etc/bash.bashrc",
-        };
-        for (size_t i = 0; i < sizeof(system_rcfiles) / sizeof(system_rcfiles[0]); i++) {
-                if (file_readable(system_rcfiles[i])) {
-                        (void)maybe_execute_file(sh, system_rcfiles[i]);
-                        break;
-                }
-        }
+        if (*EVIL_SYSTEM_RCFILE)
+                (void)maybe_execute_file(sh, EVIL_SYSTEM_RCFILE);
         if (rcfile) {
                 (void)maybe_execute_file(sh, rcfile);
                 return;

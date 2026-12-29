@@ -98,10 +98,36 @@ else()
   target_compile_definitions(evil PRIVATE EVIL_ENABLE_HELP=0)
 endif()
 
-set(EVIL_SYSTEM_RCFILE "/etc/bash.bashrc" CACHE STRING
-  "System-wide bashrc sourced for interactive non-login shells (empty disables)")
+if(NOT DEFINED CACHE{EVIL_SYSTEM_RCFILE})
+  set(EVIL_SYSTEM_RCFILE "")
+  foreach(f
+      "/etc/bash.bashrc"
+      "/etc/bash/bashrc"
+      "/data/data/com.termux/files/usr/etc/bash.bashrc")
+    if(NOT EVIL_SYSTEM_RCFILE AND EXISTS "${f}")
+      set(EVIL_SYSTEM_RCFILE "${f}")
+    endif()
+  endforeach()
+  set(EVIL_SYSTEM_RCFILE "${EVIL_SYSTEM_RCFILE}" CACHE STRING
+    "System-wide bashrc sourced for interactive non-login shells (empty disables)")
+endif()
+
+if(NOT DEFINED CACHE{EVIL_SYSTEM_PROFILE})
+  set(EVIL_SYSTEM_PROFILE "")
+  foreach(f
+      "/etc/profile"
+      "/data/data/com.termux/files/usr/etc/profile")
+    if(NOT EVIL_SYSTEM_PROFILE AND EXISTS "${f}")
+      set(EVIL_SYSTEM_PROFILE "${f}")
+    endif()
+  endforeach()
+  set(EVIL_SYSTEM_PROFILE "${EVIL_SYSTEM_PROFILE}" CACHE STRING
+    "System-wide profile sourced for login shells (empty disables)")
+endif()
+
 target_compile_definitions(evil PRIVATE
-  EVIL_SYSTEM_RCFILE=\"${EVIL_SYSTEM_RCFILE}\")
+  EVIL_SYSTEM_RCFILE=\"${EVIL_SYSTEM_RCFILE}\"
+  EVIL_SYSTEM_PROFILE=\"${EVIL_SYSTEM_PROFILE}\")
 
 option(EVIL_STATIC "Link the shell statically (disables readline)" OFF)
 if(EVIL_STATIC)
