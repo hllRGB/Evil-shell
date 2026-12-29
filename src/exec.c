@@ -11,8 +11,15 @@
 
 static shell* nullable g_sig_shell;
 
-/* stack of active redirect saves, so exception unwinding can restore them */
-static redir_save * nonnull * nullable g_save_stack;
+/* stack of active redirect saves, so exception unwinding can restore them.
+ * Values are stored by copy: longjmp can leave frames whose locals held the
+ * original redir_save, so a pointer into that stack would dangle. */
+typedef struct redir_save_entry {
+        redir_save sv;
+        const redir_save* owner;
+} redir_save_entry;
+
+static redir_save_entry* nullable g_save_stack;
 
 static int g_save_cap;
 
@@ -1155,30 +1162,31 @@ static void save_stack_push(redir_save* nonnull sv)
                 g_save_cap = g_save_cap ? g_save_cap * 2 : 16;
                 g_save_stack = xrealloc(g_save_stack, (size_t)g_save_cap * sizeof(*g_save_stack));
         }
-        g_save_stack[g_save_n++] = sv;
+        g_save_stack[g_save_n].sv = *sv;
+        g_save_stack[g_save_n].owner = sv;
+        g_save_n++;
+        *sv = (redir_save){0};
 }
 
 static void save_stack_restore(redir_save* nonnull sv)
 {
-        if (g_save_n > 0 && g_save_stack[g_save_n - 1] == sv) {
-                g_save_n--;
-        } else {
-                for (int i = g_save_n - 1; i >= 0; i--) {
-                        if (g_save_stack[i] == sv) {
+        for (int i = g_save_n - 1; i >= 0; i--) {
+                if (g_save_stack[i].owner == sv) {
+                        restore_fds(&g_save_stack[i].sv);
+                        if (i != g_save_n - 1)
                                 memmove(&g_save_stack[i], &g_save_stack[i + 1],
                                         (size_t)(g_save_n - i - 1) * sizeof(*g_save_stack));
-                                g_save_n--;
-                                break;
-                        }
+                        g_save_n--;
+                        return;
                 }
         }
-        restore_fds(sv);
+        /* already restored by an earlier exception unwind */
 }
 
 static void unwind_redirects(int depth)
 {
         while (g_save_n > depth)
-                restore_fds(g_save_stack[--g_save_n]);
+                restore_fds(&g_save_stack[--g_save_n].sv);
 }
 
 /* enter a protected frame: snapshot everything the exception path restores */
@@ -2343,56 +2351,61 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         sh->nest.loop = 0;
         sh->cf.funcname = fn->name;
 
-        exn_frame f;
-        exn_push(sh, &f);
         int pmark = procsub_mark(sh);
         redir_save fsv = {0};
         int fsaved = 0;
-        if (fb->redirs) {
-                if (apply_redirects(sh, fb->redirs, &fsv) < 0) {
-                        sh->xs.exn = f.prev;
-                        sh->nest.loop = save_loop;
-                        sh->cf.funcname = save_fn;
-                        sh_restore_options(sh);
-                        sh->cf.func_depth--;
-                        sh->scope = save_scope;
-                        sh->function_scope = save_fscope;
-                        positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
-                        if (var_find_local_raw(fnscope, "OPTIND"))
-                                sh_getopts_restore(sh, gs);
-                        scope_free(fnscope);
-                        procsub_close(sh, pmark);
-                        func_body_unref(fb);
-                        return 1;
-                }
-                save_stack_push(&fsv);
-                fsaved = 1;
-        }
-        arr_save ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
-        arr_save fnsv = arr_push(sh, "FUNCNAME", fn->name);
-        char lbuf[32];
-        snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
-        arr_save lsv = arr_push(sh, "BASH_LINENO", lbuf);
+        arr_save ssv = {0};
+        arr_save fnsv = {0};
+        arr_save lsv = {0};
         int args_frame = 0;
-        if (sh->shopts.extdebug) {
-                args_frame_push(sh, argc > 0 ? argc - 1 : 0, argc > 0 ? argv + 1 : NULL);
-                args_frame = 1;
-        }
-        /* script files have an implicit "main" frame at the bottom; it is
-         * appended after the first function's frame, whose pop restores
-         * the array without it */
         int save_main = sh->cf.main_frames;
-        if (sh->ps.script_mode && sh->cf.main_frames == 0 && !sh->cf.funcname_disabled) {
-                var* nonnull mfv = var_set(sh->scope, "FUNCNAME");
-                var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
-                sh->cf.main_frames = 1;
-        }
         int st = 0;
+        exn_frame f = {0};
         if (setjmp(f.jb) == 0) {
+                exn_push(sh, &f);
+                if (fb->redirs) {
+                        if (apply_redirects(sh, fb->redirs, &fsv) < 0) {
+                                exn_unwind(sh, &f);
+                                restore_fds(&fsv);
+                                sh->nest.loop = save_loop;
+                                sh->cf.funcname = save_fn;
+                                sh_restore_options(sh);
+                                sh->cf.func_depth--;
+                                sh->scope = save_scope;
+                                sh->function_scope = save_fscope;
+                                positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
+                                if (var_find_local_raw(fnscope, "OPTIND"))
+                                        sh_getopts_restore(sh, gs);
+                                scope_free(fnscope);
+                                procsub_close(sh, pmark);
+                                func_body_unref(fb);
+                                return 1;
+                        }
+                        save_stack_push(&fsv);
+                        fsaved = 1;
+                }
+                ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
+                fnsv = arr_push(sh, "FUNCNAME", fn->name);
+                char lbuf[32];
+                snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
+                lsv = arr_push(sh, "BASH_LINENO", lbuf);
+                if (sh->shopts.extdebug) {
+                        args_frame_push(sh, argc > 0 ? argc - 1 : 0, argc > 0 ? argv + 1 : NULL);
+                        args_frame = 1;
+                }
+                /* script files have an implicit "main" frame at the bottom; it is
+                 * appended after the first function's frame, whose pop restores
+                 * the array without it */
+                if (sh->ps.script_mode && sh->cf.main_frames == 0 && !sh->cf.funcname_disabled) {
+                        var* nonnull mfv = var_set(sh->scope, "FUNCNAME");
+                        var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
+                        sh->cf.main_frames = 1;
+                }
                 st = exec_command(sh, fb->cmd);
         } else {
                 exn_unwind(sh, &f);
                 fsaved = 0;
+                restore_fds(&fsv);
                 if (sh->xs.exn_kind == EXN_RETURN) {
                         st = sh->xs.exn_code;
                         sh->xs.exn_kind = EXN_NONE; /* handled by this frame */
