@@ -178,6 +178,8 @@ typedef struct exec_ctx {
         int procsub_cap;
         const command* nullable bc_cmd; /* cached BASH_COMMAND source node */
         int pipe_amp;                   /* |&: dup 2>&1 after command redirections */
+        int debug_pre_trap;             /* parent already ran DEBUG for this child */
+        int debug_pre_status;
         /* scratch arena for command-scoped temporaries: the outermost
          * exec_command() checkpoints it, nested calls share it */
         arena scratch;

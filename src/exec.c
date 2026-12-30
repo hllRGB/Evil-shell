@@ -65,6 +65,8 @@ static void trap_handler(int sig);
 /* DEBUG trap: runs before each simple command with $1 = line number */
 static int exec_text_at(shell* nonnull sh, const char* nonnull text, int line_base);
 
+static int run_debug_trap(shell* nonnull sh, int line);
+
 static int exec_simple(shell* nonnull sh, command* nonnull c);
 
 /* restore the scratch arena to CP; with EVIL_DEBUG_ARENA the discarded
@@ -735,10 +737,16 @@ static void reset_subshell(shell* nonnull sh, int keep_jobs)
 {
         /* trapped signals are reset in subshells, but stay visible to
          * `trap -p'; ignored signals stay ignored */
-        for (int i = 0; i < sh->ts.ntrap_entries; i++)
-                if (sh->ts.traps[i].action && sh->ts.traps[i].action[0] &&
-                    !(sh->ts.traps[i].sig == TRAP_ERR && sh->opts.errtrace))
-                        sh->ts.traps[i].reset = 1;
+        int keep_debug = sh->opts.functrace || sh->shopts.extdebug;
+        for (int i = 0; i < sh->ts.ntrap_entries; i++) {
+                if (!sh->ts.traps[i].action || !sh->ts.traps[i].action[0])
+                        continue;
+                if (sh->ts.traps[i].sig == TRAP_ERR && sh->opts.errtrace)
+                        continue;
+                if (sh->ts.traps[i].sig == TRAP_DEBUG && keep_debug)
+                        continue;
+                sh->ts.traps[i].reset = 1;
+        }
         sh_reap_reset(sh);
         /* bash gives a subshell an empty job table: inherited jobs are not
          * its children and %N must not shadow jobs created here */
@@ -2431,7 +2439,19 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         var_array_set(mfv, (size_t)(var_array_max(mfv) + 1), "main");
                         sh->cf.main_frames = 1;
                 }
-                st = exec_command(sh, fb->cmd);
+                int entry_skip = 0;
+                if (sh->ts.ntrap_entries) {
+                        int dbgst = run_debug_trap(sh, fn->line > 0 ? fn->line : sh->ps.current_line);
+                        if (sh->xs.flow_kind != EXN_NONE) {
+                                entry_skip = 1;
+                                st = sh->xs.flow_code;
+                        } else if (sh->shopts.extdebug && dbgst != 0) {
+                                entry_skip = 1;
+                                st = dbgst;
+                        }
+                }
+                if (!entry_skip)
+                        st = exec_command(sh, fb->cmd);
                 if (sh->xs.flow_kind == EXN_RETURN) {
                         st = sh->xs.flow_code;
                         sh->xs.flow_kind = EXN_NONE; /* returned from this function */
@@ -2719,22 +2739,28 @@ static int run_debug_trap(shell* nonnull sh, int line)
                 return 0;
         if (!sh_debug_trap_active(sh))
                 return 0;
-        char* nullable* nullable save_argv = sh->cf.argv;
-        int save_argc = sh->cf.argc;
-        char* nullable* nullable save_aalloc = sh->cf.argv_alloc;
-        size_t save_acap = sh->cf.argv_alloc_len;
-        /* bash calls the DEBUG trap with no positional parameters */
-        sh->cf.argv = NULL;
-        sh->cf.argc = 0;
-        sh->cf.argv_alloc = NULL; /* borrowed */
-        sh->cf.argv_alloc_len = 0;
         int save = sh->lc.status;
         sh->ts.in_trap = 1;
+        sh->sess.xtrace_level++;
         int st = exec_text_at(sh, action, line > 0 ? line : 1);
+        sh->sess.xtrace_level--;
         sh->ts.in_trap = 0;
         sh->lc.status = save;
-        positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
         return st;
+}
+
+/* bash runs DEBUG for fork-backed simple commands in the parent, before
+ * make_child(), so trap side effects stay in the parent */
+static void debug_pre_fork(shell* nonnull sh, command* nullable c, int* nonnull ran,
+                           int* nonnull st)
+{
+        *ran = 0;
+        *st = 0;
+        if (!c || c->type != CMD_SIMPLE || !sh->ts.ntrap_entries)
+                return;
+        set_bash_command(sh, c);
+        *ran = 1;
+        *st = run_debug_trap(sh, c->line);
 }
 
 static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* nonnull argv, redirect* nullable redirs,
@@ -2786,6 +2812,21 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
                                 warnx_("pipe: %s", strerror(errno));
                                 break;
                         }
+                        int pre_ran = 0, pre_st = 0;
+                        debug_pre_fork(sh, c->u.pipeline.cmds[i], &pre_ran, &pre_st);
+                        if (sh->xs.flow_kind != EXN_NONE) {
+                                if (i < n - 1) {
+                                        close(fds[0]);
+                                        close(fds[1]);
+                                }
+                                if (prev_read >= 0)
+                                        close(prev_read);
+                                for (int k = 0; k < made; k++)
+                                        free(cmds[k]);
+                                free(cmds);
+                                free(pids);
+                                return sh->xs.flow_code;
+                        }
                         fflush(NULL);
                         pid_t pid = fork();
                         if (pid < 0) {
@@ -2799,6 +2840,10 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
                         if (pid == 0) {
                                 job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
                                 sh->sess.async_child = 1;
+                                if (pre_ran) {
+                                        sh->ec.debug_pre_trap = 1;
+                                        sh->ec.debug_pre_status = pre_st;
+                                }
                                 if (sh->sess.job_control)
                                         sh->sess.job_pgid = getpgrp();
                                 if (prev_read >= 0 && prev_read != 0) {
@@ -2854,6 +2899,10 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
                 free(pids);
                 return 0;
         }
+        int pre_ran = 0, pre_st = 0;
+        debug_pre_fork(sh, c, &pre_ran, &pre_st);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return sh->xs.flow_code;
         fflush(NULL);
         pid_t pid = fork();
         if (pid < 0) {
@@ -2865,6 +2914,10 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
                 sh->sess.async_child = 1;
                 if (sh->sess.job_control)
                         sh->sess.job_pgid = getpgrp();
+                if (pre_ran) {
+                        sh->ec.debug_pre_trap = 1;
+                        sh->ec.debug_pre_status = pre_st;
+                }
                 child_run(sh, c, -1, -1, 0);
         }
         job_pgid_set(sh, pid, pid, 0);
@@ -2987,6 +3040,21 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                         pids[i] = 0;
                         continue;
                 }
+                int pre_ran = 0, pre_st = 0;
+                debug_pre_fork(sh, c->u.pipeline.cmds[i], &pre_ran, &pre_st);
+                if (sh->xs.flow_kind != EXN_NONE) {
+                        if (prev_read >= 0)
+                                close(prev_read);
+                        if (i < n - 1) {
+                                close(fds[0]);
+                                close(fds[1]);
+                        }
+                        for (int k = 0; k < i; k++)
+                                if (pids[k] > 0)
+                                        wait_for_pid(sh, pids[k]);
+                        free(pids);
+                        return sh->xs.flow_code;
+                }
                 fflush(NULL);
                 pid_t pid = fork();
                 if (pid < 0) {
@@ -3005,6 +3073,10 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                 }
                 if (pid == 0) {
                         job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
+                        if (pre_ran) {
+                                sh->ec.debug_pre_trap = 1;
+                                sh->ec.debug_pre_status = pre_st;
+                        }
                         if (prev_read >= 0 && prev_read != 0) {
                                 dup2(prev_read, 0);
                                 close(prev_read);
@@ -4329,7 +4401,15 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
 {
         int pmark = procsub_mark(sh);
         set_bash_command(sh, c);
-        if (sh->ts.ntrap_entries) {
+        if (sh->ec.debug_pre_trap) {
+                int dbgst = sh->ec.debug_pre_status;
+                sh->ec.debug_pre_trap = 0;
+                sh->ec.debug_pre_status = 0;
+                if (sh->shopts.extdebug && dbgst != 0) {
+                        procsub_close(sh, pmark);
+                        return dbgst;
+                }
+        } else if (sh->ts.ntrap_entries) {
                 int dbgst = run_debug_trap(sh, c->line);
                 if (sh->xs.flow_kind != EXN_NONE) {
                         procsub_close(sh, pmark);
