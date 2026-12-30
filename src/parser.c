@@ -3655,7 +3655,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 return close;
         }
 
-        if (n == '\'' && (!c->in_dq || (c->flags & WCF_PARAM_DQWORD))) {
+        if (n == '\'' && !(c->flags & WCF_ARITH) && (!c->in_dq || (c->flags & WCF_PARAM_DQWORD))) {
                 const char* nullable q = NULL;
                 char* nonnull dec = ansi_c_decode(s + 2, end, &q);
                 word_part* nonnull part = cw_emit(c, WE_ANSI_C);
@@ -3849,7 +3849,7 @@ static void compile_range_impl(cwctx* nonnull c, const char* nonnull s, const ch
                                 c->tilde_next = 0;
                                 continue;
                         }
-                        if (c->in_dq) {
+                        if (c->in_dq || (c->flags & WCF_ARITH)) {
                                 if (n == '$' || n == '`' || n == '"' || n == '\\') {
                                         cw_lit(c, &n, 1, 1);
                                         s += 2;
@@ -3864,7 +3864,7 @@ static void compile_range_impl(cwctx* nonnull c, const char* nonnull s, const ch
                         c->tilde_next = 0;
                         continue;
                 }
-                if (!c->in_dq && ch == '\'') {
+                if (!c->in_dq && ch == '\'' && !(c->flags & WCF_ARITH)) {
                         const char* nonnull q = scan_skip_sq(s, end);
                         const char* nonnull ce = (q > s + 1 && q <= end && q[-1] == '\'') ? q - 1 : q;
                         cw_lit(c, s + 1, (size_t)(ce - (s + 1)), 1);

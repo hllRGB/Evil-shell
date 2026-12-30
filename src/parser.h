@@ -296,6 +296,7 @@ const char* nonnull parser_error(const parser* nonnull p);
 #define WCF_HEREDOC 0x20       /* heredoc body: double-quote-like, no quote syntax */
 #define WCF_PARAM_DQWORD 0x40  /* ${...} word arg (not a pattern) inside double quotes */
 #define WCF_LIKELY_ASSIGN 0x80 /* plain word shaped like NAME=...: bash does internal tilde */
+#define WCF_ARITH 0x100        /* arithmetic string: double-quote escapes, single quotes literal */
 
 /* compile a runtime string (no brace expansion) into word IR. Returns NULL
  * and sets *ok = 0 on a syntax error. */

@@ -1738,7 +1738,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 const char* nonnull offtxt = pp->u.slice->off;
                 const char* nullable lentxt = pp->u.slice->len;
                 int err = 0;
-                char* nullable offexp = expand_text_needs_pass(offtxt) ? expand_to_string(sh, offtxt) : NULL;
+                char* nullable offexp = expand_text_needs_pass(offtxt) ? expand_arith_string(sh, offtxt) : NULL;
                 intmax_t off = arith_eval(sh, offexp ? offexp : offtxt, &err);
                 free(offexp);
                 if (err)
@@ -1747,7 +1747,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 int has_len = 0;
                 if (lentxt) {
                         char* nullable lenexp =
-                            expand_text_needs_pass(lentxt) ? expand_to_string(sh, lentxt) : NULL;
+                            expand_text_needs_pass(lentxt) ? expand_arith_string(sh, lentxt) : NULL;
                         llen = arith_eval(sh, lenexp ? lenexp : lentxt, &err);
                         free(lenexp);
                         has_len = 1;
@@ -2326,7 +2326,7 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
         char* nonnull raw = xstrndup(text, len);
         char* nonnull exp;
         if (expand_text_needs_pass(raw)) {
-                exp = expand_to_string(sh, raw);
+                exp = expand_arith_string(sh, raw);
                 free(raw);
         } else {
                 exp = raw; /* nothing to expand: use as-is */
@@ -3769,6 +3769,25 @@ char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text)
         int ok = 0;
         /* no tilde or process substitution in arithmetic/name contexts */
         word* nullable w = compile_runtime_word(sh, a, text, 0, &ok);
+        if (!ok) {
+                if (owned)
+                        arena_destroy(&local);
+                sh_expand_error(sh, 1, "bad substitution: %s", text);
+                return xstrdup("");
+        }
+        char* nonnull r = expand_word_to_string_ir(sh, w);
+        if (owned)
+                arena_destroy(&local);
+        return r;
+}
+
+char* nonnull expand_arith_string(shell* nonnull sh, const char* nonnull text)
+{
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
+        int ok = 0;
+        word* nullable w = compile_runtime_word(sh, a, text, WCF_ARITH, &ok);
         if (!ok) {
                 if (owned)
                         arena_destroy(&local);

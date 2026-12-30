@@ -155,26 +155,6 @@ static void a_next(ap* nonnull a)
                 return;
         }
 
-        /* allow $name / ${name} inside arithmetic */
-        if (c == '$' && a->p[1]) {
-                a->p++;
-                if (*a->p == '{') {
-                        const char* nonnull q = a->p + 1;
-                        const char* nonnull ns = q;
-                        while (*q && *q != '}')
-                                q++;
-                        a->t.name = ns;
-                        a->t.name_len = (size_t)(q - ns);
-                        a->t.sub = NULL;
-                        if (*q == '}')
-                                q++;
-                        a->p = q;
-                        a->t.type = AT_NAME;
-                        return;
-                }
-                c = *a->p;
-        }
-
         if (a_isdigit((unsigned char)c)) {
                 const char* nonnull q = a->p;
                 intmax_t v = 0;

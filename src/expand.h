@@ -19,6 +19,7 @@ char* nonnull expand_pattern_word(shell* nonnull sh, const word* nullable w,
                                   unsigned char* nonnull* nonnull qmask);
 char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs);
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text);
+char* nonnull expand_arith_string(shell* nonnull sh, const char* nonnull text);
 
 /* does TEXT need the word-expansion pass before being used as arithmetic?
  * a plain expression can go straight to arith_eval. */

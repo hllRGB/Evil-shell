@@ -3412,7 +3412,7 @@ static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line,
         char* nullable tmp = NULL;
         const char* nonnull src = text;
         if (expand_text_needs_pass(text)) {
-                tmp = expand_to_string(sh, text);
+                tmp = expand_arith_string(sh, text);
                 src = tmp;
         }
         const char* nonnull q = src;
@@ -4181,7 +4181,7 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
         char* nullable exp_owned = NULL;
         const char* nonnull exp = c->u.arith.text;
         if (expand_text_needs_pass(exp)) {
-                exp_owned = expand_to_string(sh, exp);
+                exp_owned = expand_arith_string(sh, exp);
                 exp = exp_owned;
         }
         int err = 0;
