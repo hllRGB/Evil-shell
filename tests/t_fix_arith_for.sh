@@ -18,4 +18,28 @@ echo "quoted=$?"
 "$BASH" -c 'for ((i=0; 4/0; i++)); do echo bad; done; echo "cond_err=$?"'
 "$BASH" -c 'for ((i=0; i<2; 7++)); do echo $i; done; echo "step_err=$?"'
 
+# Header expansion must not accumulate scratch memory across iterations.
+rss_kb() {
+  local k v rest
+  while read -r k v rest; do
+    if [ "$k" = "VmRSS:" ]; then
+      printf '%s\n' "$v"
+      return
+    fi
+  done < "/proc/$$/status"
+}
+if [ -n "${ASAN_OPTIONS-}" ] || grep -q 'libclang_rt.asan\|libasan' "/proc/$$/maps"; then
+  # ASan quarantine retains the per-iteration heap string frees.
+  echo "header_rss_leak=no"
+else
+  before=$(rss_kb)
+  for ((i=0; "i < 100000"; i++)); do :; done
+  after=$(rss_kb)
+  if [ $((after - before)) -gt 8192 ]; then
+    echo "header_rss_leak=yes"
+  else
+    echo "header_rss_leak=no"
+  fi
+fi
+
 echo "Execution finish:t_fix_arith_for.sh"

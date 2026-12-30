@@ -3405,6 +3405,10 @@ static int valid_var_name(const char* nullable s)
 static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line, int* nonnull err)
 {
         (void)line; /* bash's own $LINENO here is quirky; do not pin it */
+        arena* nullable scratch = sh_scratch_arena(sh);
+        arena_checkpoint scratch_cp = {0};
+        if (scratch)
+                scratch_cp = arena_save(scratch);
         char* nullable tmp = NULL;
         const char* nonnull src = text;
         if (expand_text_needs_pass(text)) {
@@ -3418,6 +3422,8 @@ static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line,
         intmax_t v = *q ? arith_eval(sh, src, err) : 1;
         if (*err)
                 warnx_("%s: arithmetic syntax error", src);
+        if (scratch)
+                scratch_restore(sh, scratch_cp);
         free(tmp);
         return v;
 }
