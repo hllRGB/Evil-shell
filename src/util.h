@@ -74,12 +74,6 @@ const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullab
  * *ERR (when given) is set for an unterminated quote or a missing '}'. */
 const char* nonnull scan_dolbrace(const char* nonnull p, const char* nullable end,
                                   int* nullable err);
-/* find the closing `))` of an arithmetic context starting at p (after `((`).
- * Returns NULL on a definite mismatch or when END is reached; *INCOMPLETE
- * (when given) is set to 1 only for the latter (more input may still help). */
-const char* nullable scan_dparen_end(const char* nonnull p, const char* nonnull end,
-                                     int* nullable incomplete);
-
 /* ---- search path ---- */
 
 /* the compiled-in default when $PATH is unset (bash's DEFAULT_PATH_VALUE) */

@@ -44,6 +44,20 @@ static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, s
 
 /* ---------- forward decls ---------- */
 
+/* nested substitution parser results: MORE means more input may help */
+enum { SUB_PARSE_MORE = -1,
+       SUB_PARSE_ERROR = 0,
+       SUB_PARSE_OK = 1 };
+
+static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
+                         size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out);
+static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
+                                size_t* nonnull close_out, command * nullable * nonnull ast_out);
+static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const char* nonnull end,
+                            const char* nullable* nonnull after);
+static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                           const char* nullable* nonnull close_out);
+
 static command* nullable parse_list(parser* nonnull p, const stopset* nullable stop);
 
 static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t start, int extglob);
@@ -1747,11 +1761,11 @@ static size_t dparen_end(parser* nonnull p, size_t i)
 {
         for (;;) {
                 const char* nonnull in = p_text(p);
-                int incomplete = 0;
-                const char* nullable r = scan_dparen_end(in + i, in + p->lx.len, &incomplete);
-                if (r)
-                        return (size_t)(r - in);
-                if (!incomplete)
+                const char* nullable close = NULL;
+                int r = scan_dparen_end(p, in + i, in + p->lx.len, &close);
+                if (r == SUB_PARSE_OK)
+                        return (size_t)(close - in);
+                if (r != SUB_PARSE_MORE)
                         return SIZE_MAX;
                 if (!lexer_fetch(&p->lx))
                         return SIZE_MAX;
@@ -2030,9 +2044,14 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
                                         skip = scan_skip_dq(q, text_end);
                                 else if (ch == '`')
                                         skip = scan_skip_bt(q, text_end);
-                                else if (ch == '$' && q + 1 < text_end &&
-                                         (q[1] == '(' || q[1] == '{'))
-                                        skip = scan_skip_dollar(q, text_end);
+                                else if (ch == '$' && q + 1 < text_end) {
+                                        const char* nullable after = NULL;
+                                        int sr = scan_shell_subst(p, q, text_end, &after);
+                                        if (sr == SUB_PARSE_OK)
+                                                skip = after;
+                                        else if (q[1] == '(' || q[1] == '{')
+                                                skip = scan_skip_dollar(q, text_end);
+                                }
                                 if (skip) {
                                         q = (char*)skip;
                                         continue;
@@ -3044,12 +3063,6 @@ static int sub_debug(void)
 }
 #endif
 
-/* parse_sub_ast results: -1 means the fragment ended inside an unfinished
- * construct, so more input could still make it valid. */
-enum { SUB_PARSE_MORE = -1,
-       SUB_PARSE_ERROR = 0,
-       SUB_PARSE_OK = 1 };
-
 /* superset of compile_special(): any of these forces the general path */
 static const unsigned char cw_special_tbl[256] = {
     ['\\'] = 1,
@@ -3218,18 +3231,259 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
         parser_relex(&sp);
         command* nullable ast = NULL;
         if (!parse_list_catch(&sp, NULL, &ast)) {
+                int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
                 sub_table_rewind(p, table_n);
-                return SUB_PARSE_ERROR;
+                return res;
         }
         if (!(sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)) {
+                int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
                 sub_table_rewind(p, table_n);
-                return SUB_PARSE_ERROR;
+                return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
         return SUB_PARSE_OK;
+}
+
+/* Speculatively find the end of a $(...) or ${ ...; } substitution using the
+ * real parser, then roll back all allocations and sub-table entries. */
+static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const char* nonnull end,
+                            const char* nullable* nonnull after)
+{
+        if (at + 1 >= end)
+                return SUB_PARSE_ERROR;
+        if (at[1] == '(' && at + 2 < end && at[2] == '(')
+                return SUB_PARSE_ERROR; /* caller handles arithmetic expansion */
+        arena_checkpoint cp = arena_save(p->a);
+        size_t table_n = sub_table_mark(p);
+        size_t close = 0;
+        command* nullable ast = NULL;
+        int ok;
+        if (at[1] == '(') {
+                ok = parse_sub_ast(p, at, (size_t)(end - at), 2, &close, 0, &ast);
+        } else if (at[1] == '{' && at + 2 < end &&
+                   funsub_char((unsigned char)at[2])) {
+                size_t inner = at[2] == '|' ? 3 : 2;
+                ok = parse_sub_ast_funsub(p, at, (size_t)(end - at), inner, &close, &ast);
+        } else {
+                return SUB_PARSE_ERROR;
+        }
+        arena_restore(p->a, cp);
+        sub_table_rewind(p, table_n);
+        if (ok == SUB_PARSE_OK) {
+                if (close >= (size_t)(end - at))
+                        return SUB_PARSE_MORE;
+                *after = at + close + 1;
+        }
+        return ok;
+}
+
+/* double-quoted text inside an arithmetic context: quotes and nested
+ * substitutions hide arithmetic parentheses */
+static int scan_dparen_dq(parser* nonnull p, const char* nonnull q, const char* nonnull end,
+                          const char* nullable* nonnull after)
+{
+        q++;
+        while (q < end) {
+                char c = *q;
+                if (c == '\\') {
+                        q += (q + 1 < end) ? 2 : 1;
+                        continue;
+                }
+                if (c == '"') {
+                        *after = q + 1;
+                        return SUB_PARSE_OK;
+                }
+                if (c == '`') {
+                        const char* nonnull e = scan_skip_bt(q, end);
+                        if (!(e > q + 1 && e[-1] == '`'))
+                                return SUB_PARSE_MORE;
+                        q = e;
+                        continue;
+                }
+                if (c == '$' && q + 1 < end) {
+                        if (q[1] == '(' && q + 2 < end && q[2] == '(') {
+                                const char* nullable close = NULL;
+                                int r = scan_dparen_end(p, q + 3, end, &close);
+                                if (r != SUB_PARSE_OK)
+                                        return r;
+                                q = close + 2;
+                                continue;
+                        }
+                        if (q[1] == '(') {
+                                const char* nullable a = NULL;
+                                int r = scan_shell_subst(p, q, end, &a);
+                                if (r != SUB_PARSE_OK)
+                                        return r;
+                                q = a;
+                                continue;
+                        }
+                        if (q[1] == '{') {
+                                if (q + 2 < end &&
+                                    funsub_char((unsigned char)q[2])) {
+                                        const char* nullable a = NULL;
+                                        int r = scan_shell_subst(p, q, end, &a);
+                                        if (r != SUB_PARSE_OK)
+                                                return r;
+                                        q = a;
+                                        continue;
+                                }
+                                int derr = 0;
+                                const char* nonnull e = scan_dolbrace(q + 2, end, &derr);
+                                if (derr)
+                                        return e >= end ? SUB_PARSE_MORE : SUB_PARSE_ERROR;
+                                q = e;
+                                continue;
+                        }
+                        if (q[1] == '[') {
+                                const char* nonnull e = scan_skip_group(q + 2, end, '[', ']');
+                                if (e == end && (e == q + 2 || e[-1] != ']'))
+                                        return SUB_PARSE_MORE;
+                                q = e;
+                                continue;
+                        }
+                        if (q[1] == '\'') {
+                                q = scan_skip_dollar(q, end);
+                                continue;
+                        }
+                }
+                q++;
+        }
+        return SUB_PARSE_MORE;
+}
+
+/* parser-aware scan for the closing `))` of an arithmetic context. */
+static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                           const char* nullable* nonnull close_out)
+{
+        int depth = 0;
+        const char* nonnull q = start;
+        while (q < end) {
+                char c = *q;
+                if (c == '\\') {
+                        q += (q + 1 < end) ? 2 : 1;
+                        continue;
+                }
+                if (c == '\'') {
+                        const char* nonnull e = scan_skip_sq(q, end);
+                        if (!(e > q + 1 && e[-1] == '\''))
+                                return SUB_PARSE_MORE;
+                        q = e;
+                        continue;
+                }
+                if (c == '"') {
+                        const char* nullable a = NULL;
+                        int r = scan_dparen_dq(p, q, end, &a);
+                        if (r != SUB_PARSE_OK)
+                                return r;
+                        q = a;
+                        continue;
+                }
+                if (c == '`') {
+                        const char* nonnull e = scan_skip_bt(q, end);
+                        if (!(e > q + 1 && e[-1] == '`'))
+                                return SUB_PARSE_MORE;
+                        q = e;
+                        continue;
+                }
+                if (c == '$' && q + 1 < end) {
+                        if (q[1] == '(' && q + 2 < end && q[2] == '(') {
+                                const char* nullable close = NULL;
+                                int r = scan_dparen_end(p, q + 3, end, &close);
+                                if (r != SUB_PARSE_OK)
+                                        return r;
+                                q = close + 2;
+                                continue;
+                        }
+                        if (q[1] == '(') {
+                                const char* nullable a = NULL;
+                                int r = scan_shell_subst(p, q, end, &a);
+                                if (r != SUB_PARSE_OK)
+                                        return r;
+                                q = a;
+                                continue;
+                        }
+                        if (q[1] == '{') {
+                                if (q + 2 < end &&
+                                    funsub_char((unsigned char)q[2])) {
+                                        const char* nullable a = NULL;
+                                        int r = scan_shell_subst(p, q, end, &a);
+                                        if (r != SUB_PARSE_OK)
+                                                return r;
+                                        q = a;
+                                        continue;
+                                }
+                                int derr = 0;
+                                const char* nonnull e = scan_dolbrace(q + 2, end, &derr);
+                                if (derr)
+                                        return e >= end ? SUB_PARSE_MORE : SUB_PARSE_ERROR;
+                                q = e;
+                                continue;
+                        }
+                        if (q[1] == '[') {
+                                const char* nonnull e = scan_skip_group(q + 2, end, '[', ']');
+                                if (e == end && (e == q + 2 || e[-1] != ']'))
+                                        return SUB_PARSE_MORE;
+                                q = e;
+                                continue;
+                        }
+                        if (q[1] == '\'') {
+                                q = scan_skip_dollar(q, end);
+                                continue;
+                        }
+                }
+                if (c == '[') {
+                        /* array subscript: brackets balanced, but quotes and
+                         * escapes inside it still hide a ']' */
+                        int bd = 0;
+                        while (q < end) {
+                                char d = *q;
+                                if (d == '\\' && q + 1 < end) {
+                                        q += 2;
+                                        continue;
+                                }
+                                if (d == '\'' || d == '"') {
+                                        q = (d == '\'') ? scan_skip_sq(q, end)
+                                                        : scan_skip_dq(q, end);
+                                        continue;
+                                }
+                                if (d == '[')
+                                        bd++;
+                                else if (d == ']') {
+                                        bd--;
+                                        if (bd == 0) {
+                                                q++;
+                                                break;
+                                        }
+                                }
+                                q++;
+                        }
+                        continue;
+                }
+                if (c == '(') {
+                        depth++;
+                        q++;
+                        continue;
+                }
+                if (c == ')') {
+                        if (depth == 0) {
+                                if (q + 1 < end && q[1] == ')') {
+                                        *close_out = q;
+                                        return SUB_PARSE_OK;
+                                }
+                                if (q + 1 >= end)
+                                        return SUB_PARSE_MORE;
+                                return SUB_PARSE_ERROR;
+                        }
+                        depth--;
+                        q++;
+                        continue;
+                }
+                q++;
+        }
+        return SUB_PARSE_MORE;
 }
 
 /* live-input variant of parse_sub_ast for the boundary scan: the nested
@@ -3427,8 +3681,9 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
         }
         if (n == '(') {
                 if (s + 2 < end && s[2] == '(') {
-                        const char* nullable close = scan_dparen_end(s + 3, end, NULL);
-                        if (!close) {
+                        const char* nullable close = NULL;
+                        int r = scan_dparen_end(p, s + 3, end, &close);
+                        if (r != SUB_PARSE_OK) {
                                 cw_lit(c, "$", 1, c->in_dq);
                                 return s + 1;
                         }
@@ -3473,7 +3728,8 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                                 part->valsub = 1;
                         return s + (ref->end - ref->start);
                 }
-                if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast)) {
+                if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast) ==
+                    SUB_PARSE_OK) {
                         word_part* nonnull part = cw_emit(c, WE_CMDSUB);
                         part->u.cmdsub.ast = ast;
                         part->nofork = 1;
