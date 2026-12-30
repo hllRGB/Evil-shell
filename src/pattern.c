@@ -1101,10 +1101,7 @@ static int match_star_literal(pat p, const char* nonnull str, size_t n, int extg
         if (lead && !bytes_ascii(str, n))
                 return 0; /* the star must land on a character boundary */
         if (lead && trail) {
-                *out = core.len == 0;
-                for (size_t i = 0; !*out && i + core.len <= n; i++)
-                        if (!memcmp(str + i, core.s, core.len))
-                                *out = 1;
+                *out = core.len == 0 || memmem(str, n, core.s, core.len) != NULL;
         } else if (lead) {
                 *out = n >= core.len && !memcmp(str + n - core.len, core.s, core.len);
         } else {
