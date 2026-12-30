@@ -350,10 +350,10 @@ static int assign_to_var(shell* nonnull sh, var* nonnull v, const char* nullable
 }
 
 static int assign_decl_value(shell* nonnull sh, var* nonnull v, const char* nullable sub,
-                             int append, const char* nonnull val)
+                             int append, const char* nonnull val, int force_compound)
 {
         size_t vlen = strlen(val);
-        if (!sub && vlen >= 2 && val[0] == '(' && val[vlen - 1] == ')' &&
+        if ((!sub || force_compound) && vlen >= 2 && val[0] == '(' && val[vlen - 1] == ')' &&
             (v->attrs & (V_ARRAY | V_ASSOC))) {
                 arena local;
                 arena* a = sh_scratch_arena(sh);
@@ -838,7 +838,9 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                                 free(sub);
                                 continue;
                         }
-                        if (!noassign && assign_decl_value(sh, v, sub, append, val))
+                        if (!noassign &&
+                            assign_decl_value(sh, v, sub, append, val,
+                                              (o->set_mask & (V_ARRAY | V_ASSOC)) != 0))
                                 status = 1;
                         if (ro_set)
                                 apply_attrs(sh, v, V_READONLY, 0);

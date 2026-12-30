@@ -22,5 +22,7 @@ echo "bad_compound_elem=$?"
 echo "special_arrays=$?"
 "$BASH" -c 'cd /tmp; echo "${DIRSTACK[0]}"'
 echo "dirstack_lazy=$?"
+"$BASH" -c "declare -a e[10]=test; declare -a e[10]='(test)'; declare -p e"
+echo "declare_compound_sub=$?"
 
 echo "Execution finish:t_fix_array.sh"
