@@ -5285,7 +5285,29 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
                                         sh->ps.last_parse_error_kind = (int)q.err.kind;
                                         st = 2;
                                         *ran = 1;
-                                        *end = 1;
+                                        /* bash discards a malformed compound
+                                         * array assignment line and continues
+                                         * with the next input line */
+                                        int recover = q.err.kind == PERR_ARRAY_ASSIGN;
+                                        size_t nl = pi->len;
+                                        if (recover) {
+                                                size_t at = *pos + q.err.start;
+                                                if (at > pi->len)
+                                                        at = pi->len;
+                                                nl = at;
+                                                while (nl < pi->len && pi->s[nl] != '\n')
+                                                        nl++;
+                                        }
+                                        if (recover && nl < pi->len) {
+                                                for (size_t k = *pos; k <= nl && k < pi->len; k++)
+                                                        if (pi->s[k] == '\n')
+                                                                (*line)++;
+                                                *pos = nl + 1;
+                                                st = 1;
+                                                sh->lc.status = 1;
+                                        } else {
+                                                *end = 1;
+                                        }
                                 } else if (used == 0) {
                                         *end = 1; /* end of input */
                                 } else {
