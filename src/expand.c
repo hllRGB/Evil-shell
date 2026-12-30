@@ -223,20 +223,28 @@ static int str_ascii(const char* nonnull s)
         return 1;
 }
 
-static size_t str_char_len(const char* nonnull s)
+static size_t str_char_len_ex(const char* nonnull s, int* nonnull ascii_out)
 {
         size_t n = 0;
         for (; *s; s++, n++)
-                if ((unsigned char)*s >= 0x80)
+                if ((unsigned char)*s >= 0x80) {
+                        *ascii_out = 0;
                         return n + mb_str_len(s);
+                }
+        *ascii_out = 1;
         return n;
 }
 
-static size_t str_byte_off(const char* nonnull s, size_t idx)
+static size_t str_char_len(const char* nonnull s)
 {
-        if (!str_ascii(s))
+        int ascii;
+        return str_char_len_ex(s, &ascii);
+}
+
+static size_t str_byte_off(const char* nonnull s, size_t idx, size_t n, int ascii)
+{
+        if (!ascii)
                 return mb_byte_off(s, idx);
-        size_t n = strlen(s);
         return idx < n ? idx : n;
 }
 
@@ -1851,7 +1859,8 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 }
                 for (size_t k = 0; k < v->n; k++) {
                         char* nonnull s = v->v[k];
-                        intmax_t len = (intmax_t)str_char_len(s);
+                        int ascii;
+                        intmax_t len = (intmax_t)str_char_len_ex(s, &ascii);
                         intmax_t o = off;
                         if (o < 0)
                                 o += len;
@@ -1868,8 +1877,8 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                                 cnt = 0;
                         if (cnt > len - o)
                                 cnt = len - o;
-                        size_t bs = str_byte_off(s, (size_t)o);
-                        size_t be = str_byte_off(s, (size_t)(o + cnt));
+                        size_t bs = str_byte_off(s, (size_t)o, (size_t)len, ascii);
+                        size_t be = str_byte_off(s, (size_t)(o + cnt), (size_t)len, ascii);
                         char* nonnull ns = xstrndup(s + bs, be - bs);
                         pval_set(v, k, ns);
                 }
