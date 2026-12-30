@@ -113,19 +113,17 @@ if(NOT DEFINED CACHE{EVIL_SYSTEM_RCFILE})
     "System-wide bashrc sourced for interactive non-login shells (empty disables)")
 endif()
 
-if(NOT DEFINED CACHE{EVIL_SYSTEM_PROFILE})
-  set(EVIL_SYSTEM_PROFILE "")
-  foreach(f
+set(EVIL_SYSTEM_PROFILE "")
+foreach(f
       "/etc/profile"
       "/data/data/com.termux/files/usr/etc/profile")
-    if(NOT EVIL_SYSTEM_PROFILE AND EXISTS "${f}")
-      message(STATUS "Found system profile ${EVIL_SYSTEM_PROFILE}")
-      set(EVIL_SYSTEM_PROFILE "${f}")
-    endif()
-  endforeach()
-  set(EVIL_SYSTEM_PROFILE "${EVIL_SYSTEM_PROFILE}" CACHE STRING
+  if(NOT EVIL_SYSTEM_PROFILE AND EXISTS "${f}")
+    message(STATUS "Found system profile ${f}")
+    set(EVIL_SYSTEM_PROFILE "${f}")
+  endif()
+endforeach()
+set(EVIL_SYSTEM_PROFILE "${EVIL_SYSTEM_PROFILE}" CACHE STRING
     "System-wide profile sourced for login shells (empty disables)")
-endif()
 
 target_compile_definitions(evil PRIVATE
   EVIL_SYSTEM_RCFILE=\"${EVIL_SYSTEM_RCFILE}\"
