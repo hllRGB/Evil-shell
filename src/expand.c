@@ -21,7 +21,7 @@
 /* ================= parameter references ================= */
 
 static pval get_named(shell* nonnull sh, const char* nonnull name, const char* nullable sub,
-                      int* nonnull at, int* nonnull star);
+                      int len_mode, int* nonnull at, int* nonnull star);
 
 static void check_nounset(expctx* nonnull e, const char* nonnull name, param_op op,
                           pval* nonnull v, int at, int star);
@@ -565,7 +565,7 @@ static void collect_prefix_names(shell* nonnull sh, const char* nonnull prefix, 
 }
 
 static pval get_named(shell* nonnull sh, const char* nonnull name, const char* nullable sub,
-                      int* nonnull at, int* nonnull star)
+                      int len_mode, int* nonnull at, int* nonnull star)
 {
         pval r = {0};
         r.a = sh_scratch_arena(sh);
@@ -816,9 +816,22 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         intmax_t idx = arith_eval(sh, subexp, &err);
                         if (err)
                                 sh_error(sh, 1, "bad array subscript: %s", subexp);
+                        intmax_t ridx = idx;
+                        if ((v->attrs & V_ARRAY) && ridx < 0) {
+                                intmax_t max = var_array_max(v);
+                                ridx = (max == INTMAX_MAX)
+                                           ? INTMAX_MAX + (ridx + 1)
+                                           : (ridx < -(max + 1) ? -1 : ridx + max + 1);
+                                if (ridx < 0) {
+                                        if (len_mode)
+                                                sh_error(sh, 1, "[%s]: bad array subscript", subexp);
+                                        warnx_("%s: bad array subscript", v->name);
+                                }
+                        }
                         free(subexp);
                         if (v->attrs & V_ARRAY) {
-                                char* nullable av = var_array_get(v, idx);
+                                char* nullable av =
+                                    ridx < 0 ? NULL : var_array_get(v, ridx);
                                 if (av)
                                         pval_push(&r, av);
                         } else if (idx == 0 && v->value) {
@@ -2219,7 +2232,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, pval* nonnull v,
                 }
                 /* indirect: value of name is the real name */
                 int a0, s0;
-                pval tmp = get_named(sh, r->name, r->has_sub ? r->sub : NULL, &a0, &s0);
+                pval tmp = get_named(sh, r->name, r->has_sub ? r->sub : NULL, 0, &a0, &s0);
                 if (tmp.n > 0 && tmp.v[0][0])
                         indirect_name = xstrdup(tmp.v[0]);
                 pval_free(&tmp);
@@ -2249,7 +2262,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, pval* nonnull v,
         }
 
         const char* nullable name = indirect_name ? indirect_name : r->name;
-        *v = get_named(sh, name, r->has_sub ? r->sub : NULL, at, star);
+        *v = get_named(sh, name, r->has_sub ? r->sub : NULL, r->length, at, star);
         check_nounset(e, name, r->op, v, *at, *star);
 
         if (r->length) {
@@ -3646,7 +3659,7 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w
                 if (pp->op == POP_NONE && nm[0] && !pp->has_sub && !pp->length &&
                     !pp->indirect && strcmp(nm, "@") && strcmp(nm, "*")) {
                         int at, star;
-                        pval v = get_named(sh, nm, NULL, &at, &star);
+                        pval v = get_named(sh, nm, NULL, 0, &at, &star);
                         expctx e = {.sh = sh};
                         check_nounset(&e, nm, pp->op, &v, at, star);
                         char* nonnull r;

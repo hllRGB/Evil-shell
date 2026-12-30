@@ -24,5 +24,7 @@ echo "special_arrays=$?"
 echo "dirstack_lazy=$?"
 "$BASH" -c "declare -a e[10]=test; declare -a e[10]='(test)'; declare -p e"
 echo "declare_compound_sub=$?"
+"$BASH" -c 'a=(x y z); echo "${#a[-4]}"; echo after'; echo "bad_len_sub=$?"
+"$BASH" -c 'a=(x y z); echo "${a[-4]}x"'; echo "bad_elem_sub=$?"
 
 echo "Execution finish:t_fix_array.sh"
