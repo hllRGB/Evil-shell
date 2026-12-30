@@ -24,6 +24,7 @@ typedef struct {
         size_t lit;  /* U_LIT: offset in cp->lit */
         size_t nlit; /* U_LIT: literal bytes */
         size_t nch;  /* U_LIT: subject characters consumed */
+        unsigned char br_ascii[32]; /* U_BRACKET: ASCII match bitmap */
 } unit;
 
 typedef struct sh_pat {

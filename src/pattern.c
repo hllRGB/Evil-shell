@@ -645,10 +645,18 @@ static int ensure_units(sh_pat* nonnull cp)
                         continue;
                 } else if (!p.q[i] && c == '[') {
                         int dummy = 0;
-                        size_t consumed = bracket_parse(pat_sub(p, i, p.len - i), 0, &dummy);
+                        pat bp = pat_sub(p, i, p.len - i);
+                        size_t consumed = bracket_parse(bp, 0, &dummy);
                         if (consumed == SIZE_MAX)
                                 goto fail;
-                        cp->u[cp->nu++] = (unit){.kind = U_BRACKET, .off = i};
+                        unit bun = {.kind = U_BRACKET, .off = i};
+                        for (int ch = 0; ch < 128; ch++) {
+                                int matched = 0;
+                                bracket_parse(bp, (wchar_t)ch, &matched);
+                                if (matched)
+                                        bun.br_ascii[ch >> 3] |= (unsigned char)(1u << (ch & 7));
+                        }
+                        cp->u[cp->nu++] = bun;
                         i += consumed;
                         continue;
                 }
@@ -731,8 +739,15 @@ static int unit_step(const fpat* nonnull f, const unit* nonnull un, size_t b,
         case U_BRACKET: {
                 if (b + 1 >= f->nb)
                         return 0;
-                pat pp = pat_sub(f->cp->p, un->off, f->cp->p.len - un->off);
                 const char* nonnull sp = f->subj + f->bd[b];
+                unsigned char c = (unsigned char)*sp;
+                if (c < 0x80) {
+                        if (!(un->br_ascii[c >> 3] & (1u << (c & 7))))
+                                return 0;
+                        *bnext = b + 1;
+                        return 1;
+                }
+                pat pp = pat_sub(f->cp->p, un->off, f->cp->p.len - un->off);
                 if (match_bracket(&pp, &sp, f->subj + f->total) != 1)
                         return 0;
                 *bnext = b + 1;
