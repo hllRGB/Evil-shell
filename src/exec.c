@@ -2079,6 +2079,10 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
 {
         if (!strcmp(ai->name, "DIRSTACK"))
                 return 0; /* bash ignores whole-array DIRSTACK assignments */
+        if (strchr(ai->name, '[')) {
+                warnx_("%s: cannot assign list to array member", ai->name);
+                return 1;
+        }
         if (sh_restricted_name(sh, ai->name)) {
                 warnx_("%s: readonly variable", ai->name);
                 return 1;

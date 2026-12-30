@@ -2717,12 +2717,18 @@ static command* nullable parse_list(parser* nonnull p, const stopset* nullable s
 
 static int is_array_assign_word(const char* nonnull text)
 {
-        /* name= or name+= exactly */
+        /* name=, name+=, name[sub]= or name[sub]+= exactly */
         const char* nonnull q = text;
         if (!(isalpha((unsigned char)*q) || *q == '_'))
                 return 0;
         while (isalnum((unsigned char)*q) || *q == '_')
                 q++;
+        if (*q == '[') {
+                const char* nonnull e = scan_skip_group(q + 1, NULL, '[', ']');
+                if (!(e > q + 1 && e[-1] == ']'))
+                        return 0;
+                q = e;
+        }
         if (*q == '+')
                 q++;
         return q[0] == '=' && q[1] == '\0';
