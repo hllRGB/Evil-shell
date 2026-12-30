@@ -4,6 +4,43 @@
 
 #include "util.h"
 
+/* type definitions */
+enum unit_kind { U_LIT,
+                 U_ANY,
+                 U_STAR,
+                 U_BRACKET };
+
+#define FPAT_INLINE 64
+
+typedef struct pat {
+        const char* nonnull s;
+        const unsigned char* nonnull q;
+        size_t len;
+} pat;
+
+typedef struct {
+        enum unit_kind kind;
+        size_t off;  /* pattern offset */
+        size_t lit;  /* U_LIT: offset in cp->lit */
+        size_t nlit; /* U_LIT: literal bytes */
+        size_t nch;  /* U_LIT: subject characters consumed */
+} unit;
+
+typedef struct sh_pat {
+        pat p;
+        int extglob;
+        int plain_literal;
+        int has_star;
+        int has_extglob;
+        int units; /* 0 = not compiled, 1 = ok, -1 = unsupported */
+        unit* nonnull u;
+        size_t nu;
+        char* nonnull lit;
+        /* short patterns live on the stack: no heap traffic per match */
+        unit u_in[FPAT_INLINE];
+        char lit_in[FPAT_INLINE + 1];
+} sh_pat;
+
 /* qmask[i] != 0 -> pat[i] is literal (was quoted).
  * Returns 1 if str matches the whole pattern. */
 int sh_match(const char* nonnull pat, const unsigned char* nonnull qmask, const char* nonnull str);
@@ -28,41 +65,15 @@ void sh_match_longest_all(const char* nonnull pat, const unsigned char* nonnull 
                           const char* nonnull str, size_t n, const size_t* nonnull bd,
                           size_t nb, int extglob, size_t* nonnull ends);
 
-/* type definitions */
-enum unit_kind { U_LIT,
-                 U_ANY,
-                 U_STAR,
-                 U_BRACKET };
-
-#define FPAT_INLINE 64
-
-typedef struct pat {
-        const char* nonnull s;
-        const unsigned char* nonnull q;
-        size_t len;
-} pat;
-
-typedef struct {
-        enum unit_kind kind;
-        size_t off;  /* pattern offset */
-        size_t lit;  /* U_LIT: offset in fpat.lit */
-        size_t nlit; /* U_LIT: literal bytes */
-        size_t nch;  /* U_LIT: subject characters consumed */
-} unit;
-
-typedef struct {
-        pat p;
-        const char* nonnull subj;
-        size_t total;
-        size_t* nonnull bd; /* character boundaries of [subj, subj+total) */
-        size_t nb;          /* boundary count, nb >= 1 */
-        unit* nonnull u;
-        size_t nu;
-        char* nonnull lit;
-        /* short inputs live on the stack: no heap traffic per match */
-        size_t bd_in[FPAT_INLINE];
-        unit u_in[FPAT_INLINE];
-        char lit_in[FPAT_INLINE + 1];
-} fpat;
+/* compiled pattern reused across subjects */
+void sh_pat_init(sh_pat* nonnull cp, const char* nonnull pat,
+                 const unsigned char* nonnull qmask, int extglob);
+void sh_pat_free(sh_pat* nonnull cp);
+int sh_pat_match(sh_pat* nonnull cp, const char* nonnull str);
+int sh_pat_match_n(sh_pat* nonnull cp, const char* nonnull str, size_t n);
+size_t sh_pat_prefix_len(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest);
+size_t sh_pat_suffix_start(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest);
+void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
+                        const size_t* nonnull bd, size_t nb, size_t* nonnull ends);
 
 #endif

@@ -11,6 +11,20 @@ static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int
  * when it avoids backtracking. */
 #define FPAT_ONESHOT_MAX ((size_t)16 << 20)
 
+typedef struct {
+        const sh_pat* nonnull cp;
+        const char* nonnull subj;
+        size_t total;
+        size_t* nonnull bd; /* character boundaries of [subj, subj+total) */
+        size_t nb;          /* boundary count, nb >= 1 */
+        size_t bd_in[FPAT_INLINE];
+} fpat;
+
+static int ensure_units(sh_pat* nonnull cp);
+static int pat_plain_literal(pat p, int extglob);
+static int has_extglob_group(pat p);
+static int pat_has_star(pat p);
+
 static pat pat_sub(pat p, size_t off, size_t len)
 {
         return (pat){p.s + off, p.q + off, len};
@@ -515,14 +529,33 @@ static size_t* nonnull boundary_table(const char* nonnull s, size_t n, size_t* n
         return bd;
 }
 
-static void fpat_free(fpat* nonnull f)
+static void fpat_subject_free(fpat* nonnull f)
 {
         if (f->bd != f->bd_in)
                 free(f->bd);
-        if (f->u != f->u_in)
-                free(f->u);
-        if (f->lit != f->lit_in)
-                free(f->lit);
+}
+
+void sh_pat_free(sh_pat* nonnull cp)
+{
+        if (cp->u != cp->u_in)
+                free(cp->u);
+        if (cp->lit != cp->lit_in)
+                free(cp->lit);
+        cp->u = cp->u_in;
+        cp->lit = cp->lit_in;
+}
+
+void sh_pat_init(sh_pat* nonnull cp, const char* nonnull pattern,
+                 const unsigned char* nonnull qmask, int extglob)
+{
+        memset(cp, 0, sizeof(*cp));
+        cp->p = (pat){pattern, qmask, strlen(pattern)};
+        cp->extglob = extglob;
+        cp->plain_literal = pat_plain_literal(cp->p, extglob);
+        cp->has_extglob = has_extglob_group(cp->p);
+        cp->has_star = pat_has_star(cp->p);
+        cp->u = cp->u_in;
+        cp->lit = cp->lit_in;
 }
 
 /* number of characters in [s, s+n), requiring well-formed multibyte text */
@@ -581,14 +614,15 @@ static int pat_has_star(pat p)
         return 0;
 }
 
-static int fpat_compile(fpat* nonnull f, pat p, const char* nonnull subj, size_t n, int extglob)
+static int ensure_units(sh_pat* nonnull cp)
 {
-        memset(f, 0, sizeof(*f));
-        f->p = p;
-        f->subj = subj;
-        f->total = n;
-        f->u = p.len + 1 <= FPAT_INLINE ? f->u_in : xmalloc((p.len + 1) * sizeof(unit));
-        f->lit = p.len <= FPAT_INLINE ? f->lit_in : xmalloc(p.len + 1);
+        if (cp->units)
+                return cp->units > 0;
+        pat p = cp->p;
+        int extglob = cp->extglob;
+        cp->u = p.len + 1 <= FPAT_INLINE ? cp->u_in : xmalloc((p.len + 1) * sizeof(unit));
+        cp->lit = p.len <= FPAT_INLINE ? cp->lit_in : xmalloc(p.len + 1);
+        cp->nu = 0;
         size_t nlit = 0;
         size_t stars = 0;
         size_t i = 0;
@@ -598,14 +632,14 @@ static int fpat_compile(fpat* nonnull f, pat p, const char* nonnull subj, size_t
                     !p.q[i + 1] && p.s[i + 1] == '(') {
                         goto fail;
                 } else if (!p.q[i] && c == '?') {
-                        f->u[f->nu++] = (unit){.kind = U_ANY, .off = i};
+                        cp->u[cp->nu++] = (unit){.kind = U_ANY, .off = i};
                         i++;
                         continue;
                 } else if (!p.q[i] && c == '*') {
                         size_t j = i;
                         while (j < p.len && !p.q[j] && p.s[j] == '*')
                                 j++;
-                        f->u[f->nu++] = (unit){.kind = U_STAR, .off = i};
+                        cp->u[cp->nu++] = (unit){.kind = U_STAR, .off = i};
                         i = j;
                         stars++;
                         continue;
@@ -614,20 +648,20 @@ static int fpat_compile(fpat* nonnull f, pat p, const char* nonnull subj, size_t
                         size_t consumed = bracket_parse(pat_sub(p, i, p.len - i), 0, &dummy);
                         if (consumed == SIZE_MAX)
                                 goto fail;
-                        f->u[f->nu++] = (unit){.kind = U_BRACKET, .off = i};
+                        cp->u[cp->nu++] = (unit){.kind = U_BRACKET, .off = i};
                         i += consumed;
                         continue;
                 }
                 unit un = {.kind = U_LIT, .off = i, .lit = nlit};
                 while (i < p.len) {
                         if (p.q[i]) {
-                                f->lit[nlit++] = p.s[i];
+                                cp->lit[nlit++] = p.s[i];
                                 i++;
                                 continue;
                         }
                         c = p.s[i];
                         if (c == '\\' && i + 1 < p.len) {
-                                f->lit[nlit++] = p.s[i + 1];
+                                cp->lit[nlit++] = p.s[i + 1];
                                 i += 2;
                                 continue;
                         }
@@ -636,27 +670,43 @@ static int fpat_compile(fpat* nonnull f, pat p, const char* nonnull subj, size_t
                         if (extglob && strchr("?*+@!", c) && i + 1 < p.len && !p.q[i + 1] &&
                             p.s[i + 1] == '(')
                                 break;
-                        f->lit[nlit++] = c;
+                        cp->lit[nlit++] = c;
                         i++;
                 }
                 un.nlit = nlit - un.lit;
-                f->u[f->nu++] = un;
+                cp->u[cp->nu++] = un;
         }
         if (stars > 4096) /* the recursive matcher's depth limit */
                 goto fail;
-        fpat_boundaries(f, subj, n);
-        f->lit[nlit] = 0;
-        for (size_t k = 0; k < f->nu; k++) {
-                if (f->u[k].kind != U_LIT)
+        cp->lit[nlit] = 0;
+        for (size_t k = 0; k < cp->nu; k++) {
+                if (cp->u[k].kind != U_LIT)
                         continue;
-                if (!lit_char_count(f->lit + f->u[k].lit, f->u[k].nlit, &f->u[k].nch))
+                if (!lit_char_count(cp->lit + cp->u[k].lit, cp->u[k].nlit, &cp->u[k].nch))
                         goto fail;
         }
+        cp->units = 1;
         return 1;
 fail:
-        fpat_free(f);
-        memset(f, 0, sizeof(*f));
+        if (cp->u != cp->u_in)
+                free(cp->u);
+        if (cp->lit != cp->lit_in)
+                free(cp->lit);
+        cp->u = cp->u_in;
+        cp->lit = cp->lit_in;
+        cp->nu = 0;
+        cp->units = -1;
         return 0;
+}
+
+static void fpat_compile_subject(fpat* nonnull f, const sh_pat* nonnull cp,
+                                 const char* nonnull subj, size_t n)
+{
+        memset(f, 0, sizeof(*f));
+        f->cp = cp;
+        f->subj = subj;
+        f->total = n;
+        fpat_boundaries(f, subj, n);
 }
 
 /* one unit from boundary b; *bnext is the boundary after it */
@@ -669,7 +719,7 @@ static int unit_step(const fpat* nonnull f, const unit* nonnull un, size_t b,
                         return 0;
                 if (f->bd[b] + un->nlit > f->total)
                         return 0;
-                if (memcmp(f->subj + f->bd[b], f->lit + un->lit, un->nlit))
+                if (memcmp(f->subj + f->bd[b], f->cp->lit + un->lit, un->nlit))
                         return 0;
                 *bnext = b + un->nch;
                 return 1;
@@ -681,7 +731,7 @@ static int unit_step(const fpat* nonnull f, const unit* nonnull un, size_t b,
         case U_BRACKET: {
                 if (b + 1 >= f->nb)
                         return 0;
-                pat pp = pat_sub(f->p, un->off, f->p.len - un->off);
+                pat pp = pat_sub(f->cp->p, un->off, f->cp->p.len - un->off);
                 const char* nonnull sp = f->subj + f->bd[b];
                 if (match_bracket(&pp, &sp, f->subj + f->total) != 1)
                         return 0;
@@ -705,8 +755,8 @@ static int fpat_exact_full(const fpat* nonnull f)
         if (small)
                 memset(next_s, 0, K + 1), memset(cur_s, 0, K + 1);
         next[K] = 1;
-        for (size_t u = f->nu; u-- > 0;) {
-                const unit* un = &f->u[u];
+        for (size_t u = f->cp->nu; u-- > 0;) {
+                const unit* un = &f->cp->u[u];
                 if (un->kind == U_STAR) {
                         int any = 0;
                         for (size_t b = K + 1; b-- > 0;) {
@@ -742,8 +792,8 @@ static void fpat_longest(const fpat* nonnull f, size_t* nonnull ends)
         long long* cur = small ? cur_s : xmalloc((K + 1) * sizeof(long long));
         for (size_t b = 0; b <= K; b++)
                 next[b] = (long long)b;
-        for (size_t u = f->nu; u-- > 0;) {
-                const unit* un = &f->u[u];
+        for (size_t u = f->cp->nu; u-- > 0;) {
+                const unit* un = &f->cp->u[u];
                 if (un->kind == U_STAR) {
                         long long best = -1;
                         for (size_t b = K + 1; b-- > 0;) {
@@ -780,8 +830,8 @@ static size_t fpat_prefix(const fpat* nonnull f, int longest)
         if (small)
                 memset(prev_s, 0, K + 1), memset(cur_s, 0, K + 1);
         prev[0] = 1;
-        for (size_t u = 0; u < f->nu; u++) {
-                const unit* un = &f->u[u];
+        for (size_t u = 0; u < f->cp->nu; u++) {
+                const unit* un = &f->cp->u[u];
                 memset(cur, 0, K + 1);
                 if (un->kind == U_STAR) {
                         int any = 0;
@@ -832,8 +882,8 @@ static size_t fpat_suffix(const fpat* nonnull f, int longest)
         if (small)
                 memset(next_s, 0, K + 1), memset(cur_s, 0, K + 1);
         next[K] = 1;
-        for (size_t u = f->nu; u-- > 0;) {
-                const unit* un = &f->u[u];
+        for (size_t u = f->cp->nu; u-- > 0;) {
+                const unit* un = &f->cp->u[u];
                 memset(cur, 0, K + 1);
                 if (un->kind == U_STAR) {
                         int any = 0;
@@ -980,83 +1030,131 @@ static int match_star_literal(pat p, const char* nonnull str, size_t n, int extg
         return 1;
 }
 
+int sh_pat_match_n(sh_pat* nonnull cp, const char* nonnull str, size_t n)
+{
+        pat p = cp->p;
+        int extglob = cp->extglob;
+        int fast;
+        if (match_star_literal(p, str, n, extglob, &fast))
+                return fast;
+        if (cp->has_extglob || !cp->has_star || (p.len && n > FPAT_ONESHOT_MAX / p.len))
+                return match_seq(p, str, str + n, extglob, 0);
+        if (ensure_units(cp)) {
+                fpat f;
+                fpat_compile_subject(&f, cp, str, n);
+                int r = fpat_exact_full(&f);
+                fpat_subject_free(&f);
+                return r;
+        }
+        return match_seq(p, str, str + n, extglob, 0);
+}
+
+int sh_pat_match(sh_pat* nonnull cp, const char* nonnull str)
+{
+        return sh_pat_match_n(cp, str, strlen(str));
+}
+
+size_t sh_pat_prefix_len(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest)
+{
+        pat p = cp->p;
+        if (cp->plain_literal && bytes_ascii(str, n)) {
+                if (p.len > n || memcmp(str, p.s, p.len))
+                        return SIZE_MAX;
+                (void)longest; /* a literal prefix has a single length */
+                return p.len;
+        }
+        if (ensure_units(cp)) {
+                fpat f;
+                fpat_compile_subject(&f, cp, str, n);
+                size_t r = fpat_prefix(&f, longest);
+                fpat_subject_free(&f);
+                return r;
+        }
+        return slow_prefix(p, str, n, cp->extglob, longest);
+}
+
+size_t sh_pat_suffix_start(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest)
+{
+        pat p = cp->p;
+        if (cp->plain_literal && bytes_ascii(str, n)) {
+                if (p.len > n || memcmp(str + n - p.len, p.s, p.len))
+                        return SIZE_MAX;
+                (void)longest; /* a literal suffix has a single length */
+                return n - p.len;
+        }
+        if (ensure_units(cp)) {
+                fpat f;
+                fpat_compile_subject(&f, cp, str, n);
+                size_t r = fpat_suffix(&f, longest);
+                fpat_subject_free(&f);
+                return r;
+        }
+        return slow_suffix(p, str, n, cp->extglob, longest);
+}
+
+void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
+                        const size_t* nonnull bd, size_t nb, size_t* nonnull ends)
+{
+        pat p = cp->p;
+        if (ensure_units(cp)) {
+                fpat f;
+                fpat_compile_subject(&f, cp, str, n);
+                fpat_longest(&f, ends);
+                fpat_subject_free(&f);
+                return;
+        }
+        for (size_t b = 0; b < nb; b++) {
+                ends[b] = SIZE_MAX;
+                for (size_t e = nb; e-- > b + 1;)
+                        if (match_seq(p, str + bd[b], str + bd[e], cp->extglob, 0)) {
+                                ends[b] = e;
+                                break;
+                        }
+        }
+}
+
 int sh_match_extglob_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
                        const char* nonnull str, size_t n)
 {
         assert(pattern && qmask && str);
-        pat p = {pattern, qmask, strlen(pattern)};
-        int fast;
-        if (match_star_literal(p, str, n, 1, &fast))
-                return fast;
-        if (has_extglob_group(p) || !pat_has_star(p) ||
-            (p.len && n > FPAT_ONESHOT_MAX / p.len))
-                return match_seq(p, str, str + n, 1, 0);
-        fpat f;
-        if (fpat_compile(&f, p, str, n, 1)) {
-                int r = fpat_exact_full(&f);
-                fpat_free(&f);
-                return r;
-        }
-        return match_seq(p, str, str + n, 1, 0);
+        sh_pat cp;
+        sh_pat_init(&cp, pattern, qmask, 1);
+        int r = sh_pat_match_n(&cp, str, n);
+        sh_pat_free(&cp);
+        return r;
 }
 
 int sh_match_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
                const char* nonnull str, size_t n)
 {
         assert(pattern && qmask && str);
-        pat p = {pattern, qmask, strlen(pattern)};
-        int fast;
-        if (match_star_literal(p, str, n, 0, &fast))
-                return fast;
-        if (!pat_has_star(p) || (p.len && n > FPAT_ONESHOT_MAX / p.len))
-                return match_seq(p, str, str + n, 0, 0);
-        fpat f;
-        if (fpat_compile(&f, p, str, n, 0)) {
-                int r = fpat_exact_full(&f);
-                fpat_free(&f);
-                return r;
-        }
-        return match_seq(p, str, str + n, 0, 0);
+        sh_pat cp;
+        sh_pat_init(&cp, pattern, qmask, 0);
+        int r = sh_pat_match_n(&cp, str, n);
+        sh_pat_free(&cp);
+        return r;
 }
 
 size_t sh_match_prefix_len(const char* nonnull pattern, const unsigned char* nonnull qmask,
                            const char* nonnull str, size_t n, int extglob, int longest)
 {
         assert(pattern && qmask && str);
-        pat p = {pattern, qmask, strlen(pattern)};
-        if (pat_plain_literal(p, extglob) && bytes_ascii(str, n)) {
-                if (p.len > n || memcmp(str, p.s, p.len))
-                        return SIZE_MAX;
-                (void)longest; /* a literal prefix has a single length */
-                return p.len;
-        }
-        fpat f;
-        if (fpat_compile(&f, p, str, n, extglob)) {
-                size_t r = fpat_prefix(&f, longest);
-                fpat_free(&f);
-                return r;
-        }
-        return slow_prefix(p, str, n, extglob, longest);
+        sh_pat cp;
+        sh_pat_init(&cp, pattern, qmask, extglob);
+        size_t r = sh_pat_prefix_len(&cp, str, n, longest);
+        sh_pat_free(&cp);
+        return r;
 }
 
 size_t sh_match_suffix_start(const char* nonnull pattern, const unsigned char* nonnull qmask,
                              const char* nonnull str, size_t n, int extglob, int longest)
 {
         assert(pattern && qmask && str);
-        pat p = {pattern, qmask, strlen(pattern)};
-        if (pat_plain_literal(p, extglob) && bytes_ascii(str, n)) {
-                if (p.len > n || memcmp(str + n - p.len, p.s, p.len))
-                        return SIZE_MAX;
-                (void)longest; /* a literal suffix has a single length */
-                return n - p.len;
-        }
-        fpat f;
-        if (fpat_compile(&f, p, str, n, extglob)) {
-                size_t r = fpat_suffix(&f, longest);
-                fpat_free(&f);
-                return r;
-        }
-        return slow_suffix(p, str, n, extglob, longest);
+        sh_pat cp;
+        sh_pat_init(&cp, pattern, qmask, extglob);
+        size_t r = sh_pat_suffix_start(&cp, str, n, longest);
+        sh_pat_free(&cp);
+        return r;
 }
 
 void sh_match_longest_all(const char* nonnull pattern, const unsigned char* nonnull qmask,
@@ -1064,21 +1162,10 @@ void sh_match_longest_all(const char* nonnull pattern, const unsigned char* nonn
                           size_t nb, int extglob, size_t* nonnull ends)
 {
         assert(pattern && qmask && str && bd && ends);
-        pat p = {pattern, qmask, strlen(pattern)};
-        fpat f;
-        if (fpat_compile(&f, p, str, n, extglob)) {
-                fpat_longest(&f, ends);
-                fpat_free(&f);
-                return;
-        }
-        for (size_t b = 0; b < nb; b++) {
-                ends[b] = SIZE_MAX;
-                for (size_t e = nb; e-- > b + 1;)
-                        if (match_seq(p, str + bd[b], str + bd[e], extglob, 0)) {
-                                ends[b] = e;
-                                break;
-                        }
-        }
+        sh_pat cp;
+        sh_pat_init(&cp, pattern, qmask, extglob);
+        sh_pat_longest_all(&cp, str, n, bd, nb, ends);
+        sh_pat_free(&cp);
 }
 
 int sh_match_extglob(const char* nonnull pattern, const unsigned char* nonnull qmask,

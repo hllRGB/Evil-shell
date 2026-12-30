@@ -836,12 +836,6 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
 
 /* ================= pattern operations ================= */
 
-static int match_exact(shell* nonnull sh, const char* nonnull pat, const unsigned char* nonnull q, const char* nonnull s, size_t n)
-{
-        return sh->shopts.extglob ? sh_match_extglob_n(pat, q, s, n)
-                                  : sh_match_n(pat, q, s, n);
-}
-
 /* index of OFF in the boundary table, SIZE_MAX if it is not a boundary */
 static size_t bd_find(const size_t* nonnull bd, size_t nb, size_t off)
 {
@@ -885,10 +879,10 @@ static size_t* nonnull char_boundaries(shell* nonnull sh, const char* nonnull s,
         return b;
 }
 
-static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, const char* nonnull pat, const unsigned char* nonnull q, int longest)
+static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, sh_pat* nonnull cp, int longest)
 {
         char* nonnull s = *sp;
-        size_t best = sh_match_prefix_len(pat, q, s, strlen(s), sh->shopts.extglob, longest);
+        size_t best = sh_pat_prefix_len(cp, s, strlen(s), longest);
         if (best == SIZE_MAX || best == 0)
                 return;
         char* nonnull n = sc_strdup(sh, s + best);
@@ -896,11 +890,11 @@ static void remove_prefix(shell* nonnull sh, char* nonnull* nonnull sp, const ch
         *sp = n;
 }
 
-static void remove_suffix(shell* nonnull sh, char* nonnull* nonnull sp, const char* nonnull pat, const unsigned char* nonnull q, int longest)
+static void remove_suffix(shell* nonnull sh, char* nonnull* nonnull sp, sh_pat* nonnull cp, int longest)
 {
         char* nonnull s = *sp;
         size_t total = strlen(s);
-        size_t best = sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, longest);
+        size_t best = sh_pat_suffix_start(cp, s, total, longest);
         if (best == SIZE_MAX || best == total)
                 return;
         char* nonnull n = sc_strndup(sh, s, best);
@@ -951,15 +945,15 @@ static char* nonnull patsub_prepare_repl(const char* nonnull repl, const unsigne
         return sb_finish(&b);
 }
 
-static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char* nonnull pat, const unsigned char* nonnull q,
-                        const char* nonnull repl, const unsigned char* nullable rq, int expand, int global, int mode)
+static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, sh_pat* nonnull cp,
+                        const char* nonnull pat, const char* nonnull repl,
+                        const unsigned char* nullable rq, int expand, int global, int mode)
 {
         char* nonnull s = *sp;
         strbuf out;
         sb_init(&out);
 
-        if (!s[0] && pat[0] &&
-            (sh->shopts.extglob ? sh_match_extglob(pat, q, "") : sh_match(pat, q, ""))) {
+        if (!s[0] && pat[0] && sh_pat_match(cp, "")) {
                 sb_put_repl(&out, repl, rq, expand, s, 0);
                 sc_free(sh, s);
                 *sp = sc_take(sh, sb_finish(&out));
@@ -968,9 +962,8 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
 
         if (mode == 1 || mode == 2) { /* prefix / suffix: boundaries are not needed */
                 size_t total = strlen(s);
-                size_t best = mode == 1
-                                  ? sh_match_prefix_len(pat, q, s, total, sh->shopts.extglob, 1)
-                                  : sh_match_suffix_start(pat, q, s, total, sh->shopts.extglob, 1);
+                size_t best = mode == 1 ? sh_pat_prefix_len(cp, s, total, 1)
+                                        : sh_pat_suffix_start(cp, s, total, 1);
                 if (best != SIZE_MAX) {
                         if (mode == 1) {
                                 sb_put_repl(&out, repl, rq, expand, s, best);
@@ -987,7 +980,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                 return;
         }
 
-        int literal = pat_literal(pat, q);
+        int literal = pat_literal(pat, cp->p.q);
         if (literal && str_ascii(s)) {
                 /* byte offsets are character boundaries: plain byte scan */
                 size_t total = strlen(s);
@@ -1025,7 +1018,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
         size_t* nullable ends = NULL;
         if (!literal) {
                 ends = sc_alloc(sh, nb * sizeof(size_t));
-                sh_match_longest_all(pat, q, s, total, bd, nb, sh->shopts.extglob, ends);
+                sh_pat_longest_all(cp, s, total, bd, nb, ends);
         }
         while (ci < nb - 1) {
                 size_t i = bd[ci];
@@ -1033,7 +1026,7 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, const char
                 if (literal) {
                         /* only one end can match */
                         size_t cj = bd_find(bd, nb, i + plen);
-                        if (cj != SIZE_MAX && cj > ci && match_exact(sh, pat, q, s + i, plen))
+                        if (cj != SIZE_MAX && cj > ci && sh_pat_match_n(cp, s + i, plen))
                                 mcj = cj;
                 } else if (ends[ci] != SIZE_MAX && ends[ci] > ci) {
                         mcj = ends[ci];
@@ -1631,12 +1624,15 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 char* nonnull pat = oparg_pattern(e, pp->u.word, &q);
                 int longest = op == POP_STRIP_PREFIX_LONG || op == POP_STRIP_SUFFIX_LONG;
                 int is_prefix = op == POP_STRIP_PREFIX || op == POP_STRIP_PREFIX_LONG;
+                sh_pat cp;
+                sh_pat_init(&cp, pat, q, sh->shopts.extglob);
                 for (size_t k = 0; k < v->n; k++) {
                         if (is_prefix)
-                                remove_prefix(sh, &v->v[k], pat, q, longest);
+                                remove_prefix(sh, &v->v[k], &cp, longest);
                         else
-                                remove_suffix(sh, &v->v[k], pat, q, longest);
+                                remove_suffix(sh, &v->v[k], &cp, longest);
                 }
+                sh_pat_free(&cp);
                 free(pat);
                 free(q);
                 return;
@@ -1662,8 +1658,11 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         mode = 1;
                 else if (op == POP_SUBST_SUFFIX)
                         mode = 2;
+                sh_pat cp;
+                sh_pat_init(&cp, pat, q, sh->shopts.extglob);
                 for (size_t k = 0; k < v->n; k++)
-                        replace_pat(sh, &v->v[k], pat, q, repl, expand ? NULL : rq, expand, global, mode);
+                        replace_pat(sh, &v->v[k], &cp, pat, repl, expand ? NULL : rq, expand, global, mode);
+                sh_pat_free(&cp);
                 free(pat);
                 free(q);
                 free(rq);
@@ -2740,9 +2739,12 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
         unsigned char* nonnull cq = ta ? arena_alloc(ta, clen + 1) : xmalloc(clen + 1);
         memcpy(cq, q, clen);
         cq[clen] = 0;
+        sh_pat cp;
+        sh_pat_init(&cp, comp, cq, sh->shopts.extglob);
 
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d) {
+                sh_pat_free(&cp);
                 out_strfree(ta, comp);
                 out_strfree(ta, cq);
                 return;
@@ -2784,8 +2786,7 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
                         out_strfree(ta, lc);
                         out_strfree(ta, ln);
                 } else {
-                        m = sh->shopts.extglob ? sh_match_extglob(comp, cq, nm)
-                                               : sh_match(comp, cq, nm);
+                        m = sh_pat_match(&cp, nm);
                 }
                 if (!m)
                         continue;
@@ -2801,6 +2802,7 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
                 }
         }
         closedir(d);
+        sh_pat_free(&cp);
         out_strfree(ta, comp);
         out_strfree(ta, cq);
 }
