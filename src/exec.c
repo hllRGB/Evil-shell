@@ -2045,25 +2045,33 @@ static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
                         const char* nullable eq = array_elem_split(s, &ke, &eapp);
                         if (eq) {
                                 char* nonnull subtext = xstrndup(s + 1, (size_t)(ke - s - 1));
+                                if (!*subtext) {
+                                        free(subtext);
+                                        warnx_("%s: bad array subscript", s);
+                                        return 1;
+                                }
+                                if (!strcmp(subtext, "*") || !strcmp(subtext, "@")) {
+                                        free(subtext);
+                                        warnx_("%s: cannot assign to non-numeric index", s);
+                                        return 1;
+                                }
                                 intmax_t explicit_idx = 0;
                                 int er = sh_eval_subscript(sh, subtext, &explicit_idx);
                                 free(subtext);
-                                if (er == 1) {
-                                        char* nonnull st = xstrdup(s + 1);
-                                        sh_arith_error(sh, "%s: arithmetic syntax error: operand expected", st);
-                                }
-                                if (er == 2) {
-                                        warnx_("%s: bad array subscript", v->name);
+                                if (er) {
+                                        warnx_("%s: bad array subscript", s);
                                         return 1;
                                 }
-                                if (explicit_idx >= 0) {
-                                        idx = (size_t)explicit_idx;
-                                        char* nullable cv = convert_array_value(sh, v, eq, &eapp);
-                                        sh_element_set(sh, v, 1, NULL, explicit_idx, eapp, cv);
-                                        free(cv);
-                                        next = idx + 1;
-                                        continue;
+                                if (explicit_idx < 0) {
+                                        warnx_("%s: bad array subscript", s);
+                                        return 1;
                                 }
+                                idx = (size_t)explicit_idx;
+                                char* nullable cv = convert_array_value(sh, v, eq, &eapp);
+                                sh_element_set(sh, v, 1, NULL, explicit_idx, eapp, cv);
+                                free(cv);
+                                next = idx + 1;
+                                continue;
                         }
                         int capp = 0;
                         char* nonnull cv = convert_array_value(sh, v, value, &capp);

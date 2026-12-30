@@ -16,5 +16,7 @@ echo "let_array=$?"
 echo "scalar_after_paren=$?"
 "$BASH" -c 'set -o posix; a=(1 2); readonly a; readonly -a | grep " a="'
 echo "readonly_posix=$?"
+"$BASH" -c $'d=(orig)\nd=([]=abcde [1]="test test" [*]=last [-65]=negative )\ndeclare -p d\nd=(orig)\nd=([0]=abcde [1]="test test" [*]=last )\ndeclare -p d\nd=(orig)\nd=([1]="test test" [-65]=negative )\ndeclare -p d'
+echo "bad_compound_elem=$?"
 
 echo "Execution finish:t_fix_array.sh"
