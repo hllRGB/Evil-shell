@@ -4204,6 +4204,8 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
         procsub_close(sh, pmark);
         if (sh->xs.flow_kind != EXN_NONE)
                 return sh->xs.flow_code;
+        if (err == 6) /* array subscript error aborts this command */
+                sh_throw(sh, EXN_ARITH, 1, 0);
         if (err)
                 return 1; /* (( )) errors are not fatal (bash) */
         return v == 0 ? 1 : 0;

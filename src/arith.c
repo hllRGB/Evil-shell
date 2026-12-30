@@ -1,6 +1,7 @@
 // vim: set sw=8 ts=8 et:
 #include "arith.h"
 
+#include "builtins.h"
 #include "exec.h"
 #include "expand.h"
 
@@ -10,7 +11,7 @@ static aval a_assign(ap* nonnull a);
 
 static aval a_ternary(ap* nonnull a);
 
-static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err);
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err, int expanded);
 
 static aval a_unary(ap* nonnull a);
 
@@ -341,10 +342,28 @@ static intmax_t eval_str(ap* nonnull a, const char* nullable s, int depth)
                 return 0;
         }
         int err = 0;
-        intmax_t v = arith_depth(a->sh, s, depth, &err);
+        intmax_t v = arith_depth(a->sh, s, depth, &err, a->expanded);
         if (err)
                 a->err = 1;
         return v;
+}
+
+/* Evaluate an indexed-array subscript. With array_expand_once and an
+ * already-expanded expression (let), bash does not word-expand it again. */
+static intmax_t eval_subscript(ap* nonnull a, const char* nonnull sub, int* nonnull err)
+{
+        *err = 0;
+        if (a->depth >= 256) {
+                a->err = 1;
+                return 0;
+        }
+        int noexp = a->expanded &&
+                    (shell_shopt_on(a->sh, "array_expand_once") ||
+                     shell_shopt_on(a->sh, "assoc_expand_once"));
+        char* nullable subexp = noexp ? NULL : expand_arith_string(a->sh, sub);
+        intmax_t idx = arith_depth(a->sh, subexp ? subexp : sub, a->depth + 1, err, 0);
+        free(subexp);
+        return idx;
 }
 
 static intmax_t elem_value(ap* nonnull a, var* nullable v, int has_idx, intmax_t idx, int is_assoc, const char* nullable key, int depth)
@@ -417,20 +436,18 @@ static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
 {
         if (a->noeval)
                 return;
+        if (l->bad_sub) {
+                warnx_("`%.*s[]': not a valid identifier", (int)l->name_len, l->name);
+                return;
+        }
         if (l->defer_idx) {
                 l->defer_idx = 0;
-                if (a->depth >= 256) {
-                        a->err = 1;
-                        return;
-                }
                 char* nonnull sub = xstrndup(l->sub, l->sub_len);
-                char* nonnull subexp = expand_to_string(a->sh, sub);
-                free(sub);
                 int err = 0;
-                l->idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
-                free(subexp);
+                l->idx = eval_subscript(a, sub, &err);
+                free(sub);
                 if (err) {
-                        a->err = 1;
+                        a->err = 6; /* subscript error is fatal to this command */
                         return;
                 }
         }
@@ -583,6 +600,18 @@ static aval a_primary(ap* nonnull a)
                 /* `name = expr' does not read the old value (bash) */
                 int skip_old = a->t.type == AT_OP && a->t.op[0] == '=' && a->t.op[1] == '\0';
                 if (has_sub) {
+                        if (a->t.sub_len == 0) {
+                                /* bash reports an empty subscript but keeps
+                                 * the expression value and does not store */
+                                r.lval = 1;
+                                r.has_idx = 1;
+                                r.bad_sub = 1;
+                                r.name = name_span;
+                                r.name_len = name_span_len;
+                                r.v = v;
+                                r.val = 0;
+                                return r;
+                        }
                         if (v && (v->attrs & V_ASSOC)) {
                                 r.lval = 1;
                                 r.v = v;
@@ -611,15 +640,9 @@ static aval a_primary(ap* nonnull a)
                         intmax_t idx = 0;
                         if (!a->noeval) {
                                 int err = 0;
-                                if (a->depth >= 256) {
-                                        a->err = 1;
-                                } else {
-                                        char* nonnull subexp = expand_to_string(a->sh, sub);
-                                        idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
-                                        free(subexp);
-                                }
+                                idx = eval_subscript(a, sub, &err);
                                 if (err)
-                                        a->err = 1;
+                                        a->err = 6;
                         }
                         /* expansion may have unset or rebound the variable */
                         v = var_find(a->sh->scope, name);
@@ -1128,9 +1151,9 @@ static intmax_t a_comma(ap* nonnull a)
         return v.val;
 }
 
-static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err)
+static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int depth, int* nullable err, int expanded)
 {
-        ap a = {.sh = sh, .p = expr, .depth = depth};
+        ap a = {.sh = sh, .p = expr, .depth = depth, .expanded = expanded};
         a_next(&a);
         if (a.t.type == AT_END) {
                 /* empty expression is 0, but an invalid leading character
@@ -1153,7 +1176,16 @@ static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int dep
 intmax_t arith_eval(shell* nonnull sh, const char* nonnull expr, int* nullable err)
 {
         int e = 0;
-        intmax_t v = arith_depth(sh, expr, 0, &e);
+        intmax_t v = arith_depth(sh, expr, 0, &e, 0);
+        if (err)
+                *err = e;
+        return v;
+}
+
+intmax_t arith_eval_expanded(shell* nonnull sh, const char* nonnull expr, int* nullable err)
+{
+        int e = 0;
+        intmax_t v = arith_depth(sh, expr, 0, &e, 1);
         if (err)
                 *err = e;
         return v;

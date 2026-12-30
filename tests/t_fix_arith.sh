@@ -31,4 +31,21 @@ printf 'x=4+\ndeclare -i x\nx+=7 y=4\necho "x=$x y=${y-unset}"\n' > "$TMPDIR/ari
 "$BASH" -c 'x=2; declare -i x; x+="4+"; echo "x=$x"'; echo "iadd_bad_rhs=$?"
 "$BASH" -c 'x=2; declare -i x; x+=""; echo "x=$x"'; echo "iadd_empty_rhs=$?"
 
+# Empty quoted subscripts and array_expand_once/assoc_expand_once.
+cat > "$TMPDIR/arith_sub.sh" <<'EOF'
+declare -a a
+a[0]=5
+(( a[""]=24 )); echo "empty_cmd=$? a0=${a[0]}"
+: $(( a[""]=25 )); echo "empty_sub=$? a0=${a[0]}"
+(( a[" "]=11 )); echo "space=$? a0=${a[0]}"
+let 'a[""]=26'; echo "let_empty=$? a0=${a[0]}"
+let "a[\" \"]"=18; echo "let_space=$? a0=${a[0]}"
+shopt -s assoc_expand_once
+let 'a[""]=27'; echo "let_empty_on=$? a0=${a[0]}"
+let "a[\" \"]"=19; echo "let_space_on=$? a0=${a[0]}"
+(( a[\" \"]=16 )); echo "esc_space_on=$? a0=${a[0]}"
+(( a[""]=28 )); echo "empty_cmd_on=$? a0=${a[0]}"
+EOF
+"$BASH" "$TMPDIR/arith_sub.sh"
+
 echo "Execution finish:t_fix_arith.sh"

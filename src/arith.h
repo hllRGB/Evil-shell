@@ -6,6 +6,8 @@
 
 /* Evaluate a bash arithmetic expression. *err set to 1 on error. */
 intmax_t arith_eval(shell* nonnull sh, const char* nonnull expr, int* nullable err);
+/* like arith_eval, for an expression already shell-expanded by the caller (let) */
+intmax_t arith_eval_expanded(shell* nonnull sh, const char* nonnull expr, int* nullable err);
 
 /* type definitions */
 typedef struct atok {
@@ -28,6 +30,7 @@ typedef struct ap {
         int err;
         int depth;
         int rec; /* grammar recursion depth */
+        int expanded; /* expression was already shell-expanded (let) */
         int noeval;
         const char* nullable err_name; /* err == 5: the unbound variable */
         size_t err_name_len;
@@ -44,6 +47,7 @@ typedef struct aval {
         int is_assoc;
         int has_idx;
         int defer_idx; /* array subscript evaluated after the RHS */
+        int bad_sub;   /* empty arithmetic subscript: report but do not store */
         const char* nullable sub; /* deferred subscript text */
         size_t sub_len;
         int unset; /* read of a variable that does not exist (nounset) */

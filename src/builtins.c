@@ -3562,10 +3562,12 @@ int bi_let(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int st = 1;
         for (int i = 1; i < argc; i++) {
                 int err = 0;
-                intmax_t v = arith_eval(sh, argv[i], &err);
+                intmax_t v = arith_eval_expanded(sh, argv[i], &err);
                 if (err) {
                         if (err != 4) /* 4: already reported (readonly) */
                                 warnx_("let: %s: arithmetic syntax error", argv[i]);
+                        if (err == 6) /* array subscript error aborts this command */
+                                sh_throw(sh, EXN_ARITH, 1, 0);
                         return 1;
                 }
                 st = v == 0;
