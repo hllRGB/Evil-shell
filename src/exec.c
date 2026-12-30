@@ -4531,7 +4531,10 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                                 continue;
                         }
                         cmd_seen = 1;
-                        expand_word_ir(sh, w, XF_SPLIT | XF_GLOB | XF_TILDE, &words);
+                        int wflags = XF_TILDE;
+                        if (!w->no_split)
+                                wflags |= XF_SPLIT | XF_GLOB;
+                        expand_word_ir(sh, w, wflags, &words);
                 }
         }
 

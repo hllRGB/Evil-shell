@@ -10,6 +10,7 @@ typedef struct word {
         struct word_part* nullable parts; /* compiled word IR */
         struct word* nullable assign_rhs; /* compiled RHS for a prefix assignment */
         unsigned explicit_empty : 1;      /* "" / '' produced an empty field */
+        unsigned no_split : 1;            /* eval/let compound assignment word */
 } word;
 
 /* ---- word IR (compiled at parse time) ---- */

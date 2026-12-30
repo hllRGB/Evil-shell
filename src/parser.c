@@ -70,6 +70,11 @@ static command* nonnull parse_command(parser* nonnull p);
 
 static command* nonnull parse_command_impl(parser* nonnull p);
 
+static int is_assign_arg_builtin(const char* nonnull name)
+{
+        return !strcmp(name, "eval") || !strcmp(name, "let");
+}
+
 static command* nonnull parse_simple_command(parser* nonnull p);
 
 static redirect* nonnull parse_redirect(parser* nonnull p);
@@ -1518,6 +1523,7 @@ static word* nonnull new_word(parser* nonnull p, const char* nonnull text)
         w->parts = NULL;
         w->assign_rhs = NULL;
         w->explicit_empty = 0;
+        w->no_split = 0;
         return w;
 }
 
@@ -2914,7 +2920,89 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                         }
                         if (pk.type == TOK_LPAREN && pk.start == cur.end &&
                             is_array_assign_word(cur.text) &&
-                            (!have_cmd || is_assign_builtin(cmdtext))) {
+                            (!have_cmd || is_assign_builtin(cmdtext) ||
+                             is_assign_arg_builtin(cmdtext))) {
+                                const char* nonnull base0 = p_text(p);
+                                const char* nonnull lim0 = base0 + p->lx.len;
+                                const char* nonnull close0 =
+                                    scan_skip_group(base0 + pk.start + 1, lim0, '(', ')');
+                                int compound =
+                                    !(close0 > base0 + pk.start + 1 &&
+                                      close0[-1] == ')' && close0 < lim0 &&
+                                      !strchr(" \t\n;&|<>()", *close0));
+                                if (!compound &&
+                                    (!cmdtext || (!is_assign_builtin(cmdtext) &&
+                                                  !is_assign_arg_builtin(cmdtext)))) {
+                                        /* NAME=(...) immediately followed by
+                                         * more word chars is a scalar
+                                         * assignment, not a compound array */
+                                        size_t wstart = cur.start;
+                                        const char* nonnull wend = close0;
+                                        while (wend < lim0 &&
+                                               !strchr(" \t\n;&|<>()", *wend))
+                                                wend++;
+                                        size_t wlen = (size_t)(wend - (base0 + wstart));
+                                        size_t wend_off = (size_t)(wend - base0);
+                                        p->have_peek = 0;
+                                        update_line(&p->lx, wend_off);
+                                        p->lx.pos = wend_off;
+                                        next_token(p);
+                                        char* nonnull txt =
+                                            arena_strndup(p->a, base0 + wstart, wlen);
+                                        const char* nonnull eq =
+                                            word_assignment_eq_n(txt, wlen);
+                                        word* nonnull w = new_word(p, txt);
+                                        if (eq)
+                                                w->assign_rhs =
+                                                    compile_word(p, eq + 1, strlen(eq + 1),
+                                                                 WCF_ASSIGN | WCF_TILDE |
+                                                                     WCF_PROCSUB);
+                                        elem* nonnull e = arena_alloc(p->a, sizeof(*e));
+                                        memset(e, 0, sizeof(*e));
+                                        e->type = ELEM_WORD;
+                                        e->u.w = w;
+                                        *tail = e;
+                                        tail = &e->next;
+                                        p->al.redir_list = 0;
+                                        continue;
+                                }
+                                if (have_cmd && is_assign_arg_builtin(cmdtext)) {
+                                        /* eval/let receive NAME=(...) as one
+                                         * word argument, not an assignment to
+                                         * perform now */
+                                        size_t wstart = cur.start;
+                                        size_t open = pk.start;
+                                        (void)parse_array_assign(p);
+                                        const char* nonnull base = p_text(p);
+                                        const char* nonnull lim = base + p->lx.len;
+                                        const char* nonnull close =
+                                            scan_skip_group(base + open + 1, lim, '(', ')');
+                                        if (!(close > base + open + 1 && close[-1] == ')'))
+                                                perror_tok(p, &p->tok,
+                                                           "unexpected end of file in array assignment");
+                                        const char* nonnull wend = close;
+                                        while (wend < lim && !strchr(" \t\n;&|<>", *wend) &&
+                                               *wend != '(' && *wend != ')')
+                                                wend++;
+                                        size_t wlen = (size_t)(wend - (base + wstart));
+                                        size_t wend_off = (size_t)(wend - base);
+                                        p->have_peek = 0;
+                                        update_line(&p->lx, wend_off);
+                                        p->lx.pos = wend_off;
+                                        next_token(p);
+                                        word* nonnull w =
+                                            compile_word(p, base + wstart, wlen,
+                                                         WCF_PROCSUB | WCF_TILDE);
+                                        w->no_split = 1;
+                                        elem* nonnull e = arena_alloc(p->a, sizeof(*e));
+                                        memset(e, 0, sizeof(*e));
+                                        e->type = ELEM_WORD;
+                                        e->u.w = w;
+                                        *tail = e;
+                                        tail = &e->next;
+                                        p->al.redir_list = 0;
+                                        continue;
+                                }
                                 elem* nonnull e = parse_array_assign(p);
                                 *tail = e;
                                 tail = &e->next;

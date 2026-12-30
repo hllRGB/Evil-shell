@@ -7,4 +7,12 @@ echo "recover=$?"
 "$BASH" -c $'d=(x)\nd[7]=(abc)\necho status=$? d0=${d[0]}'
 echo "elemlist=$?"
 
+# eval and let accept compound-assignment-shaped arguments.
+"$BASH" -c 'eval foo=() bar=() qux=( "bash" ); declare -p foo bar qux'
+echo "eval_array=$?"
+"$BASH" -c 'let a=(5 + 3) b=(4 + 7); echo "$a $b"'
+echo "let_array=$?"
+"$BASH" -c 'declare -i a; a=(4*3)/2; echo "$a"'
+echo "scalar_after_paren=$?"
+
 echo "Execution finish:t_fix_array.sh"
