@@ -130,7 +130,10 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     evil = os.path.abspath(sys.argv[1])
-    oils = sys.argv[2] if len(sys.argv) > 2 else "/mnt/data/git/oils"
+    if len(sys.argv) > 2:
+        oils = sys.argv[2]
+    else:
+        oils = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oils")
     files = sys.argv[3:] or sorted(glob.glob(os.path.join(oils, "spec", "*.test.sh")))
     bash = shutil.which("bash")
     if not bash:

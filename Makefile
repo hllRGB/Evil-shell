@@ -62,7 +62,7 @@ scan:
 	cmake --preset dev
 	cmake --build --preset dev --target scan-build
 
-# oils spec suite (report only), needs OILS_DIR (default /mnt/data/git/oils)
+# oils spec suite (report only), OILS_DIR defaults to tests/oils
 oils:
 	cmake --preset release -DCMAKE_C_COMPILER=$(CLANG)
 	cmake --build --preset release

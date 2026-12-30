@@ -200,7 +200,7 @@ add_custom_target(check-bash
   VERBATIM)
 
 # oils spec suite (differential against bash, report only)
-set(OILS_DIR "/mnt/data/git/oils" CACHE PATH "oils source tree")
+set(OILS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/oils" CACHE PATH "oils source tree")
 find_program(PYTHON3_EXECUTABLE python3)
 if(PYTHON3_EXECUTABLE AND EXISTS ${OILS_DIR}/spec)
   add_custom_target(check-oils
