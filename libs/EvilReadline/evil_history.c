@@ -217,6 +217,14 @@ static void really_add_history(const char* nonnull line)
         hist_last_line_added = 1;
         hist_last_line_pushed = 0;
         add_history(line);
+        HIST_ENTRY* nullable* nullable list = history_list();
+        if (list && history_length > 0 && list[history_length - 1]) {
+                HIST_ENTRY* nonnull he = list[history_length - 1];
+                free(he->timestamp);
+                char ts[32];
+                snprintf(ts, sizeof(ts), "#%lld", (long long)time(NULL));
+                he->timestamp = xstrdup(ts);
+        }
         history_lines_this_session++;
 }
 
@@ -297,6 +305,11 @@ void evil_history_init(shell* nonnull sh)
         }
 }
 
+static void hist_sync_write_timestamps(shell* nonnull sh)
+{
+        history_write_timestamps = hist_var(sh, "HISTTIMEFORMAT") != NULL;
+}
+
 void evil_history_save(shell* nonnull sh)
 {
         if (!shell_option_on(sh, "history"))
@@ -306,8 +319,7 @@ void evil_history_save(shell* nonnull sh)
         const char* nullable hf = hist_var(sh, "HISTFILE");
         if (!hf || !*hf)
                 return;
-        const char* nullable tf = hist_var(sh, "HISTTIMEFORMAT");
-        history_write_timestamps = tf != NULL;
+        hist_sync_write_timestamps(sh);
         int result;
         using_history();
         if (shell_shopt_on(sh, "histappend") ||
@@ -415,11 +427,29 @@ static char* nullable hist_filename(shell* nonnull sh, const char* nullable arg)
         return (char*)hist_var(sh, "HISTFILE");
 }
 
+static int hist_entry_time(HIST_ENTRY* nonnull h, time_t* nonnull out)
+{
+        const char* ts = h->timestamp;
+        if (!ts || !*ts)
+                return 0;
+        if (*ts == '#')
+                ts++;
+        if (!*ts)
+                return 0;
+        char* nullable end = NULL;
+        errno = 0;
+        long long v = strtoll(ts, &end, 10);
+        if (errno || !end || *end)
+                return 0;
+        *out = (time_t)v;
+        return 1;
+}
+
 static void hist_time_string(HIST_ENTRY* nonnull h, const char* nonnull fmt, strbuf* nonnull b)
 {
-        time_t t = history_get_time(h);
+        time_t t;
         char buf[128];
-        if (t && fmt) {
+        if (hist_entry_time(h, &t) && fmt) {
                 struct tm* nullable tm = localtime(&t);
                 if (tm && strftime(buf, sizeof(buf), fmt, tm) > 0) {
                         sb_puts(b, buf);
@@ -678,6 +708,8 @@ int evil_history_command(shell* nonnull sh, int argc, char* nullable* nonnull ar
                 return 1;
         }
         sync_histsize(sh);
+        if (flags & (HF_A | HF_W))
+                hist_sync_write_timestamps(sh);
         int result = 0;
         if (flags & HF_A) {
                 if (history_lines_this_session > 0) {
