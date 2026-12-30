@@ -14,6 +14,8 @@ static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int dep
 
 static aval a_unary(ap* nonnull a);
 
+static int is_assign_op(const char* nonnull op);
+
 /* ASCII classification: bash tokenizes arithmetic as ASCII, and the ctype
  * macros cost a function call per character. */
 static int a_isdigit(unsigned char c)
@@ -682,6 +684,11 @@ static aval a_postfix(ap* nonnull a)
                 if (!v.lval)
                         a->err = 1;
                 a_check_unset(a, &v);
+                if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
+                        a->err = 3; /* inc/dec result is not an assignable lvalue */
+                        v.lval = 0;
+                        break;
+                }
                 intmax_t old = v.val;
                 intmax_t nv = inc ? (intmax_t)((uintmax_t)old + 1)
                                    : (intmax_t)((uintmax_t)old - 1);
@@ -833,6 +840,10 @@ static aval a_pre_incdec(ap* nonnull a, int inc)
         if (!v.lval)
                 a->err = 1;
         a_check_unset(a, &v);
+        if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
+                a->err = 3; /* inc/dec result is not an assignable lvalue */
+                return (aval){.val = v.val};
+        }
         intmax_t nv = inc ? (intmax_t)((uintmax_t)v.val + 1)
                            : (intmax_t)((uintmax_t)v.val - 1);
         assign_lval(a, &v, nv);
