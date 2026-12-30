@@ -1664,13 +1664,11 @@ static intmax_t arith_int_add(shell* nonnull sh, const char* nullable old, const
         int err = 0;
         intmax_t lv = (old && *old) ? arith_eval(sh, old, &err) : 0;
         if (err)
-                sh_arith_error(sh, "%s: %s", old,
-                               err == 2 ? "division by 0" : "arithmetic syntax error");
+                sh_arith_error(sh, "%s: %s", old, arith_err_text(err));
         err = 0;
         intmax_t rv = *val ? arith_eval(sh, val, &err) : 0;
         if (err)
-                sh_arith_error(sh, "%s: %s", val,
-                               err == 2 ? "division by 0" : "arithmetic syntax error");
+                sh_arith_error(sh, "%s: %s", val, arith_err_text(err));
         return (intmax_t)((uintmax_t)lv + (uintmax_t)rv);
 }
 
@@ -3429,7 +3427,7 @@ static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line,
         /* an empty condition is true (bash) */
         intmax_t v = *q ? arith_eval(sh, src, err) : 1;
         if (*err)
-                warnx_("%s: arithmetic syntax error", src);
+                warnx_("%s: %s", arith_err_text(*err), src);
         if (scratch)
                 scratch_restore(sh, scratch_cp);
         free(tmp);
@@ -4197,7 +4195,7 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
         if (err == 3)
                 warnx_("attempted assignment to non-variable: %s", exp);
         else if (err && err != 4) /* 4: already reported (readonly) */
-                warnx_("%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+                warnx_("%s: %s", arith_err_text(err), exp);
         free(exp_owned);
         if (saved)
                 save_stack_restore(&sv);
@@ -5968,8 +5966,7 @@ char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* no
                 int err = 0;
                 intmax_t iv = arith_eval(sh, val, &err);
                 if (err)
-                        sh_arith_error(sh, "%s: %s", val,
-                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                        sh_arith_error(sh, "%s: %s", val, arith_err_text(err));
                 char buf[32];
                 snprintf(buf, sizeof(buf), "%jd", iv);
                 out = xstrdup(buf);

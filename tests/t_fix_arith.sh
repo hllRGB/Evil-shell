@@ -48,4 +48,12 @@ let "a[\" \"]"=19; echo "let_space_on=$? a0=${a[0]}"
 EOF
 "$BASH" "$TMPDIR/arith_sub.sh"
 
+# Self-referential arithmetic values report recursion, not a generic syntax error.
+r=$("$BASH" -c 'a=b; b=a; echo $(( a + 7 ))' 2>&1)
+case $r in
+*"expression recursion level exceeded"*) echo "recursion_msg=ok" ;;
+*) echo "recursion_msg=bad" ;;
+esac
+"$BASH" -c 'a=b; b=a; echo $(( a + 7 ))'; echo "recursion_rc=$?"
+
 echo "Execution finish:t_fix_arith.sh"

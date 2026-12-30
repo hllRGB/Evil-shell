@@ -323,8 +323,7 @@ static int assign_to_var(shell* nonnull sh, var* nonnull v, const char* nullable
                 char* nonnull subexp = expand_to_string(sh, sub);
                 intmax_t idx = arith_eval(sh, subexp, &err);
                 if (err)
-                        sh_arith_error(sh, "%s: %s", subexp,
-                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                        sh_arith_error(sh, "%s: %s", subexp, arith_err_text(err));
                 free(subexp);
                 if (idx < 0)
                         idx += var_array_max(v) + 1;
@@ -1011,8 +1010,7 @@ static int unset_element(shell* nonnull sh, var* nonnull v, const char* nonnull 
                 char* nonnull subexp = expand_to_string(sh, sub);
                 intmax_t idx = arith_eval(sh, subexp, &err);
                 if (err)
-                        sh_arith_error(sh, "%s: %s", subexp,
-                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                        sh_arith_error(sh, "%s: %s", subexp, arith_err_text(err));
                 free(subexp);
                 if (idx < 0)
                         idx += var_array_max(v) + 1;

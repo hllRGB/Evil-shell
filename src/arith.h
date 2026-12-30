@@ -6,6 +6,12 @@
 
 /* Evaluate a bash arithmetic expression. *err set to 1 on error. */
 intmax_t arith_eval(shell* nonnull sh, const char* nonnull expr, int* nullable err);
+static inline const char* nonnull arith_err_text(int err)
+{
+        return err == 2   ? "division by 0"
+               : err == 7 ? "expression recursion level exceeded"
+                          : "arithmetic syntax error";
+}
 /* like arith_eval, for an expression already shell-expanded by the caller (let) */
 intmax_t arith_eval_expanded(shell* nonnull sh, const char* nonnull expr, int* nullable err);
 

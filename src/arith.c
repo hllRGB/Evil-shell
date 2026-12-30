@@ -338,13 +338,14 @@ static intmax_t eval_str(ap* nonnull a, const char* nullable s, int depth)
         if (simple_dec(s, &simple))
                 return simple;
         if (depth > 256) { /* recursion guard for self-referential values */
-                a->err = 1;
+                if (!a->err)
+                        a->err = 7;
                 return 0;
         }
         int err = 0;
         intmax_t v = arith_depth(a->sh, s, depth, &err, a->expanded);
-        if (err)
-                a->err = 1;
+        if (err && !a->err)
+                a->err = err;
         return v;
 }
 
@@ -1163,7 +1164,7 @@ static intmax_t arith_depth(shell* nonnull sh, const char* nonnull expr, int dep
                 return 0;
         }
         intmax_t v = a_comma(&a);
-        if (a.t.type != AT_END && a.err != 5)
+        if (a.t.type != AT_END && a.err != 5 && a.err != 7)
                 a.err = 1;
         if (a.err == 5)
                 sh_error(sh, 1, "%.*s: unbound variable", (int)a.err_name_len,

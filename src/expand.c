@@ -2340,7 +2340,7 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
                 sh_throw(sh, EXN_ARITH, 1, 0);
         }
         if (err)
-                sh_arith_error(sh, "%s: %s", err == 2 ? "division by 0" : "arithmetic syntax error", exp);
+                sh_arith_error(sh, "%s: %s", arith_err_text(err), exp);
         free(exp);
         char sbuf[24];
         itoa_buf(sbuf, val);
