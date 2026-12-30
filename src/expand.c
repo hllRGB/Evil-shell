@@ -1260,13 +1260,33 @@ static char* nonnull case_convert_str(const char* nonnull s, int upper, int all)
         strbuf b;
         sb_init(&b);
         const char* nonnull p = s;
-        while (*p) {
+        if (!all) {
                 size_t used = 0;
-                append_case_char(&b, p, &used, upper);
-                p += used;
-                if (!all) {
-                        sb_puts(&b, p);
+                if (*p)
+                        append_case_char(&b, p, &used, upper);
+                sb_puts(&b, p + used);
+                return sb_finish(&b);
+        }
+        while (*p) {
+                const char* nonnull start = p;
+                while (*p && (unsigned char)*p < 0x80) {
+                        unsigned char c = (unsigned char)*p;
+                        unsigned char nc = (unsigned char)(upper ? toupper(c) : tolower(c));
+                        if (nc != c)
+                                break;
+                        p++;
+                }
+                if (p > start)
+                        sb_putn(&b, start, (size_t)(p - start));
+                if (!*p)
                         break;
+                if ((unsigned char)*p < 0x80) {
+                        unsigned char c = (unsigned char)*p++;
+                        sb_putc(&b, (char)(upper ? toupper(c) : tolower(c)));
+                } else {
+                        size_t used = 0;
+                        append_case_char(&b, p, &used, upper);
+                        p += used;
                 }
         }
         return sb_finish(&b);
