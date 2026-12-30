@@ -3,6 +3,8 @@
 
 #include <assert.h>
 
+static const char* nullable match_seq_ex(pat p, const char* nonnull s, const char* nonnull send,
+                                         int extglob, int depth, int longest);
 static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int extglob,
                      int depth);
 
@@ -291,10 +293,13 @@ static size_t next_alt(pat g, size_t a, size_t close)
         return close;
 }
 
-static int exact_match(pat alt, const char* nonnull s, const char* nonnull send, int extglob,
-                       int depth)
+static const char* nullable max_pos(const char* nullable a, const char* nullable b)
 {
-        return match_seq(alt, s, send, extglob, depth + 1);
+        if (!a)
+                return b;
+        if (!b)
+                return a;
+        return a > b ? a : b;
 }
 
 static int alt_matches_prefix(pat g, size_t open, size_t close, const char* nonnull s,
@@ -304,51 +309,62 @@ static int alt_matches_prefix(pat g, size_t open, size_t close, const char* nonn
         while (a <= close) {
                 size_t b = next_alt(g, a, close);
                 pat alt = pat_sub(g, a, b - a);
-                if (exact_match(alt, s, send, extglob, depth))
+                if (match_seq_ex(alt, s, send, extglob, depth + 1, 0))
                         return 1;
                 a = b + 1;
         }
         return 0;
 }
 
-static int match_repeat(pat g, size_t open, size_t close, pat rest, const char* nonnull s,
-                        const char* nonnull send, int extglob, int depth, int min)
+static const char* nullable match_repeat(pat g, size_t open, size_t close, pat rest,
+                                         const char* nonnull s, const char* nonnull send,
+                                         int extglob, int depth, int min, int longest)
 {
         if (depth > 4096)
-                return 0;
-        if (min == 0 && match_seq(rest, s, send, extglob, depth + 1))
-                return 1;
+                return NULL;
+        const char* nullable best = NULL;
+        if (min == 0) {
+                best = match_seq_ex(rest, s, send, extglob, depth + 1, longest);
+                if (best && (!longest || best == send))
+                        return best;
+        }
         size_t k = 0;
         while (s + k < send) {
                 k += char_bytes(s + k, send);
                 if (!alt_matches_prefix(g, open, close, s, s + k, extglob, depth))
                         continue;
-                if (match_repeat(g, open, close, rest, s + k, send, extglob, depth + 1, 0))
-                        return 1;
+                const char* nullable r =
+                    match_repeat(g, open, close, rest, s + k, send, extglob, depth + 1, 0, longest);
+                best = max_pos(best, r);
+                if (best == send)
+                        return best;
         }
-        return 0;
+        return best;
 }
 
-static int match_group(pat p, size_t gi, const char* nonnull s, const char* nonnull send,
-                       int extglob, int depth)
+static const char* nullable match_group(pat p, size_t gi, const char* nonnull s,
+                                        const char* nonnull send, int extglob, int depth,
+                                        int longest)
 {
         char kind = p.s[gi];
         size_t open = gi + 1;
         size_t close = find_group_close(p, open);
         if (close == SIZE_MAX)
-                return 0; /* malformed: treat as no match */
+                return NULL; /* malformed: treat as no match */
         pat rest = pat_sub(p, close + 1, p.len - close - 1);
 
         if (kind == '@' || kind == '?') {
-                if (kind == '?' && match_seq(rest, s, send, extglob, depth + 1))
-                        return 1;
-                char s_stack[129];
-                unsigned char q_stack[129];
-                int heap = p.len > 128;
+                const char* nullable best = NULL;
+                if (kind == '?')
+                        best = match_seq_ex(rest, s, send, extglob, depth + 1, longest);
+                if (best == send)
+                        return best;
+                char s_stack[257];
+                unsigned char q_stack[257];
+                int heap = p.len > 256;
                 char* nonnull cs = heap ? xmalloc(p.len + 1) : s_stack;
                 unsigned char* nonnull cq = heap ? xmalloc(p.len + 1) : q_stack;
                 size_t a = open + 1;
-                int matched = 0;
                 while (a <= close) {
                         size_t b = next_alt(p, a, close);
                         size_t alen = b - a;
@@ -360,56 +376,66 @@ static int match_group(pat p, size_t gi, const char* nonnull s, const char* nonn
                         cs[clen] = 0;
                         cq[clen] = 0;
                         pat cat = {cs, cq, clen};
-                        if (match_seq(cat, s, send, extglob, depth + 1)) {
-                                matched = 1;
+                        const char* nullable r =
+                            match_seq_ex(cat, s, send, extglob, depth + 1, longest);
+                        best = max_pos(best, r);
+                        if (best == send)
                                 break;
-                        }
                         a = b + 1;
                 }
                 if (heap) {
                         free(cs);
                         free(cq);
                 }
-                return matched;
+                return best;
         }
         if (kind == '*')
-                return match_repeat(p, open, close, rest, s, send, extglob, depth, 0);
+                return match_repeat(p, open, close, rest, s, send, extglob, depth, 0, longest);
         if (kind == '+') {
+                const char* nullable best = NULL;
                 size_t k = 0;
                 while (s + k < send) {
                         k += char_bytes(s + k, send);
                         if (!alt_matches_prefix(p, open, close, s, s + k, extglob, depth))
                                 continue;
-                        if (match_repeat(p, open, close, rest, s + k, send, extglob, depth + 1, 0))
-                                return 1;
+                        const char* nullable r = match_repeat(p, open, close, rest, s + k, send,
+                                                              extglob, depth + 1, 0, longest);
+                        best = max_pos(best, r);
+                        if (best == send)
+                                return best;
                 }
-                return 0;
+                return best;
         }
         if (kind == '!') {
+                const char* nullable best = NULL;
                 size_t k = 0;
                 for (;;) {
-                        if (!alt_matches_prefix(p, open, close, s, s + k, extglob, depth) &&
-                            match_seq(rest, s + k, send, extglob, depth + 1))
-                                return 1;
+                        if (!alt_matches_prefix(p, open, close, s, s + k, extglob, depth)) {
+                                const char* nullable r =
+                                    match_seq_ex(rest, s + k, send, extglob, depth + 1, longest);
+                                best = max_pos(best, r);
+                                if (best == send)
+                                        return best;
+                        }
                         if (s + k >= send)
                                 break;
                         k += char_bytes(s + k, send);
                 }
-                return 0;
+                return best;
         }
-        return 0;
+        return NULL;
 }
 
-static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int extglob,
-                     int depth)
+static const char* nullable match_seq_ex(pat p, const char* nonnull s, const char* nonnull send,
+                                         int extglob, int depth, int longest)
 {
         if (depth > 4096)
-                return 0;
+                return NULL;
         size_t i = 0;
         while (i < p.len) {
                 if (p.q[i]) {
                         if (s >= send || *s != p.s[i])
-                                return 0;
+                                return NULL;
                         s++;
                         i++;
                         continue;
@@ -418,17 +444,17 @@ static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int
                 if (c == '\\' && i + 1 < p.len) {
                         i++;
                         if (s >= send || *s != p.s[i])
-                                return 0;
+                                return NULL;
                         s++;
                         i++;
                         continue;
                 }
                 if (extglob && (c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
                     i + 1 < p.len && !p.q[i + 1] && p.s[i + 1] == '(')
-                        return match_group(p, i, s, send, extglob, depth);
+                        return match_group(p, i, s, send, extglob, depth, longest);
                 if (c == '?') {
                         if (s >= send)
-                                return 0;
+                                return NULL;
                         s += char_bytes(s, send);
                         i++;
                         continue;
@@ -437,12 +463,15 @@ static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int
                         while (i < p.len && !p.q[i] && p.s[i] == '*')
                                 i++;
                         pat rest = pat_sub(p, i, p.len - i);
-                        const char* nonnull t = s;
-                        for (;;) {
-                                if (match_seq(rest, t, send, extglob, depth + 1))
-                                        return 1;
+                        const char* nullable best = NULL;
+                        for (const char* nonnull t = s;;) {
+                                const char* nullable r =
+                                    match_seq_ex(rest, t, send, extglob, depth + 1, longest);
+                                best = max_pos(best, r);
+                                if (best == send)
+                                        return best;
                                 if (t >= send)
-                                        return 0;
+                                        return best;
                                 t += char_bytes(t, send);
                         }
                 }
@@ -452,23 +481,31 @@ static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int
                         int r = match_bracket(&pp, &sp, send);
                         if (r < 0) {
                                 if (s >= send || *s != '[')
-                                        return 0;
+                                        return NULL;
                                 s += char_bytes(s, send);
                                 i++;
                                 continue;
                         }
                         if (!r)
-                                return 0;
+                                return NULL;
                         i = p.len - pp.len;
                         s = sp;
                         continue;
                 }
                 if (s >= send || *s != c)
-                        return 0;
+                        return NULL;
                 s++;
                 i++;
         }
-        return s == send;
+        if (longest)
+                return s;
+        return s == send ? send : NULL;
+}
+
+static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int extglob,
+                     int depth)
+{
+        return match_seq_ex(p, s, send, extglob, depth, 0) != NULL;
 }
 
 /* ================= linear matcher for plain globs =================
@@ -527,6 +564,19 @@ static size_t* nonnull boundary_table(const char* nonnull s, size_t n, size_t* n
         }
         *nb_out = k + 1;
         return bd;
+}
+
+static size_t bd_index(const size_t* nonnull bd, size_t nb, size_t off)
+{
+        size_t lo = 0, hi = nb;
+        while (lo < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (bd[mid] < off)
+                        lo = mid + 1;
+                else
+                        hi = mid;
+        }
+        return lo < nb && bd[lo] == off ? lo : SIZE_MAX;
 }
 
 static void fpat_subject_free(fpat* nonnull f)
@@ -941,22 +991,18 @@ static size_t fpat_suffix(const fpat* nonnull f, int longest)
 /* recursive fallbacks for extglob patterns */
 static size_t slow_prefix(pat p, const char* nonnull str, size_t n, int extglob, int longest)
 {
+        if (longest) {
+                const char* nullable e = match_seq_ex(p, str, str + n, extglob, 0, 1);
+                return e ? (size_t)(e - str) : SIZE_MAX;
+        }
         size_t nb;
         size_t* nonnull bd = boundary_table(str, n, &nb);
         size_t best = SIZE_MAX;
-        if (longest) {
-                for (size_t i = nb; i-- > 0;)
-                        if (match_seq(p, str, str + bd[i], extglob, 0)) {
-                                best = bd[i];
-                                break;
-                        }
-        } else {
-                for (size_t i = 0; i < nb; i++)
-                        if (match_seq(p, str, str + bd[i], extglob, 0)) {
-                                best = bd[i];
-                                break;
-                        }
-        }
+        for (size_t i = 0; i < nb; i++)
+                if (match_seq(p, str, str + bd[i], extglob, 0)) {
+                        best = bd[i];
+                        break;
+                }
         free(bd);
         return best;
 }
@@ -1120,11 +1166,13 @@ void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
         }
         for (size_t b = 0; b < nb; b++) {
                 ends[b] = SIZE_MAX;
-                for (size_t e = nb; e-- > b + 1;)
-                        if (match_seq(p, str + bd[b], str + bd[e], cp->extglob, 0)) {
-                                ends[b] = e;
-                                break;
-                        }
+                const char* nullable e =
+                    match_seq_ex(p, str + bd[b], str + n, cp->extglob, 0, 1);
+                if (!e)
+                        continue;
+                size_t idx = bd_index(bd, nb, (size_t)(e - str));
+                if (idx != SIZE_MAX && idx > b)
+                        ends[b] = idx;
         }
 }
 
