@@ -153,11 +153,20 @@ static void print_array_value(var* nonnull v)
         }
 }
 
-static void print_decl(var* nonnull v)
+static void print_decl(var* nonnull v, int readonly_posix)
 {
-        char letters[16];
-        attr_letters(v->attrs, letters, sizeof(letters));
-        printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
+        if (readonly_posix) {
+                if (v->attrs & V_ASSOC)
+                        printf("readonly -A %s", v->name);
+                else if (v->attrs & V_ARRAY)
+                        printf("readonly -a %s", v->name);
+                else
+                        printf("readonly %s", v->name);
+        } else {
+                char letters[16];
+                attr_letters(v->attrs, letters, sizeof(letters));
+                printf("declare -%s%s %s", letters[0] ? "" : "-", letters, v->name);
+        }
         if (v->attrs & (V_ARRAY | V_ASSOC)) {
                 print_array_value(v);
         } else if (v->value) {
@@ -630,7 +639,7 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                         sh_qsort(list, n, sizeof(*list), cmp_var);
                 for (size_t k = 0; k < n; k++) {
                         sh_sync_special_var(sh, list[k]);
-                        print_decl(list[k]);
+                        print_decl(list[k], 0);
                 }
                 free(list);
                 return 0;
@@ -674,7 +683,7 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                         if (readonly_mode && !(v->attrs & V_READONLY))
                                 continue;
                         sh_sync_special_var(sh, v);
-                        print_decl(v);
+                        print_decl(v, readonly_mode && sh->opts.posix);
                 } else {
                         sh_sync_special_var(sh, v);
                         print_assign_line(v);
@@ -729,7 +738,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                                 status = 1;
                         } else {
                                 sh_sync_special_var(sh, lv);
-                                print_decl(lv);
+                                print_decl(lv, 0);
                         }
                         free(nm);
                         continue;
@@ -923,7 +932,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                         v->attrs |= V_EXPORT;
                 if (o->print_mode) {
                         sh_sync_special_var(sh, v);
-                        print_decl(v);
+                        print_decl(v, readonly_mode && sh->opts.posix);
                 }
         }
         return status;

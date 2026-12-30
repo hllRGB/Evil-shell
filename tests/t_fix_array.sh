@@ -14,5 +14,7 @@ echo "eval_array=$?"
 echo "let_array=$?"
 "$BASH" -c 'declare -i a; a=(4*3)/2; echo "$a"'
 echo "scalar_after_paren=$?"
+"$BASH" -c 'set -o posix; a=(1 2); readonly a; readonly -a | grep " a="'
+echo "readonly_posix=$?"
 
 echo "Execution finish:t_fix_array.sh"
