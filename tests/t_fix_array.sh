@@ -18,5 +18,9 @@ echo "scalar_after_paren=$?"
 echo "readonly_posix=$?"
 "$BASH" -c $'d=(orig)\nd=([]=abcde [1]="test test" [*]=last [-65]=negative )\ndeclare -p d\nd=(orig)\nd=([0]=abcde [1]="test test" [*]=last )\ndeclare -p d\nd=(orig)\nd=([1]="test test" [-65]=negative )\ndeclare -p d'
 echo "bad_compound_elem=$?"
+"$BASH" -c 'declare -a | grep -E "^declare -a (BASH_ARGC|BASH_ARGV|DIRSTACK|FUNCNAME)(=|$)"'
+echo "special_arrays=$?"
+"$BASH" -c 'cd /tmp; echo "${DIRSTACK[0]}"'
+echo "dirstack_lazy=$?"
 
 echo "Execution finish:t_fix_array.sh"

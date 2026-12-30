@@ -6835,7 +6835,11 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 v->attrs |= V_EXPORT;
                 sh->logical_pwd = xstrdup(v->value);
         }
-        sh_dirstack_sync(sh);
+        {
+                var* nonnull dsv = var_set(sh->globals, "DIRSTACK");
+                dsv->attrs |= V_ARRAY;
+                dsv->assigned = 1; /* populated lazily on first use/cd */
+        }
         /* GROUPS: current group list, primary gid first (bash order) */
         {
                 long mg = sysconf(_SC_NGROUPS_MAX);

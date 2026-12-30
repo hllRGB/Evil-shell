@@ -575,6 +575,8 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         if ((!strcmp(name, "BASH_ARGC") || !strcmp(name, "BASH_ARGV")) &&
             !sh->shopts.extdebug && sh->cf.func_depth == 0 && !sh->cf.args_seeded)
                 sh_args_init(sh);
+        if (!strcmp(name, "DIRSTACK"))
+                sh_dirstack_sync(sh);
         if (sub) {
                 if (!strcmp(sub, "@"))
                         *at = 1;

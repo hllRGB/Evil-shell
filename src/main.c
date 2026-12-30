@@ -469,6 +469,15 @@ int main(int argc, char* nullable* nonnull argv)
                 var* nonnull bl = var_set(sh.scope, "BASH_LINENO");
                 bl->attrs |= V_ARRAY | V_NOASSIGN;
                 bl->assigned = 1;
+                var* nonnull ac = var_set(sh.scope, "BASH_ARGC");
+                ac->attrs |= V_ARRAY | V_NOASSIGN;
+                ac->assigned = 1;
+                var* nonnull av = var_set(sh.scope, "BASH_ARGV");
+                av->attrs |= V_ARRAY | V_NOASSIGN;
+                av->assigned = 1;
+                var* nonnull fn = var_set(sh.scope, "FUNCNAME");
+                fn->attrs |= V_ARRAY | V_NOASSIGN;
+                fn->assigned = 0;
         }
         if (sh.shopts.extdebug)
                 sh_args_init(&sh); /* BASH_ARGC/BASH_ARGV main frame */
