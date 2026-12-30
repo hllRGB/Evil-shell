@@ -417,6 +417,23 @@ static void assign_lval(ap* nonnull a, aval* nonnull l, intmax_t val)
 {
         if (a->noeval)
                 return;
+        if (l->defer_idx) {
+                l->defer_idx = 0;
+                if (a->depth >= 256) {
+                        a->err = 1;
+                        return;
+                }
+                char* nonnull sub = xstrndup(l->sub, l->sub_len);
+                char* nonnull subexp = expand_to_string(a->sh, sub);
+                free(sub);
+                int err = 0;
+                l->idx = arith_depth(a->sh, subexp, a->depth + 1, &err);
+                free(subexp);
+                if (err) {
+                        a->err = 1;
+                        return;
+                }
+        }
         /* a negative subscript out of range does not create the variable */
         if (!l->v && l->name && l->has_idx && !l->is_assoc && l->idx < 0) {
                 warnx_("%.*s[%jd]: bad array subscript", (int)l->name_len, l->name, l->idx);
@@ -526,6 +543,8 @@ static aval a_primary(ap* nonnull a)
                 }
                 const char* nonnull name_span = a->t.name;
                 size_t name_span_len = a->t.name_len;
+                const char* nullable sub_span = a->t.sub;
+                size_t sub_span_len = a->t.sub_len;
                 a_next(a);
                 /* dynamic even if an environment variable of that name
                  * exists (bash) */
@@ -573,6 +592,20 @@ static aval a_primary(ap* nonnull a)
                                 r.name = name_span;
                                 r.name_len = name_span_len;
                                 r.val = skip_old ? 0 : elem_value(a, v, 0, 0, 1, sub, a->depth);
+                                return r;
+                        }
+                        if (skip_old) {
+                                /* bash binds array elements from right to left:
+                                 * evaluate the subscript after the RHS */
+                                r.lval = 1;
+                                r.has_idx = 1;
+                                r.defer_idx = 1;
+                                r.sub = sub_span;
+                                r.sub_len = sub_span_len;
+                                r.name = name_span;
+                                r.name_len = name_span_len;
+                                r.v = v;
+                                r.val = 0;
                                 return r;
                         }
                         intmax_t idx = 0;

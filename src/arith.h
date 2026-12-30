@@ -43,6 +43,9 @@ typedef struct aval {
         int lval;
         int is_assoc;
         int has_idx;
+        int defer_idx; /* array subscript evaluated after the RHS */
+        const char* nullable sub; /* deferred subscript text */
+        size_t sub_len;
         int unset; /* read of a variable that does not exist (nounset) */
 } aval;
 

@@ -17,4 +17,10 @@
 "$BASH" -c 'x=4; echo $(( x--=7 )); echo "x=$x"'; echo "post_dec_assign=$?"
 "$BASH" -c 'x=4; echo $(( x++ + 1 )); echo "x=$x"'; echo "valid_inc=$?"
 
+# Array subscripts in assignments are evaluated after the RHS.
+"$BASH" -c 'n=0; (( a[n]=++n )); echo "rc=$? n=$n ${a[0]-} ${a[1]-}"'
+"$BASH" -c 'n=0; (( (a[n]=++n)<7&&a[0] )); echo "rc=$? n=$n ${a[*]}"'
+"$BASH" -c 'n=0 a="(a[n]=++n)<7&&a[0]"; ((a[0])); echo "rc=$? n=$n ${a[*]}"'
+"$BASH" -c 'n=0 a="(a[n]=n++)<7&&a"; ((a)); echo "rc=$? n=$n ${a[*]}"'
+
 echo "Execution finish:t_fix_arith.sh"
