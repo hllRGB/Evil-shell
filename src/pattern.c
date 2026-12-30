@@ -17,8 +17,9 @@ typedef struct {
         const sh_pat* nonnull cp;
         const char* nonnull subj;
         size_t total;
-        size_t* nonnull bd; /* character boundaries of [subj, subj+total) */
-        size_t nb;          /* boundary count, nb >= 1 */
+        size_t* nullable bd; /* char boundaries; NULL for ASCII */
+        size_t nb;           /* boundary count, nb >= 1 */
+        int ascii;
         size_t bd_in[FPAT_INLINE];
 } fpat;
 
@@ -518,8 +519,18 @@ static int match_seq(pat p, const char* nonnull s, const char* nonnull send, int
  * keep the recursive matcher. */
 
 /* boundaries of the subject into f, inline when they fit */
-static void fpat_boundaries(fpat* nonnull f, const char* nonnull s, size_t n)
+static inline size_t fpat_bd(const fpat* nonnull f, size_t b)
 {
+        return f->bd ? f->bd[b] : b;
+}
+
+static void fpat_boundaries(fpat* nonnull f, const char* nonnull s, size_t n, int ascii)
+{
+        if (ascii) {
+                f->bd = NULL;
+                f->nb = n + 1;
+                return;
+        }
         const char* nonnull send = s + n;
         size_t k = 0;
         for (const char* p = s; p < send; k++)
@@ -581,7 +592,7 @@ static size_t bd_index(const size_t* nonnull bd, size_t nb, size_t off)
 
 static void fpat_subject_free(fpat* nonnull f)
 {
-        if (f->bd != f->bd_in)
+        if (f->bd && f->bd != f->bd_in)
                 free(f->bd);
 }
 
@@ -757,6 +768,14 @@ fail:
         return 0;
 }
 
+static int subject_is_ascii(const char* nonnull s, size_t n)
+{
+        for (size_t i = 0; i < n; i++)
+                if ((unsigned char)s[i] >= 0x80)
+                        return 0;
+        return 1;
+}
+
 static void fpat_compile_subject(fpat* nonnull f, const sh_pat* nonnull cp,
                                  const char* nonnull subj, size_t n)
 {
@@ -764,7 +783,8 @@ static void fpat_compile_subject(fpat* nonnull f, const sh_pat* nonnull cp,
         f->cp = cp;
         f->subj = subj;
         f->total = n;
-        fpat_boundaries(f, subj, n);
+        f->ascii = subject_is_ascii(subj, n);
+        fpat_boundaries(f, subj, n, f->ascii);
 }
 
 /* one unit from boundary b; *bnext is the boundary after it */
@@ -772,15 +792,17 @@ static int unit_step(const fpat* nonnull f, const unit* nonnull un, size_t b,
                      size_t* nonnull bnext)
 {
         switch (un->kind) {
-        case U_LIT:
+        case U_LIT: {
                 if (b + un->nch > f->nb - 1)
                         return 0;
-                if (f->bd[b] + un->nlit > f->total)
+                size_t off = fpat_bd(f, b);
+                if (off + un->nlit > f->total)
                         return 0;
-                if (memcmp(f->subj + f->bd[b], f->cp->lit + un->lit, un->nlit))
+                if (memcmp(f->subj + off, f->cp->lit + un->lit, un->nlit))
                         return 0;
                 *bnext = b + un->nch;
                 return 1;
+        }
         case U_ANY:
                 if (b + 1 >= f->nb)
                         return 0;
@@ -789,7 +811,7 @@ static int unit_step(const fpat* nonnull f, const unit* nonnull un, size_t b,
         case U_BRACKET: {
                 if (b + 1 >= f->nb)
                         return 0;
-                const char* nonnull sp = f->subj + f->bd[b];
+                const char* nonnull sp = f->subj + fpat_bd(f, b);
                 unsigned char c = (unsigned char)*sp;
                 if (c < 0x80) {
                         if (!(un->br_ascii[c >> 3] & (1u << (c & 7))))
@@ -919,13 +941,13 @@ static size_t fpat_prefix(const fpat* nonnull f, int longest)
         if (longest) {
                 for (size_t b = K + 1; b-- > 0;)
                         if (prev[b]) {
-                                best = f->bd[b];
+                                best = fpat_bd(f, b);
                                 break;
                         }
         } else {
                 for (size_t b = 0; b <= K; b++)
                         if (prev[b]) {
-                                best = f->bd[b];
+                                best = fpat_bd(f, b);
                                 break;
                         }
         }
@@ -971,13 +993,13 @@ static size_t fpat_suffix(const fpat* nonnull f, int longest)
         if (longest) {
                 for (size_t b = 0; b <= K; b++)
                         if (next[b]) {
-                                best = f->bd[b];
+                                best = fpat_bd(f, b);
                                 break;
                         }
         } else {
                 for (size_t b = K + 1; b-- > 0;)
                         if (next[b]) {
-                                best = f->bd[b];
+                                best = fpat_bd(f, b);
                                 break;
                         }
         }
@@ -1154,7 +1176,7 @@ size_t sh_pat_suffix_start(sh_pat* nonnull cp, const char* nonnull str, size_t n
 }
 
 void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
-                        const size_t* nonnull bd, size_t nb, size_t* nonnull ends)
+                        const size_t* nullable bd, size_t nb, size_t* nonnull ends)
 {
         pat p = cp->p;
         if (ensure_units(cp)) {
@@ -1162,6 +1184,16 @@ void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
                 fpat_compile_subject(&f, cp, str, n);
                 fpat_longest(&f, ends);
                 fpat_subject_free(&f);
+                return;
+        }
+        if (!bd) {
+                for (size_t b = 0; b <= n; b++) {
+                        ends[b] = SIZE_MAX;
+                        const char* nullable e =
+                            match_seq_ex(p, str + b, str + n, cp->extglob, 0, 1);
+                        if (e && (size_t)(e - str) > b)
+                                ends[b] = (size_t)(e - str);
+                }
                 return;
         }
         for (size_t b = 0; b < nb; b++) {

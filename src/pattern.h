@@ -75,6 +75,6 @@ int sh_pat_match_n(sh_pat* nonnull cp, const char* nonnull str, size_t n);
 size_t sh_pat_prefix_len(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest);
 size_t sh_pat_suffix_start(sh_pat* nonnull cp, const char* nonnull str, size_t n, int longest);
 void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
-                        const size_t* nonnull bd, size_t nb, size_t* nonnull ends);
+                        const size_t* nullable bd, size_t nb, size_t* nonnull ends);
 
 #endif

@@ -981,77 +981,112 @@ static void replace_pat(shell* nonnull sh, char* nonnull* nonnull sp, sh_pat* no
         }
 
         int literal = pat_literal(pat, cp->p.q);
-        if (literal && str_ascii(s)) {
+        size_t total = strlen(s);
+        size_t plen = strlen(pat);
+        if (literal && plen && str_ascii(s)) {
                 /* byte offsets are character boundaries: plain byte scan */
-                size_t total = strlen(s);
-                size_t plen = strlen(pat);
-                size_t i = 0;
+                size_t pos = 0, last = 0;
                 int changed = 0;
-                while (i < total) {
-                        if (plen && i + plen <= total && !memcmp(s + i, pat, plen)) {
-                                sb_put_repl(&out, repl, rq, expand, s + i, plen);
-                                i += plen;
-                                changed = 1;
-                                if (!global) {
-                                        sb_puts(&out, s + i);
-                                        break;
-                                }
-                        } else {
-                                sb_putc(&out, s[i++]);
-                        }
+                while (pos + plen <= total) {
+                        char* nullable hit = strstr(s + pos, pat);
+                        if (!hit)
+                                break;
+                        size_t at = (size_t)(hit - s);
+                        if (!changed)
+                                sb_putn(&out, s, at);
+                        else
+                                sb_putn(&out, s + last, at - last);
+                        sb_put_repl(&out, repl, rq, expand, s + at, plen);
+                        last = at + plen;
+                        pos = last;
+                        changed = 1;
+                        if (!global)
+                                break;
                 }
                 if (!changed) {
                         sb_free(&out);
                         return;
                 }
+                sb_putn(&out, s + last, total - last);
                 sc_free(sh, s);
                 *sp = sc_take(sh, sb_finish(&out));
                 return;
         }
-
-        size_t nb;
-        size_t* nonnull bd = char_boundaries(sh, s, &nb);
-        size_t total = bd[nb - 1];
-        size_t ci = 0;
-        int changed = 0;
-        size_t plen = literal ? strlen(pat) : 0;
-        size_t* nullable ends = NULL;
-        if (!literal) {
-                ends = sc_alloc(sh, nb * sizeof(size_t));
-                sh_pat_longest_all(cp, s, total, bd, nb, ends);
-        }
-        while (ci < nb - 1) {
-                size_t i = bd[ci];
-                size_t mcj = 0;
-                if (literal) {
-                        /* only one end can match */
-                        size_t cj = bd_find(bd, nb, i + plen);
-                        if (cj != SIZE_MAX && cj > ci && sh_pat_match_n(cp, s + i, plen))
-                                mcj = cj;
-                } else if (ends[ci] != SIZE_MAX && ends[ci] > ci) {
-                        mcj = ends[ci];
-                }
-                if (mcj) {
-                        sb_put_repl(&out, repl, rq, expand, s + i, bd[mcj] - i);
-                        ci = mcj;
-                        changed = 1;
-                        if (!global) {
-                                sb_puts(&out, s + bd[ci]);
-                                break;
-                        }
-                } else {
-                        sb_putn(&out, s + i, bd[ci + 1] - i);
-                        ci++;
-                }
-        }
-        sc_free(sh, ends);
-        if (!changed) {
+        if (literal && !plen) {
                 sb_free(&out);
-                sc_free(sh, bd);
                 return;
         }
+
+        size_t nb;
+        size_t* nullable bd = NULL;
+        int ascii = str_ascii(s);
+        if (ascii) {
+                nb = total + 1;
+        } else {
+                bd = char_boundaries(sh, s, &nb);
+                total = bd[nb - 1];
+        }
+        size_t ci = 0, last = 0;
+        int changed = 0;
+        size_t* nullable ends = NULL;
+        if (literal) {
+                while (ci < nb - 1) {
+                        size_t i = bd ? bd[ci] : ci;
+                        /* only one end can match */
+                        size_t cj = bd_find(bd, nb, i + plen);
+                        if (cj != SIZE_MAX && cj > ci && plen &&
+                            sh_pat_match_n(cp, s + i, plen)) {
+                                if (!changed)
+                                        sb_putn(&out, s, i);
+                                else
+                                        sb_putn(&out, s + last, i - last);
+                                sb_put_repl(&out, repl, rq, expand, s + i, plen);
+                                last = bd ? bd[cj] : cj;
+                                changed = 1;
+                                ci = cj;
+                                if (!global)
+                                        break;
+                        } else {
+                                ci++;
+                        }
+                }
+        } else {
+                ends = sc_alloc(sh, nb * sizeof(size_t));
+                sh_pat_longest_all(cp, s, total, bd, nb, ends);
+                while (ci < nb - 1) {
+                        size_t i = bd ? bd[ci] : ci;
+                        size_t mcj = 0;
+                        if (ends[ci] != SIZE_MAX && ends[ci] > ci)
+                                mcj = ends[ci];
+                        if (mcj) {
+                                if (!changed)
+                                        sb_putn(&out, s, i);
+                                else
+                                        sb_putn(&out, s + last, i - last);
+                                size_t e = bd ? bd[mcj] : mcj;
+                                sb_put_repl(&out, repl, rq, expand, s + i, e - i);
+                                last = e;
+                                changed = 1;
+                                ci = mcj;
+                                if (!global)
+                                        break;
+                        } else {
+                                ci++;
+                        }
+                }
+        }
+        if (!changed) {
+                sc_free(sh, ends);
+                if (bd)
+                        sc_free(sh, bd);
+                sb_free(&out);
+                return;
+        }
+        sb_putn(&out, s + last, total - last);
+        sc_free(sh, ends);
+        if (bd)
+                sc_free(sh, bd);
         sc_free(sh, s);
-        sc_free(sh, bd);
         *sp = sc_take(sh, sb_finish(&out));
 }
 
