@@ -2508,7 +2508,7 @@ static int globignore_set(shell* nonnull sh)
         return gi && *gi;
 }
 
-static int globignore_match(shell* nonnull sh, const char* nonnull name, const char* nonnull gi)
+static int globignore_flags(shell* nonnull sh)
 {
         int flags = FNM_PATHNAME;
 #ifdef FNM_EXTMATCH
@@ -2518,8 +2518,16 @@ static int globignore_match(shell* nonnull sh, const char* nonnull name, const c
         if (sh->shopts.nocaseglob)
                 flags |= FNM_CASEFOLD;
 #endif
-        while (*gi) {
-                const char* nonnull p = gi;
+        return flags;
+}
+
+static char* nonnull* nonnull globignore_parse(const char* nonnull gi, size_t* nonnull n_out)
+{
+        size_t cap = 8, n = 0;
+        char** nonnull pats = xmalloc(cap * sizeof(char*));
+        const char* cur = gi;
+        while (*cur) {
+                const char* p = cur;
                 int depth = 0, bracket = 0;
                 while (*p) {
                         if (*p == '\\' && p[1]) {
@@ -2542,28 +2550,44 @@ static int globignore_match(shell* nonnull sh, const char* nonnull name, const c
                         }
                         p++;
                 }
-                if (p > gi) {
-                        char* nonnull pat = xstrndup(gi, (size_t)(p - gi));
-                        int m = fnmatch(pat, name, flags) == 0;
-                        free(pat);
-                        if (m)
-                                return 1;
+                if (p > cur) {
+                        if (n == cap) {
+                                cap *= 2;
+                                pats = xrealloc(pats, cap * sizeof(char*));
+                        }
+                        pats[n++] = xstrndup(cur, (size_t)(p - cur));
                 }
                 if (!*p)
                         break;
-                gi = p + 1;
+                cur = p + 1;
         }
+        *n_out = n;
+        return pats;
+}
+
+static void globignore_free(char* nonnull* nonnull pats, size_t n)
+{
+        for (size_t i = 0; i < n; i++)
+                free(pats[i]);
+        free(pats);
+}
+
+static int globignore_match_pats(const char* nonnull name, char* nonnull* nonnull pats, size_t n, int flags)
+{
+        for (size_t i = 0; i < n; i++)
+                if (fnmatch(pats[i], name, flags) == 0)
+                        return 1;
         return 0;
 }
 
 /* 0 = drop this match */
-static int globignore_ok(shell* nonnull sh, const char* nonnull name, const char* nonnull gi)
+static int globignore_ok(const char* nonnull name, char* nonnull* nonnull pats, size_t n, int flags)
 {
         const char* nullable slash = strrchr(name, '/');
         const char* nonnull base = (slash && slash[1]) ? slash + 1 : name;
         if (base[0] == '.' && (base[1] == 0 || (base[1] == '.' && base[2] == 0)))
                 return 0;
-        return !globignore_match(sh, name, gi);
+        return !globignore_match_pats(name, pats, n, flags);
 }
 
 /* drop ignored matches in out[from..] */
@@ -2572,13 +2596,17 @@ static void globignore_filter(shell* nonnull sh, arena* nullable a, strvec* nonn
         const char* nullable gi = var_get_str(sh->scope, "GLOBIGNORE");
         if (!gi || !*gi)
                 return;
+        size_t np;
+        char** nonnull pats = globignore_parse(gi, &np);
+        int flags = globignore_flags(sh);
         size_t w = from;
         for (size_t i = from; i < out->len; i++) {
-                if (globignore_ok(sh, out->v[i], gi))
+                if (globignore_ok(out->v[i], pats, np, flags))
                         out->v[w++] = out->v[i];
                 else
                         out_strfree(a, out->v[i]);
         }
+        globignore_free(pats, np);
         out->len = w;
         if (out->v)
                 out->v[w] = NULL;
@@ -2776,9 +2804,22 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
         cq[clen] = 0;
         sh_pat cp;
         sh_pat_init(&cp, comp, cq, sh->shopts.extglob);
+        sh_pat cp_lc;
+        char* nullable lc = NULL;
+        int use_lc = sh->shopts.nocaseglob && magic;
+        if (use_lc) {
+                lc = out_strdup(ta, comp);
+                for (char* nonnull z = lc; *z; z++)
+                        *z = (char)tolower((unsigned char)*z);
+                sh_pat_init(&cp_lc, lc, cq, sh->shopts.extglob);
+        }
 
         DIR* nullable d = opendir(*dir ? dir : ".");
         if (!d) {
+                if (use_lc) {
+                        sh_pat_free(&cp_lc);
+                        out_strfree(ta, lc);
+                }
                 sh_pat_free(&cp);
                 out_strfree(ta, comp);
                 out_strfree(ta, cq);
@@ -2801,24 +2842,12 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
                 }
                 /* nocaseglob only affects components with pattern magic:
                  * literal components are used verbatim (bash/glibc) */
-                int magic = strpbrk(comp, "*?[") != NULL;
-                if (sh->shopts.extglob && !magic)
-                        for (const char* nonnull mp = comp; *mp; mp++)
-                                if (strchr("@+!?", *mp) && mp[1] == '(') {
-                                        magic = 1;
-                                        break;
-                                }
                 int m;
-                if (sh->shopts.nocaseglob && magic) {
-                        char* nonnull lc = out_strdup(ta, comp);
+                if (use_lc) {
                         char* nonnull ln = out_strdup(ta, nm);
-                        for (char* nonnull z = lc; *z; z++)
-                                *z = (char)tolower((unsigned char)*z);
                         for (char* nonnull z = ln; *z; z++)
                                 *z = (char)tolower((unsigned char)*z);
-                        m = sh->shopts.extglob ? sh_match_extglob(lc, cq, ln)
-                                               : sh_match(lc, cq, ln);
-                        out_strfree(ta, lc);
+                        m = sh_pat_match(&cp_lc, ln);
                         out_strfree(ta, ln);
                 } else {
                         m = sh_pat_match(&cp, nm);
@@ -2837,6 +2866,10 @@ static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable
                 }
         }
         closedir(d);
+        if (use_lc) {
+                sh_pat_free(&cp_lc);
+                out_strfree(ta, lc);
+        }
         sh_pat_free(&cp);
         out_strfree(ta, comp);
         out_strfree(ta, cq);
