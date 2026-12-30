@@ -152,6 +152,7 @@ typedef struct array_item {
         int after_command;
         /* declaration builtin arrays expand before the local exists (bash) */
         strvec expanded;
+        unsigned char* nullable expanded_form;
         int has_expanded;
         /* the command itself may make the variable readonly before this
          * item is applied (`declare -r a=(...)`): allow that one write */

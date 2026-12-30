@@ -26,5 +26,10 @@ echo "dirstack_lazy=$?"
 echo "declare_compound_sub=$?"
 "$BASH" -c 'a=(x y z); echo "${#a[-4]}"; echo after'; echo "bad_len_sub=$?"
 "$BASH" -c 'a=(x y z); echo "${a[-4]}x"'; echo "bad_elem_sub=$?"
+d=$TMPDIR/arrglob
+mkdir "$d"
+( cd "$d"; touch '[3]=abcde' r s t; x=(*); echo "${x[0]}"; echo "${x[3]}"; echo "${x[@]}" )
+rm -rf "$d"
+echo "glob_assign_form=$?"
 
 echo "Execution finish:t_fix_array.sh"

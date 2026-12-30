@@ -1938,15 +1938,18 @@ static const char* nullable array_elem_split(const char* nonnull s,
 }
 
 static void expand_array_values(shell* nonnull sh, word_list* nullable values,
-                                strvec* nonnull vals)
+                                strvec* nonnull vals, unsigned char* nullable* nullable forms_out)
 {
         sv_init(vals);
+        unsigned char* nullable forms = NULL;
+        size_t nforms = 0;
         for (word_list* nullable w = values; w; w = w->next) {
                 const char* nonnull raw = w->w->text;
                 const char* nullable ke = NULL;
                 int eapp = 0;
                 int assign_form = raw[0] == '[' &&
                                   array_elem_split(raw, &ke, &eapp) != NULL;
+                size_t before = vals->len;
                 if (assign_form) {
                         /* [key]=value elements expand as assignment words:
                          * no field splitting, no pathname expansion */
@@ -1955,7 +1958,18 @@ static void expand_array_values(shell* nonnull sh, word_list* nullable values,
                 } else {
                         expand_word_ir(sh, w->w, XF_SPLIT | XF_GLOB | XF_TILDE, vals);
                 }
+                if (vals->len > nforms) {
+                        forms = xrealloc(forms, vals->len);
+                        memset(forms + nforms, 0, vals->len - nforms);
+                        for (size_t i = before; i < vals->len; i++)
+                                forms[i] = (unsigned char)assign_form;
+                        nforms = vals->len;
+                }
         }
+        if (forms_out)
+                *forms_out = forms;
+        else
+                free(forms);
 }
 
 static char* nonnull convert_array_value(shell* nonnull sh, var* nonnull v,
@@ -1965,7 +1979,8 @@ static char* nonnull convert_array_value(shell* nonnull sh, var* nonnull v,
 }
 
 static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
-                                       const strvec* nonnull vals, int append)
+                                       const strvec* nonnull vals,
+                                       const unsigned char* nullable forms, int append)
 {
         if (!append) {
                 /* compound assignment replaces the whole value */
@@ -1998,7 +2013,7 @@ static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
                         const char* nonnull s = vals->v[i];
                         const char* nullable ke = NULL;
                         int eapp = 0;
-                        if (array_elem_split(s, &ke, &eapp)) {
+                        if ((!forms || forms[i]) && array_elem_split(s, &ke, &eapp)) {
                                 any_explicit = 1;
                                 break;
                         }
@@ -2042,7 +2057,8 @@ static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
                         int eapp = 0;
                         const char* nonnull value = s;
                         const char* nullable ke = NULL;
-                        const char* nullable eq = array_elem_split(s, &ke, &eapp);
+                        const char* nullable eq =
+                            (!forms || forms[i]) ? array_elem_split(s, &ke, &eapp) : NULL;
                         if (eq) {
                                 char* nonnull subtext = xstrndup(s + 1, (size_t)(ke - s - 1));
                                 if (!*subtext) {
@@ -2121,7 +2137,7 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
         if (sh_var_noassign(sh, ai->name)) {
                 if (!ai->has_expanded) {
                         strvec tmp;
-                        expand_array_values(sh, ai->values, &tmp);
+                        expand_array_values(sh, ai->values, &tmp, NULL);
                         sv_free(&tmp);
                 }
                 return 0;
@@ -2139,7 +2155,8 @@ static int apply_array_item(shell* nonnull sh, array_item* nonnull ai, var_scope
         }
 
         if (ai->has_expanded)
-                return apply_expanded_array_values(sh, v, &ai->expanded, ai->append);
+                return apply_expanded_array_values(sh, v, &ai->expanded,
+                                                   ai->expanded_form, ai->append);
         return sh_apply_array_values(sh, v, ai->values, ai->append);
 }
 
@@ -2150,6 +2167,7 @@ static void free_array_items(array_item* nullable a)
                 free(a->name);
                 if (a->has_expanded)
                         sv_free(&a->expanded);
+                free(a->expanded_form);
                 free(a);
                 a = n;
         }
@@ -4512,7 +4530,8 @@ static int exec_simple(shell* nonnull sh, command* nonnull c)
                                 if (ai->after_command) {
                                         /* bash expands the RHS before the new
                                          * local shadows a same-named variable */
-                                        expand_array_values(sh, ai->values, &ai->expanded);
+                                        expand_array_values(sh, ai->values, &ai->expanded,
+                                                            &ai->expanded_form);
                                         ai->has_expanded = 1;
                                 }
                         }
@@ -6100,8 +6119,10 @@ int sh_var_noassign(const shell* nonnull sh, const char* nonnull name)
 int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append)
 {
         strvec vals;
-        expand_array_values(sh, values, &vals);
-        int r = apply_expanded_array_values(sh, v, &vals, append);
+        unsigned char* nullable forms = NULL;
+        expand_array_values(sh, values, &vals, &forms);
+        int r = apply_expanded_array_values(sh, v, &vals, forms, append);
+        free(forms);
         sv_free(&vals);
         return r;
 }
