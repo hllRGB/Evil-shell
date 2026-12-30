@@ -2014,22 +2014,49 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
                         p->have_peek = 0;
                         p->lx.pos = end + 2;
                         next_token(p);
-                        /* split into three */
-                        char* nonnull parts[3] = {text, text + strlen(text), text + strlen(text)};
-                        int part = 0;
+                        /* bash requires exactly three fields: init; cond; step */
+                        char* const text_end = text + strlen(text);
+                        char* nonnull parts[3] = {text, text_end, text_end};
+                        int nsemi = 0;
                         int depth = 0;
-                        for (char* nonnull q = text; *q && part < 2; q++) {
-                                if (*q == '(')
-                                        depth++;
-                                else if (*q == ')')
-                                        depth--;
-                                else if (*q == ';' && depth == 0) {
-                                        *q = '\0';
-                                        part++;
-                                        parts[part] = q + 1;
+                        for (char* nonnull q = text; q < text_end;) {
+                                char ch = *q;
+                                const char* nullable skip = NULL;
+                                if (ch == '\\')
+                                        skip = q + ((q + 1 < text_end) ? 2 : 1);
+                                else if (ch == '\'')
+                                        skip = scan_skip_sq(q, text_end);
+                                else if (ch == '"')
+                                        skip = scan_skip_dq(q, text_end);
+                                else if (ch == '`')
+                                        skip = scan_skip_bt(q, text_end);
+                                else if (ch == '$' && q + 1 < text_end &&
+                                         (q[1] == '(' || q[1] == '{'))
+                                        skip = scan_skip_dollar(q, text_end);
+                                if (skip) {
+                                        q = (char*)skip;
+                                        continue;
                                 }
+                                if (ch == '(')
+                                        depth++;
+                                else if (ch == ')' && depth > 0)
+                                        depth--;
+                                else if (ch == ';' && depth == 0) {
+                                        nsemi++;
+                                        if (nsemi <= 2) {
+                                                *q = '\0';
+                                                parts[nsemi] = q + 1;
+                                        }
+                                }
+                                q++;
                         }
-                        /* parts[0..2] are init, cond, step (step may be empty tail) */
+                        if (nsemi != 2) {
+                                p->err.kind = PERR_ARITH;
+                                perror_tok(p, &p->tok, nsemi < 2
+                                                           ? "syntax error: arithmetic expression required"
+                                                           : "syntax error: `;' unexpected");
+                        }
+                        /* parts[0..2] are init, cond, step (fields may be empty) */
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
                         command* nullable body = parse_loop_body(p);

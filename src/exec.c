@@ -3430,12 +3430,18 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 int for_line = sh->ps.current_line;
                 if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init)
                         for_arith(sh, c->u.for_cmd.arith_init, for_line, &err);
+                if (err)
+                        return 1;
                 for (;;) {
                         if (c->u.for_cmd.arith_cond) {
                                 int err2 = 0;
                                 intmax_t cv =
                                     for_arith(sh, c->u.for_cmd.arith_cond, for_line, &err2);
-                                if (err2 || !cv)
+                                if (err2) {
+                                        st = 1;
+                                        break;
+                                }
+                                if (!cv)
                                         break;
                         }
                         if (c->u.for_cmd.body) {
@@ -3448,8 +3454,10 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
                                 err = 0;
                                 for_arith(sh, c->u.for_cmd.arith_step, for_line, &err);
-                                if (err)
+                                if (err) {
+                                        st = 1;
                                         break;
+                                }
                         }
                 }
                 return st;
