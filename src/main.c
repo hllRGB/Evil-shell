@@ -17,6 +17,16 @@
 #define EVIL_SYSTEM_PROFILE ""
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+/* keep leak checking opt-in even when a child clears the environment */
+const char* __asan_default_options(void)
+{
+        return "detect_leaks=0";
+}
+#endif
+#endif
+
 static int repl(shell* nonnull sh)
 {
         strbuf pending;
