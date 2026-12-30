@@ -1658,19 +1658,27 @@ static char* nonnull str_concat(const char* nullable a, const char* nullable b)
         return sb_finish(&s);
 }
 
+/* arithmetic old += val: evaluate both operands separately like bash */
+static intmax_t arith_int_add(shell* nonnull sh, const char* nullable old, const char* nonnull val)
+{
+        int err = 0;
+        intmax_t lv = (old && *old) ? arith_eval(sh, old, &err) : 0;
+        if (err)
+                sh_arith_error(sh, "%s: %s", old,
+                               err == 2 ? "division by 0" : "arithmetic syntax error");
+        err = 0;
+        intmax_t rv = *val ? arith_eval(sh, val, &err) : 0;
+        if (err)
+                sh_arith_error(sh, "%s: %s", val,
+                               err == 2 ? "division by 0" : "arithmetic syntax error");
+        return (intmax_t)((uintmax_t)lv + (uintmax_t)rv);
+}
+
 /* old + val for +=, arithmetic on integer variables */
 static char* nonnull element_append(shell* nonnull sh, var* nonnull v, const char* nullable old, const char* nonnull val)
 {
         if (v->attrs & V_INTEGER) {
-                strbuf eb;
-                sb_init(&eb);
-                sb_printf(&eb, "%s + (%s)", old ? old : "0", val);
-                int err = 0;
-                intmax_t iv = arith_eval(sh, eb.s, &err);
-                sb_free(&eb);
-                if (err)
-                        sh_arith_error(sh, "%s: %s", val,
-                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                intmax_t iv = arith_int_add(sh, old, val);
                 char nb[32];
                 snprintf(nb, sizeof(nb), "%jd", iv);
                 return xstrdup(nb);
@@ -5948,16 +5956,8 @@ char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* no
         char* nonnull out;
         if ((v->attrs & V_INTEGER) && *append && !(v->attrs & (V_ARRAY | V_ASSOC)) &&
             strcmp(v->name, "SECONDS") != 0) {
-                /* integer += is arithmetic: old + (expr) */
-                strbuf eb;
-                sb_init(&eb);
-                sb_printf(&eb, "%s + (%s)", v->value ? v->value : "0", val);
-                int err = 0;
-                intmax_t iv = arith_eval(sh, eb.s, &err);
-                sb_free(&eb);
-                if (err)
-                        sh_arith_error(sh, "%s: %s", val,
-                                       err == 2 ? "division by 0" : "arithmetic syntax error");
+                /* integer += is arithmetic: old += expr */
+                intmax_t iv = arith_int_add(sh, v->value, val);
                 char buf[32];
                 snprintf(buf, sizeof(buf), "%jd", iv);
                 out = xstrdup(buf);

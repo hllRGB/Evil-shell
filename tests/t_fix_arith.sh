@@ -23,4 +23,12 @@
 "$BASH" -c 'n=0 a="(a[n]=++n)<7&&a[0]"; ((a[0])); echo "rc=$? n=$n ${a[*]}"'
 "$BASH" -c 'n=0 a="(a[n]=n++)<7&&a"; ((a)); echo "rc=$? n=$n ${a[*]}"'
 
+# Integer += evaluates the old value and RHS as separate arithmetic expressions.
+"$BASH" -c 'x="2+3"; declare -i x; x+=4; echo "x=$x"'
+printf 'x=4+\ndeclare -i x\nx+=7 y=4\necho "x=$x y=${y-unset}"\n' > "$TMPDIR/arith_iadd.sh"
+"$BASH" "$TMPDIR/arith_iadd.sh"; echo "iadd_file=$?"
+"$BASH" -c 'x=4+; declare -i x; x+=7 y=4; echo "x=$x y=${y-unset}"'; echo "iadd_c=$?"
+"$BASH" -c 'x=2; declare -i x; x+="4+"; echo "x=$x"'; echo "iadd_bad_rhs=$?"
+"$BASH" -c 'x=2; declare -i x; x+=""; echo "x=$x"'; echo "iadd_empty_rhs=$?"
+
 echo "Execution finish:t_fix_arith.sh"
