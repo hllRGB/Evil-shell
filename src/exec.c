@@ -3478,6 +3478,48 @@ static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line,
         return v;
 }
 
+/* Run one iteration of for/select: assign VALUE to the loop variable,
+ * then execute the body if present.
+ *
+ * bash's for_command executes by assigning each expanded word to the loop
+ * variable and running the body (execute_cmd.c: execute_for_command); a
+ * readonly variable is diagnosed and ends the loop with status 1 while the
+ * rest of the script continues.  select uses the same iteration step with
+ * a chosen menu entry (or "" for an invalid reply).  `break'/`continue' are
+ * represented as flow state; an escaping flow (return or N>1 counts) makes
+ * the caller return immediately.
+ *
+ * Returns 0 = next iteration, 1 = stop the loop, 2 = caller must return
+ * sh->xs.flow_code.  *ST is updated with the iteration status.
+ * Resources: VALUE is borrowed for this call (word list entry or ""); the
+ * variable's old value is reused in place when long enough, otherwise
+ * replaced (owned by its scope).  No other allocation. */
+static int for_iterate(shell* nonnull sh, command* nonnull c, const char* nonnull value, int* nonnull st)
+{
+        /* re-fetch each time: the body may unset the variable */
+        var* nonnull lv = var_set(sh->scope, c->u.for_cmd.var);
+        if (lv->attrs & V_READONLY) {
+                warnx_("%s: readonly variable", c->u.for_cmd.var);
+                *st = 1;
+                return 1;
+        }
+        size_t nl = strlen(value);
+        if (lv->value && strlen(lv->value) >= nl)
+                memcpy(lv->value, value, nl + 1);
+        else {
+                free(lv->value);
+                lv->value = xstrdup(value);
+        }
+        if (lv->name[0] == 'L')
+                sh_locale_var_changed(sh, lv->name);
+        if (!c->u.for_cmd.body)
+                return 0;
+        int brk = run_loop_cmd(sh, c->u.for_cmd.body, st, 0);
+        if (sh->xs.flow_kind != EXN_NONE)
+                return 2;
+        return brk == 1;
+}
+
 static int exec_for(shell* nonnull sh, command* nonnull c)
 {
         int st = 0;
@@ -3589,56 +3631,26 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         intmax_t sel = 0;
                         int sel_ok = sh_parse_int(line, 10, INT_MIN, INT_MAX, &sel);
                         free(line);
-                        var* nonnull lv = var_set(sh->scope, c->u.for_cmd.var);
-                        if (lv->attrs & V_READONLY) {
-                                warnx_("%s: readonly variable", c->u.for_cmd.var);
-                                st = 1;
-                                break;
-                        }
-                        free(lv->value);
-                        lv->value = (sel_ok && sel >= 1 && (size_t)sel <= words.len)
-                                        ? xstrdup(words.v[sel - 1])
-                                        : xstrdup("");
-                        if (lv->name[0] == 'L')
-                                sh_locale_var_changed(sh, lv->name);
-                        if (!c->u.for_cmd.body)
-                                continue;
-                        int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
-                        if (sh->xs.flow_kind != EXN_NONE) {
+                        const char* nonnull chosen =
+                            (sel_ok && sel >= 1 && (size_t)sel <= words.len) ? words.v[sel - 1] : "";
+                        int fr = for_iterate(sh, c, chosen, &st);
+                        if (fr == 2) {
                                 sv_free(&words);
                                 return sh->xs.flow_code;
                         }
-                        if (brk == 1)
+                        if (fr == 1)
                                 break;
                 }
                 sv_free(&words);
                 return st;
         }
         for (size_t i = 0; i < words.len; i++) {
-                /* re-fetch each time: the body may unset the variable */
-                var* nonnull lv = var_set(sh->scope, c->u.for_cmd.var);
-                if (lv->attrs & V_READONLY) {
-                        warnx_("%s: readonly variable", c->u.for_cmd.var);
-                        st = 1;
-                        break;
-                }
-                size_t nl = strlen(words.v[i]);
-                if (lv->value && strlen(lv->value) >= nl)
-                        memcpy(lv->value, words.v[i], nl + 1);
-                else {
-                        free(lv->value);
-                        lv->value = xstrdup(words.v[i]);
-                }
-                if (lv->name[0] == 'L')
-                        sh_locale_var_changed(sh, lv->name);
-                if (!c->u.for_cmd.body)
-                        continue;
-                int brk = run_loop_cmd(sh, c->u.for_cmd.body, &st, 0);
-                if (sh->xs.flow_kind != EXN_NONE) {
+                int fr = for_iterate(sh, c, words.v[i], &st);
+                if (fr == 2) {
                         sv_free(&words);
                         return sh->xs.flow_code;
                 }
-                if (brk == 1)
+                if (fr == 1)
                         break;
         }
         sv_free(&words);

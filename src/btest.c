@@ -39,15 +39,14 @@ static int t_unary(shell* nonnull sh, int* nonnull errp, const char* nonnull op,
                 return -1;
         char o = op[1];
         if (o == 't') {
-                intmax_t fd = 0;
-                if (!sh_parse_int(arg, 10, INTMAX_MIN, INTMAX_MAX, &fd)) {
+                int bad = 0;
+                int r = sh_tty_fd_test(arg, &bad);
+                if (bad) {
                         warnx_("%s: integer expected", arg);
                         *errp = 1;
                         return 0;
                 }
-                if (fd < INT_MIN || fd > INT_MAX)
-                        return 0;
-                return isatty((int)fd) == 1;
+                return r;
         }
         return sh_file_test(o, arg);
 }
@@ -88,17 +87,7 @@ static int t_binary(shell* nonnull sh, const char* nonnull cmdname, const char* 
                         *errp = 2; /* already reported */
                         return 0;
                 }
-                if (!strcmp(op, "-eq"))
-                        return x == y;
-                if (!strcmp(op, "-ne"))
-                        return x != y;
-                if (!strcmp(op, "-lt"))
-                        return x < y;
-                if (!strcmp(op, "-le"))
-                        return x <= y;
-                if (!strcmp(op, "-gt"))
-                        return x > y;
-                return x >= y;
+                return sh_int_compare(x, y, op);
         }
         return -1;
 }

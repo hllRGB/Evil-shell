@@ -743,67 +743,10 @@ static int set_has_ctrl(const char* nonnull s)
         return 0;
 }
 
-static void set_put_ctrl(const char* nonnull s)
-{
-        fputs("$'", stdout);
-        for (const unsigned char* nonnull p = (const unsigned char*)s; *p; p++) {
-                switch (*p) {
-                case '\n':
-                        fputs("\\n", stdout);
-                        break;
-                case '\t':
-                        fputs("\\t", stdout);
-                        break;
-                case '\r':
-                        fputs("\\r", stdout);
-                        break;
-                case '\a':
-                        fputs("\\a", stdout);
-                        break;
-                case '\b':
-                        fputs("\\b", stdout);
-                        break;
-                case '\f':
-                        fputs("\\f", stdout);
-                        break;
-                case '\v':
-                        fputs("\\v", stdout);
-                        break;
-                case '\\':
-                        fputs("\\\\", stdout);
-                        break;
-                case '\'':
-                        fputs("\\'", stdout);
-                        break;
-                default:
-                        if (*p < 0x20 || *p == 0x7f)
-                                printf("\\%03o", *p);
-                        else
-                                putchar(*p);
-                }
-        }
-        putchar('\'');
-}
-
-static void set_put_dq(const char* nonnull s)
-{
-        if (set_has_ctrl(s)) {
-                set_put_ctrl(s);
-                return;
-        }
-        putchar('"');
-        for (; *s; s++) {
-                if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
-                        putchar('\\');
-                putchar(*s);
-        }
-        putchar('"');
-}
-
 static void set_put_sq(const char* nonnull s)
 {
         if (set_has_ctrl(s)) {
-                set_put_ctrl(s);
+                sh_print_ctrl_quoted(s);
                 return;
         }
         int need = !*s;
@@ -840,7 +783,7 @@ static void set_print_var(var* nonnull v)
                                 putchar(' ');
                         first = 0;
                         printf("[%jd]=", idx);
-                        set_put_dq(av);
+                        sh_print_dq_quoted(av);
                 }
                 putchar(')');
         } else if (v->attrs & V_ASSOC) {
@@ -857,10 +800,10 @@ static void set_print_var(var* nonnull v)
                         if (plain)
                                 fputs(key, stdout);
                         else
-                                set_put_dq(key);
+                                sh_print_dq_quoted(key);
                         putchar(']');
                         putchar('=');
-                        set_put_dq(v->assoc[i].val);
+                        sh_print_dq_quoted(v->assoc[i].val);
                         putchar(' ');
                 }
                 putchar(')');

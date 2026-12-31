@@ -97,26 +97,20 @@ static int has_glob_candidate(const char* nonnull s, size_t n)
         return 0;
 }
 
-static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
-{
-        if (!s || !*s)
-                return;
-        if (x->len == 0)
-                xf_new_field(x);
-        xfield* nonnull f = &x->v[x->len - 1];
-        size_t n = strlen(s);
-        xf_grow(x, f, n);
-        memcpy(f->s + f->len, s, n);
-        memset(f->q + f->len, quoted ? 1 : 0, n);
-        f->len += n;
-        f->s[f->len] = '\0';
-        if (quoted)
-                f->has_quoted = 1;
-        else if (has_glob_candidate(s, n))
-                f->has_glob = 1;
-}
-
-/* append n bytes that all share one quoting state in one go */
+/* Append N bytes that share one quoting state to the current xfield.
+ *
+ * xfields is bash's expanded-word accumulator: each field carries its text
+ * plus a parallel q-mask saying which bytes are quoted (bash word.c:
+ * W_HASQUOTEDNULL / Q_CHAR markers).  QUOTED=1 marks bytes quoted (protected
+ * from splitting/globbing, and marks the field has_quoted so an empty quoted
+ * field survives); QUOTED=2 is the literal-but-glob-active state used for
+ * pattern text; QUOTED=0 is unquoted.  A glob-active byte marks has_glob so
+ * later globbing only runs where actually needed.
+ *
+ * Resources: bytes are copied into x->v[last] whose s/q arrays are owned by
+ * x's arena (caller-provided; valid until xf_free/arena restore); the
+ * pointers in x->v[] are invalidated by later xf_grow calls but are not
+ * retained outside this file. */
 static void xf_put_run(xfields* nonnull x, const char* nonnull s, size_t n, int quoted)
 {
         if (n == 0)
@@ -133,6 +127,14 @@ static void xf_put_run(xfields* nonnull x, const char* nonnull s, size_t n, int 
                 f->has_quoted = 1;
         else if (has_glob_candidate(s, n))
                 f->has_glob = 1;
+}
+
+/* NUL-terminated convenience wrapper; NULL/empty appends nothing */
+static void xf_puts(xfields* nonnull x, const char* nullable s, int quoted)
+{
+        if (!s)
+                return;
+        xf_put_run(x, s, strlen(s), quoted);
 }
 
 static void xf_mark_quoted(xfields* nonnull x)
@@ -529,6 +531,54 @@ static char* nonnull assign_named(shell* nonnull sh, pref* nonnull r, const char
         return cv;
 }
 
+/* Push every element of V into OUT.
+ *
+ * Used for ${v[@]} / ${v[*]} (and the prefix form *_"${v[@]}"): bash splices
+ * the element list in subscript order for indexed arrays, in insertion
+ * order for associative arrays, and a scalar behaves as a one-element list.
+ * Indexed elements carry their index (pval_push_idx) because
+ * ${!v[@]} / slice operations need it later; associative/scalar elements
+ * are plain values.
+ *
+ * Resources: OUT gains borrowed pointers to strings owned by V's storage
+ * (valid while V lives / until the value is reassigned); OUT's own arena is
+ * set by the caller. */
+static void pval_push_var_values(pval* nonnull out, var* nonnull v)
+{
+        if (v->attrs & V_ASSOC) {
+                for (size_t i = 0; i < v->assoc_len; i++)
+                        pval_push(out, v->assoc[i].val);
+        } else if (v->attrs & V_ARRAY) {
+                var_array_iter it;
+                intmax_t ai;
+                char* nonnull av;
+                var_array_iter_init(&it, v);
+                while (var_array_iter_next(&it, &ai, &av))
+                        pval_push_idx(out, av, ai);
+        } else if (v->value) {
+                pval_push(out, v->value);
+        }
+}
+
+/* Join an already-collected option list into the colon-separated string
+ * bash exposes as $BASHOPTS / $SHELLOPTS: each list producer sorts by name
+ * and this adds the `:' separators.
+ *
+ * Resources: frees OPTIONS and its strings (sv_free); the returned string
+ * is heap-owned and handed to OUT (pval_push_owned). */
+static void pval_push_option_list(pval* nonnull out, strvec* nonnull opts)
+{
+        strbuf b;
+        sb_init(&b);
+        for (size_t i = 0; i < opts->len; i++) {
+                if (i)
+                        sb_putc(&b, ':');
+                sb_puts(&b, opts->v[i]);
+        }
+        sv_free(opts);
+        pval_push_owned(out, sb_finish(&b));
+}
+
 static void collect_prefix_names(shell* nonnull sh, const char* nonnull prefix, pval* nonnull out)
 {
         size_t plen = strlen(prefix);
@@ -597,19 +647,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 var* nullable v = var_find(sh->scope, name);
                 if (!v || (v->attrs & V_NAMEREF))
                         return r;
-                if (v->attrs & V_ASSOC) {
-                        for (size_t i = 0; i < v->assoc_len; i++)
-                                pval_push(&r, v->assoc[i].val);
-                } else if (v->attrs & V_ARRAY) {
-                        var_array_iter it;
-                        intmax_t ai;
-                        char* nonnull av;
-                        var_array_iter_init(&it, v);
-                        while (var_array_iter_next(&it, &ai, &av))
-                                pval_push_idx(&r, av, ai);
-                } else if (v->value) {
-                        pval_push(&r, v->value);
-                }
+                pval_push_var_values(&r, v);
                 return r;
         }
 
@@ -627,15 +665,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 sv_init(&opts);
                 opts.a = sh_scratch_arena(sh);
                 shopt_all(sh, &opts);
-                strbuf b;
-                sb_init(&b);
-                for (size_t i = 0; i < opts.len; i++) {
-                        if (i)
-                                sb_putc(&b, ':');
-                        sb_puts(&b, opts.v[i]);
-                }
-                sv_free(&opts);
-                pval_push_owned(&r, sb_finish(&b));
+                pval_push_option_list(&r, &opts);
                 return r;
         }
         if (!sub && !strcmp(name, "SHELLOPTS")) {
@@ -643,15 +673,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 sv_init(&opts);
                 opts.a = sh_scratch_arena(sh);
                 setopt_all(sh, &opts);
-                strbuf b;
-                sb_init(&b);
-                for (size_t i = 0; i < opts.len; i++) {
-                        if (i)
-                                sb_putc(&b, ':');
-                        sb_puts(&b, opts.v[i]);
-                }
-                sv_free(&opts);
-                pval_push_owned(&r, sb_finish(&b));
+                pval_push_option_list(&r, &opts);
                 return r;
         }
         if (!sub) {
@@ -785,19 +807,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
         else if (usub && !strcmp(usub, "*"))
                 *star = 1;
         if ((*at || *star) && v) {
-                if (v->attrs & V_ASSOC) {
-                        for (size_t i = 0; i < v->assoc_len; i++)
-                                pval_push(&r, v->assoc[i].val);
-                } else if (v->attrs & V_ARRAY) {
-                        var_array_iter it;
-                        intmax_t ai;
-                        char* nonnull av;
-                        var_array_iter_init(&it, v);
-                        while (var_array_iter_next(&it, &ai, &av))
-                                pval_push_idx(&r, av, ai);
-                } else if (v->value) {
-                        pval_push(&r, v->value);
-                }
+                pval_push_var_values(&r, v);
                 free(rsub);
                 return r;
         }
@@ -1312,49 +1322,15 @@ static char* nonnull case_convert_str(const char* nonnull s, int upper, int all)
         return sb_finish(&b);
 }
 
-/* $'...' style quoting for values with control characters */
+/* $'...' style quoting for values with control characters.
+ * Unlike bprintf.c:q_quote (printf %q), ESC is spelled as octal \033 here
+ * and the caller decides empty-string quoting, matching bash's
+ * ansic_quote() in declare -p / ${x@A} contexts. */
 static char* nonnull ansi_c_quote(const char* nonnull s)
 {
         strbuf b;
         sb_init(&b);
-        sb_puts(&b, "$'");
-        for (const unsigned char* nonnull p = (const unsigned char*)s; *p; p++) {
-                switch (*p) {
-                case '\n':
-                        sb_puts(&b, "\\n");
-                        break;
-                case '\t':
-                        sb_puts(&b, "\\t");
-                        break;
-                case '\r':
-                        sb_puts(&b, "\\r");
-                        break;
-                case '\a':
-                        sb_puts(&b, "\\a");
-                        break;
-                case '\b':
-                        sb_puts(&b, "\\b");
-                        break;
-                case '\f':
-                        sb_puts(&b, "\\f");
-                        break;
-                case '\v':
-                        sb_puts(&b, "\\v");
-                        break;
-                case '\\':
-                        sb_puts(&b, "\\\\");
-                        break;
-                case '\'':
-                        sb_puts(&b, "\\'");
-                        break;
-                default:
-                        if (*p < 0x20 || *p == 0x7f)
-                                sb_printf(&b, "\\%03o", *p);
-                        else
-                                sb_putc(&b, *p);
-                }
-        }
-        sb_puts(&b, "'");
+        sb_puts_ansi_c(&b, s, 0);
         return sb_finish(&b);
 }
 
@@ -3147,6 +3123,34 @@ static char* nonnull read_file_strip_newlines(const char* nonnull path, int* non
         return r;
 }
 
+/* Execute one command-substitution AST and append its output.
+ *
+ * bash runs the body in a subshell, strips trailing newlines from the
+ * output, and records the exit status as $? so later expansions on the
+ * same command line see it (bash subst.c: command_substitute).  `$(...)'
+ * and backticks share this tail once the two special routes (funsub
+ * without fork, $(<file) direct read -- handled by the caller) are out of
+ * the way; in double quotes the result is marked quoted so splitting and
+ * globbing leave it intact.
+ *
+ * Resources: the hook returns a heap string (or NULL -> ""); freed here.
+ * Output bytes are copied into e->xf, whose buffers live in the command's
+ * scratch arena (or xf_arena for expand_to_string).  AST is borrowed from
+ * the parsed word and outlives the call. */
+static void expand_cmdsub_ast(expctx* nonnull e, command* nullable ast)
+{
+        char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, ast)
+                                                    : xstrdup("");
+        /* later expansions on the same command line see the
+         * command substitution's status as $? (bash) */
+        if (e->sh->lc.subst >= 0)
+                e->sh->lc.status = e->sh->lc.subst;
+        xf_puts(e->xf, res, e->in_dq);
+        if (e->in_dq)
+                xf_mark_quoted(e->xf);
+        free(res);
+}
+
 static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
 {
         for (; parts; parts = parts->next) {
@@ -3197,29 +3201,14 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
                                 sv_free(&fv);
                                 break;
                         }
-                        char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
-                                                                    : xstrdup("");
-                        /* later expansions on the same command line see the
-                         * command substitution's status as $? (bash) */
-                        if (e->sh->lc.subst >= 0)
-                                e->sh->lc.status = e->sh->lc.subst;
-                        xf_puts(e->xf, res, e->in_dq);
-                        if (e->in_dq)
-                                xf_mark_quoted(e->xf);
-                        free(res);
+                        expand_cmdsub_ast(e, parts->u.cmdsub.ast);
                         break;
                 }
                 case WE_BACKTICK: {
-                        char* nonnull res = e->sh->hooks.cmdsub_ast ? e->sh->hooks.cmdsub_ast(e->sh, parts->u.cmdsub.ast)
-                                                                    : xstrdup("");
-                        /* later expansions on the same command line see the
-                         * command substitution's status as $? (bash) */
-                        if (e->sh->lc.subst >= 0)
-                                e->sh->lc.status = e->sh->lc.subst;
-                        xf_puts(e->xf, res, e->in_dq);
-                        if (e->in_dq)
-                                xf_mark_quoted(e->xf);
-                        free(res);
+                        /* `...` parses to the same AST shape as $(...); its
+                         * backslash rules were already applied while
+                         * compiling the word, so expansion matches */
+                        expand_cmdsub_ast(e, parts->u.cmdsub.ast);
                         break;
                 }
                 case WE_PROCSUB: {

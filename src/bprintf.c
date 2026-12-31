@@ -140,6 +140,12 @@ static int put_escape(const char* nonnull* nonnull pp, strbuf* nonnull out, int 
         return 0;
 }
 
+/* printf %q / %Q quoting (bash printf.def: sh_quote_reusable with
+ * Q_DOLLAR_SQUOTE): empty string becomes '', control characters switch to
+ * $'...' where ESC is spelled \E, otherwise backslash-escape shell
+ * metacharacters so the result is re-readable.  expand.c:ansi_c_quote is
+ * the $'...' writer for ${x@A}/prompts; it keeps ESC as octal \033 and does
+ * not quote empty strings, so the two intentionally differ. */
 static char* nonnull q_quote(const char* nonnull s)
 {
         if (!*s)
@@ -153,49 +159,7 @@ static char* nonnull q_quote(const char* nonnull s)
         if (has_ctrl) {
                 strbuf b;
                 sb_init(&b);
-                sb_puts(&b, "$'");
-                for (const char* nonnull p = s; *p; p++) {
-                        char c = *p;
-                        switch (c) {
-                        case '\n':
-                                sb_puts(&b, "\\n");
-                                break;
-                        case '\t':
-                                sb_puts(&b, "\\t");
-                                break;
-                        case '\r':
-                                sb_puts(&b, "\\r");
-                                break;
-                        case '\a':
-                                sb_puts(&b, "\\a");
-                                break;
-                        case '\b':
-                                sb_puts(&b, "\\b");
-                                break;
-                        case '\f':
-                                sb_puts(&b, "\\f");
-                                break;
-                        case '\v':
-                                sb_puts(&b, "\\v");
-                                break;
-                        case '\\':
-                                sb_puts(&b, "\\\\");
-                                break;
-                        case '\'':
-                                sb_puts(&b, "\\'");
-                                break;
-                        case 27:
-                                sb_puts(&b, "\\E");
-                                break;
-                        default:
-                                if ((unsigned char)c < 0x20 || c == 0x7f)
-                                        sb_printf(&b, "\\%03o", (unsigned char)c);
-                                else
-                                        sb_putc(&b, c);
-                                break;
-                        }
-                }
-                sb_putc(&b, '\'');
+                sb_puts_ansi_c(&b, s, 1);
                 return sb_finish(&b);
         }
         strbuf b;

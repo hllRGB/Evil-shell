@@ -102,6 +102,11 @@ static inline int funsub_char(int c)
  * \x, 4 for \u, 8 for \U; returns digits consumed and advances *pp */
 int hex_escape_parse(const char* nonnull* nonnull pp, int max, unsigned long* nonnull out);
 char* nonnull decode_escapes(const char* nonnull s);
+/* stdout quoting helpers shared by declare -p and set output (util.c) */
+void sh_print_ctrl_quoted(const char* nonnull s);
+void sh_print_dq_quoted(const char* nonnull s);
+/* append S in $'...' form to B; esc_as_e=1 spells ESC as \E (printf %q) */
+void sb_puts_ansi_c(strbuf* nonnull b, const char* nonnull s, int esc_as_e);
 /* decode a $'...' body; p points after the opening quote, out_end after close */
 char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end,
                             const char* nonnull* nonnull out_end);
@@ -114,6 +119,9 @@ int sh_parse_int(const char* nonnull s, int base, intmax_t min, intmax_t max,
                  intmax_t* nonnull out);
 int sh_parse_uint(const char* nonnull s, int base, uintmax_t max,
                   uintmax_t* nonnull out);
+/* shared test/[[ ]] numeric comparison and -t FD operand check */
+int sh_int_compare(intmax_t x, intmax_t y, const char* nonnull op);
+int sh_tty_fd_test(const char* nonnull arg, int* nonnull bad);
 
 /* qsort wrapper: never calls qsort with a NULL base / zero count */
 void sh_qsort(void* nullable base, size_t n, size_t sz,

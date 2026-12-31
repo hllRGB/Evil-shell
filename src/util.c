@@ -289,6 +289,49 @@ int sh_parse_uint(const char* nonnull s, int base, uintmax_t max,
         return 1;
 }
 
+/* Numeric comparison shared by test(1) / [ ] and [[ ]].
+ *
+ * bash has two front ends (`test' uses test.c:binary_test with strtoimax
+ * operands; `[[ ]]' uses the arithmetic evaluator) but the six integer
+ * operators have the same meaning in both (POSIX test: -eq -ne -lt -le -gt
+ * -ge).  Callers validate OP first; the final return covers -ge as before.
+ *
+ * Resources: pure; no allocation. */
+int sh_int_compare(intmax_t x, intmax_t y, const char* nonnull op)
+{
+        if (!strcmp(op, "-eq"))
+                return x == y;
+        if (!strcmp(op, "-ne"))
+                return x != y;
+        if (!strcmp(op, "-lt"))
+                return x < y;
+        if (!strcmp(op, "-le"))
+                return x <= y;
+        if (!strcmp(op, "-gt"))
+                return x > y;
+        return x >= y;
+}
+
+/* Operand handling for test -t / [[ -t ]]: a decimal file descriptor that
+ * must fit int (bash test.c: tty_test / cond.c: -t).  Returns 1 for a tty,
+ * 0 when not a tty or the value is outside int (bash treats that as false,
+ * not an error), and sets *BAD=1 for a non-integer operand so the caller
+ * can print "integer expected" with its own builtin prefix.
+ *
+ * Resources: pure reader; no allocation. */
+int sh_tty_fd_test(const char* nonnull arg, int* nonnull bad)
+{
+        intmax_t fd = 0;
+        *bad = 0;
+        if (!sh_parse_int(arg, 10, INTMAX_MIN, INTMAX_MAX, &fd)) {
+                *bad = 1;
+                return 0;
+        }
+        if (fd < INT_MIN || fd > INT_MAX)
+                return 0;
+        return isatty((int)fd) == 1;
+}
+
 void sh_qsort(void* nullable base, size_t n, size_t sz,
               int (*nonnull cmp)(const void*, const void*))
 {
@@ -425,6 +468,144 @@ int hex_escape_parse(const char* nonnull* nonnull pp, int max, unsigned long* no
         *pp = p;
         *out = v;
         return k;
+}
+
+/* ---- declaration quoting (stdout) ---- */
+
+/* Append S in bash's $'...' escape form to B.
+ *
+ * bash uses one escape table for $'...' quoting in printf %q (printf.def:
+ * sh_quote_reusable) and in declare -p / ${x@A} (subst.c: ansic_quote):
+ * \n\t\r\a\b\f\v and `\`/`'' are escaped, other control bytes print as
+ * \NNN octal and non-ASCII bytes pass through.  The only difference is
+ * ESC (0x1b): printf %q spells it \E, the declaration contexts leave it to
+ * the octal default \033.  ESC_AS_E selects the printf spelling.
+ *
+ * Resources: appends to caller-owned B (strbuf grows as needed); pure
+ * reader of S. */
+void sb_puts_ansi_c(strbuf* nonnull b, const char* nonnull s, int esc_as_e)
+{
+        sb_puts(b, "$'");
+        for (const unsigned char* nonnull p = (const unsigned char*)s; *p; p++) {
+                switch (*p) {
+                case '\n':
+                        sb_puts(b, "\\n");
+                        break;
+                case '\t':
+                        sb_puts(b, "\\t");
+                        break;
+                case '\r':
+                        sb_puts(b, "\\r");
+                        break;
+                case '\a':
+                        sb_puts(b, "\\a");
+                        break;
+                case '\b':
+                        sb_puts(b, "\\b");
+                        break;
+                case '\f':
+                        sb_puts(b, "\\f");
+                        break;
+                case '\v':
+                        sb_puts(b, "\\v");
+                        break;
+                case '\\':
+                        sb_puts(b, "\\\\");
+                        break;
+                case '\'':
+                        sb_puts(b, "\\'");
+                        break;
+                case 27:
+                        if (esc_as_e)
+                                sb_puts(b, "\\E");
+                        else
+                                sb_printf(b, "\\%03o", *p);
+                        break;
+                default:
+                        if (*p < 0x20 || *p == 0x7f)
+                                sb_printf(b, "\\%03o", *p);
+                        else
+                                sb_putc(b, *p);
+                }
+        }
+        sb_putc(b, '\'');
+}
+
+/* Write S in bash's $'...' escape form, used by declare -p and set when a
+ * value contains control characters (bash print_assignment/sh_quote_...):
+ * \n\t\r\a\b\f\v and `\`/`'' escaped, other control bytes as \NNN octal;
+ * non-ASCII bytes pass through unchanged (bash keeps multibyte bytes
+ * literal in $'...').  ESC is written as the octal \033, not \E, in the
+ * declaration contexts (printf %q uses \E separately).
+ *
+ * Resources: writes to stdout only, no allocation. */
+void sh_print_ctrl_quoted(const char* nonnull s)
+{
+        fputs("$'", stdout);
+        for (const unsigned char* nonnull p = (const unsigned char*)s; *p; p++) {
+                switch (*p) {
+                case '\n':
+                        fputs("\\n", stdout);
+                        break;
+                case '\t':
+                        fputs("\\t", stdout);
+                        break;
+                case '\r':
+                        fputs("\\r", stdout);
+                        break;
+                case '\a':
+                        fputs("\\a", stdout);
+                        break;
+                case '\b':
+                        fputs("\\b", stdout);
+                        break;
+                case '\f':
+                        fputs("\\f", stdout);
+                        break;
+                case '\v':
+                        fputs("\\v", stdout);
+                        break;
+                case '\\':
+                        fputs("\\\\", stdout);
+                        break;
+                case '\'':
+                        fputs("\\'", stdout);
+                        break;
+                default:
+                        if (*p < 0x20 || *p == 0x7f)
+                                printf("\\%03o", *p);
+                        else
+                                putchar(*p);
+                }
+        }
+        putchar('\'');
+}
+
+/* Write S double-quoted for declaration output: control characters switch
+ * to $'...' (sh_print_ctrl_quoted), otherwise `"` \ $ ` are escaped and the
+ * text stays inside `"..."'.  This is the shell-quotable form bash uses in
+ * `declare -p' values and in `set' array elements.
+ *
+ * Resources: writes to stdout only, no allocation. */
+void sh_print_dq_quoted(const char* nonnull s)
+{
+        int ctrl = 0;
+        for (const char* nonnull p = s; *p; p++)
+                if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+                        ctrl = 1;
+                        break;
+                }
+        if (ctrl) {
+                sh_print_ctrl_quoted(s);
+                return;
+        }
+        putchar('"');
+        for (; *s; s++) {
+                if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
+                        putchar('\\');
+                putchar(*s);
+        }
+        putchar('"');
 }
 
 nodiscard char* nonnull decode_escapes(const char* nonnull s)

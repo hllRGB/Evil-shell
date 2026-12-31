@@ -192,15 +192,14 @@ static int unary_test(shell* nonnull sh, const char* nonnull op, const char* non
         if (sp >= 0)
                 return sp;
         if (!strcmp(op, "-t")) {
-                intmax_t fd = 0;
-                if (!sh_parse_int(arg, 10, INTMAX_MIN, INTMAX_MAX, &fd)) {
+                int bad = 0;
+                int r = sh_tty_fd_test(arg, &bad);
+                if (bad) {
                         warnx_("[[: %s: integer expected", arg);
                         *error = 1;
                         return 0;
                 }
-                if (fd < INT_MIN || fd > INT_MAX)
-                        return 0;
-                return isatty((int)fd) == 1;
+                return r;
         }
         return file_test(op, arg);
 }
@@ -212,17 +211,7 @@ static int arith_cmp(shell* nonnull sh, const char* nonnull a, const char* nonnu
         int err2 = 0;
         intmax_t y = arith_eval(sh, b, &err2);
         *ok = !err && !err2;
-        if (!strcmp(op, "-eq"))
-                return x == y;
-        if (!strcmp(op, "-ne"))
-                return x != y;
-        if (!strcmp(op, "-lt"))
-                return x < y;
-        if (!strcmp(op, "-le"))
-                return x <= y;
-        if (!strcmp(op, "-gt"))
-                return x > y;
-        return x >= y;
+        return sh_int_compare(x, y, op);
 }
 
 static int file_cmp(const char* nonnull a, const char* nonnull op, const char* nonnull b)
@@ -461,46 +450,49 @@ static cond_node* nullable cp_not(cctx* nonnull c, arena* nonnull a)
         return r;
 }
 
-static cond_node* nullable cp_and(cctx* nonnull c, arena* nonnull a)
+/* Parse a left-associative chain of `&&' or `||' operands.
+ *
+ * bash's [[ ]] grammar (parse.y: cond_or := cond_and (OR_OR cond_and)*,
+ * cond_and := cond_term (AND_AND cond_term)*) folds each chain into a
+ * n-ary list node; both levels have the same shape and differ only in the
+ * token that continues the chain and the resulting node kind.  SUB parses
+ * one operand level (cp_not for &&, cp_and for ||), TOKEN is CT_AND/CT_OR
+ * and KIND is COND_AND/COND_OR.
+ *
+ * Resources: nodevec grows with xrealloc and is freed on syntax error here;
+ * successfully built nodes live in arena A (cn_chain consumes the vector's
+ * entries into the arena).  Parser state C is mutated by c_next. */
+static cond_node* nullable cp_chain(cctx* nonnull c, arena* nonnull a, int token, int kind,
+                                    cond_node* nullable (*nonnull sub)(cctx* nonnull,
+                                                                       arena* nonnull))
 {
-        cond_node* nullable first = cp_not(c, a);
+        cond_node* nullable first = sub(c, a);
         if (c->syntax_error)
                 return NULL;
-        if (c->type != CT_AND)
+        if (c->type != token)
                 return first;
         nodevec nv = {0};
         nv_push(&nv, first);
-        while (c->type == CT_AND) {
+        while (c->type == token) {
                 c_next(c);
-                cond_node* nullable r = cp_not(c, a);
+                cond_node* nullable r = sub(c, a);
                 if (c->syntax_error) {
                         free(nv.v);
                         return NULL;
                 }
                 nv_push(&nv, r);
         }
-        return cn_chain(a, COND_AND, &nv);
+        return cn_chain(a, kind, &nv);
+}
+
+static cond_node* nullable cp_and(cctx* nonnull c, arena* nonnull a)
+{
+        return cp_chain(c, a, CT_AND, COND_AND, cp_not);
 }
 
 static cond_node* nullable cp_or(cctx* nonnull c, arena* nonnull a)
 {
-        cond_node* nullable first = cp_and(c, a);
-        if (c->syntax_error)
-                return NULL;
-        if (c->type != CT_OR)
-                return first;
-        nodevec nv = {0};
-        nv_push(&nv, first);
-        while (c->type == CT_OR) {
-                c_next(c);
-                cond_node* nullable r = cp_and(c, a);
-                if (c->syntax_error) {
-                        free(nv.v);
-                        return NULL;
-                }
-                nv_push(&nv, r);
-        }
-        return cn_chain(a, COND_OR, &nv);
+        return cp_chain(c, a, CT_OR, COND_OR, cp_and);
 }
 
 /* ---------------- evaluate IR ---------------- */

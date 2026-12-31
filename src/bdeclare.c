@@ -52,65 +52,6 @@ static int cmp_var(const void* nonnull a, const void* nonnull b)
         return strcmp((*(var* const*)a)->name, (*(var* const*)b)->name);
 }
 
-static void print_quoted(const char* nonnull s)
-{
-        int ctrl = 0;
-        for (const char* nonnull p = s; p && *p; p++)
-                if ((unsigned char)*p < 0x20 || *p == 0x7f) {
-                        ctrl = 1;
-                        break;
-                }
-        if (ctrl) {
-                /* bash uses $'...' when control characters are present */
-                fputs("$'", stdout);
-                for (const unsigned char* nonnull p = (const unsigned char*)s; *p; p++) {
-                        switch (*p) {
-                        case '\n':
-                                fputs("\\n", stdout);
-                                break;
-                        case '\t':
-                                fputs("\\t", stdout);
-                                break;
-                        case '\r':
-                                fputs("\\r", stdout);
-                                break;
-                        case '\a':
-                                fputs("\\a", stdout);
-                                break;
-                        case '\b':
-                                fputs("\\b", stdout);
-                                break;
-                        case '\f':
-                                fputs("\\f", stdout);
-                                break;
-                        case '\v':
-                                fputs("\\v", stdout);
-                                break;
-                        case '\\':
-                                fputs("\\\\", stdout);
-                                break;
-                        case '\'':
-                                fputs("\\'", stdout);
-                                break;
-                        default:
-                                if (*p < 0x20 || *p == 0x7f)
-                                        printf("\\%03o", *p);
-                                else
-                                        putchar(*p);
-                        }
-                }
-                putchar('\'');
-                return;
-        }
-        putchar('"');
-        for (; s && *s; s++) {
-                if (*s == '"' || *s == '\\' || *s == '$' || *s == '`')
-                        putchar('\\');
-                putchar(*s);
-        }
-        putchar('"');
-}
-
 /* the =([...]=...) part of an array/assoc value, if any */
 static void print_array_value(var* nonnull v)
 {
@@ -126,7 +67,7 @@ static void print_array_value(var* nonnull v)
                                 putchar(' ');
                         first = 0;
                         printf("[%jd]=", ai);
-                        print_quoted(av);
+                        sh_print_dq_quoted(av);
                 }
                 printf(")");
         } else if ((v->attrs & V_ASSOC) && (v->assoc_len || v->assigned)) {
@@ -143,10 +84,10 @@ static void print_array_value(var* nonnull v)
                         if (plain)
                                 fputs(key, stdout);
                         else
-                                print_quoted(key);
+                                sh_print_dq_quoted(key);
                         putchar(']');
                         putchar('=');
-                        print_quoted(v->assoc[i].val);
+                        sh_print_dq_quoted(v->assoc[i].val);
                         putchar(' ');
                 }
                 printf(")");
@@ -171,7 +112,7 @@ static void print_decl(var* nonnull v, int readonly_posix)
                 print_array_value(v);
         } else if (v->value) {
                 putchar('=');
-                print_quoted(v->value);
+                sh_print_dq_quoted(v->value);
         }
         putchar('\n');
 }

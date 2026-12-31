@@ -3361,83 +3361,28 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
         return ok;
 }
 
-/* double-quoted text inside an arithmetic context: quotes and nested
- * substitutions hide arithmetic parentheses */
-static int scan_dparen_dq(parser* nonnull p, const char* nonnull q, const char* nonnull end,
-                          const char* nullable* nonnull after)
-{
-        q++;
-        while (q < end) {
-                char c = *q;
-                if (c == '\\') {
-                        q += (q + 1 < end) ? 2 : 1;
-                        continue;
-                }
-                if (c == '"') {
-                        *after = q + 1;
-                        return SUB_PARSE_OK;
-                }
-                if (c == '`') {
-                        const char* nonnull e = scan_skip_bt(q, end);
-                        if (!(e > q + 1 && e[-1] == '`'))
-                                return SUB_PARSE_MORE;
-                        q = e;
-                        continue;
-                }
-                if (c == '$' && q + 1 < end) {
-                        if (q[1] == '(' && q + 2 < end && q[2] == '(') {
-                                const char* nullable close = NULL;
-                                int r = scan_dparen_end(p, q + 3, end, &close);
-                                if (r != SUB_PARSE_OK)
-                                        return r;
-                                q = close + 2;
-                                continue;
-                        }
-                        if (q[1] == '(') {
-                                const char* nullable a = NULL;
-                                int r = scan_shell_subst(p, q, end, &a);
-                                if (r != SUB_PARSE_OK)
-                                        return r;
-                                q = a;
-                                continue;
-                        }
-                        if (q[1] == '{') {
-                                if (q + 2 < end &&
-                                    funsub_char((unsigned char)q[2])) {
-                                        const char* nullable a = NULL;
-                                        int r = scan_shell_subst(p, q, end, &a);
-                                        if (r != SUB_PARSE_OK)
-                                                return r;
-                                        q = a;
-                                        continue;
-                                }
-                                int derr = 0;
-                                const char* nonnull e = scan_dolbrace(q + 2, end, &derr);
-                                if (derr)
-                                        return e >= end ? SUB_PARSE_MORE : SUB_PARSE_ERROR;
-                                q = e;
-                                continue;
-                        }
-                        if (q[1] == '[') {
-                                const char* nonnull e = scan_skip_group(q + 2, end, '[', ']');
-                                if (e == end && (e == q + 2 || e[-1] != ']'))
-                                        return SUB_PARSE_MORE;
-                                q = e;
-                                continue;
-                        }
-                        if (q[1] == '\'') {
-                                q = scan_skip_dollar(q, end);
-                                continue;
-                        }
-                }
-                q++;
-        }
-        return SUB_PARSE_MORE;
-}
-
-/* parser-aware scan for the closing `))` of an arithmetic context. */
-static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
-                           const char* nullable* nonnull close_out)
+/* Scanner shared by arithmetic bodies and double-quoted strings in them.
+ *
+ * bash parses `$(( ... ))' with its own arithmetic lexer (parse.y:
+ * parse_dparen -> read_token), and inside arithmetic a quoted string hides
+ * parentheses from the nesting count: `$(( ")" ))' is one arithmetic
+ * command, not a closed `))'.  Quotes inside arithmetic follow Q_ARITH
+ * (double quotes strip backslash escapes; single quotes stay literal),
+ * and `$(...)', `${...}', `$[...]' and backticks are skipped with the
+ * normal sub-scanners because they can contain the delimiters too.
+ * The two entry points differ only in what terminates them:
+ * - IN_DQ=1: a double-quoted operand; stop after the closing `"' (OUT is
+ *   the position just past it), single quotes and brackets are plain text;
+ * - IN_DQ=0: an arithmetic body; count `('/')' and stop at the first `))'
+ *   at depth 0 (OUT points at that first `)'), also skip `...' runs and
+ *   array subscripts `[...]' where quotes/escapes hide a `]'.
+ *
+ * Returns SUB_PARSE_OK, SUB_PARSE_MORE (input exhausted: caller refetches
+ * and retries) or SUB_PARSE_ERROR.  *OUT aliases P's input buffer and is
+ * valid only until the next refill/subparse.  Resources: no allocation,
+ * pure reader over the parser's buffer. */
+static int scan_dparen_body(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                            int in_dq, const char* nullable* nonnull out)
 {
         int depth = 0;
         const char* nonnull q = start;
@@ -3447,19 +3392,23 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
                         q += (q + 1 < end) ? 2 : 1;
                         continue;
                 }
-                if (c == '\'') {
+                if (c == '"') {
+                        if (in_dq) {
+                                *out = q + 1;
+                                return SUB_PARSE_OK;
+                        }
+                        const char* nullable a = NULL;
+                        int r = scan_dparen_body(p, q + 1, end, 1, &a);
+                        if (r != SUB_PARSE_OK)
+                                return r;
+                        q = a;
+                        continue;
+                }
+                if (!in_dq && c == '\'') {
                         const char* nonnull e = scan_skip_sq(q, end);
                         if (!(e > q + 1 && e[-1] == '\''))
                                 return SUB_PARSE_MORE;
                         q = e;
-                        continue;
-                }
-                if (c == '"') {
-                        const char* nullable a = NULL;
-                        int r = scan_dparen_dq(p, q, end, &a);
-                        if (r != SUB_PARSE_OK)
-                                return r;
-                        q = a;
                         continue;
                 }
                 if (c == '`') {
@@ -3515,7 +3464,7 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
                                 continue;
                         }
                 }
-                if (c == '[') {
+                if (!in_dq && c == '[') {
                         /* array subscript: brackets balanced, but quotes and
                          * escapes inside it still hide a ']' */
                         int bd = 0;
@@ -3543,15 +3492,15 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
                         }
                         continue;
                 }
-                if (c == '(') {
+                if (!in_dq && c == '(') {
                         depth++;
                         q++;
                         continue;
                 }
-                if (c == ')') {
+                if (!in_dq && c == ')') {
                         if (depth == 0) {
                                 if (q + 1 < end && q[1] == ')') {
-                                        *close_out = q;
+                                        *out = q;
                                         return SUB_PARSE_OK;
                                 }
                                 if (q + 1 >= end)
@@ -3565,6 +3514,13 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
                 q++;
         }
         return SUB_PARSE_MORE;
+}
+
+/* parser-aware scan for the closing `))` of an arithmetic context. */
+static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                           const char* nullable* nonnull close_out)
+{
+        return scan_dparen_body(p, start, end, 0, close_out);
 }
 
 /* live-input variant of parse_sub_ast for the boundary scan: the nested
