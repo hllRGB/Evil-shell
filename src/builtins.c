@@ -152,6 +152,60 @@ static const struct ulimit_ent ulimit_table[] = {
 
 /* ================= helpers ================= */
 
+/* Next option character from an argv option cluster, or 0 when done.
+ *
+ * bash builtins parse their own options with internal_getopt (bash
+ * builtins/<name>.def): a word starts an option cluster iff it begins with `-'
+ * and has at least one more byte; `-' alone is an operand, and `--' ends
+ * option parsing and is itself consumed so the first operand follows it.
+ * Characters inside one cluster combine (`-la' = `-l' then `-a'), and an
+ * option may take the next argv word as its argument (e.g. exec -a NAME):
+ * the body may advance *IP past that argument; the cluster cursor in *QP
+ * keeps scanning the same word afterwards, exactly like bash's nested
+ * `for (q = argv[i] + 1; *q; q++)' loops these replace.
+ *
+ * State lives in the caller: *IP is the current argv index (init 1) and
+ * *QP the cursor inside the current cluster (init NULL).  When 0 is
+ * returned, *IP is the index of the first non-option argument (or argc)
+ * and *QP is NULL.
+ *
+ * Resources: no allocation; *QP only aliases the caller-owned argv word
+ * for the duration of the scan (until the next word starts or 0 is
+ * returned), so it must not escape the loop. */
+static int opt_next(int argc, char* nullable* nonnull argv, int* nonnull ip,
+                    const char* nullable* nonnull qp)
+{
+        const char* nullable q = *qp;
+        int i = *ip;
+        if (q) {
+                if (*q) {
+                        *qp = q + 1;
+                        return (unsigned char)*q;
+                }
+                /* current cluster is exhausted; move to the next word */
+                i++;
+        }
+        while (i < argc) {
+                const char* nonnull a = argv[i];
+                if (a[0] != '-' || !a[1]) {
+                        *ip = i;
+                        *qp = NULL;
+                        return 0;
+                }
+                if (!strcmp(a, "--")) {
+                        *ip = i + 1;
+                        *qp = NULL;
+                        return 0;
+                }
+                *ip = i;
+                *qp = a + 2;
+                return (unsigned char)a[1];
+        }
+        *ip = i;
+        *qp = NULL;
+        return 0;
+}
+
 static void set_var_value(shell* nonnull sh, const char* nonnull name, const char* nullable value)
 {
         var* nonnull v = var_set(sh->scope, name);
@@ -876,10 +930,8 @@ static const char* nonnull trap_sig_name(int sig)
 /* inherited traps stay visible to trap listings in subshells */
 static const char* nullable trap_lookup_any(shell* nonnull sh, int sig)
 {
-        for (int k = 0; k < sh->ts.ntrap_entries; k++)
-                if (sh->ts.traps[k].sig == sig)
-                        return sh->ts.traps[k].action;
-        return NULL;
+        const trap_entry* nullable te = sh_trap_find(sh, sig);
+        return te ? te->action : NULL;
 }
 
 /* bash lists EXIT first, then signals ascending, then DEBUG/ERR/RETURN */
@@ -1724,23 +1776,17 @@ int bi_cd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int physical = -1; /* default: set -P */
         int print = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
-                        break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        if (*q == 'P')
-                                physical = 1;
-                        else if (*q == 'L')
-                                physical = 0;
-                        else if (*q != 'e' && *q != '@') {
-                                warnx_("%s: -%c: invalid option", me, *q);
-                                warnx_("%s: usage: cd [-L|[-P [-e]]] [-@] [dir]", me);
-                                return 2;
-                        }
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'P')
+                        physical = 1;
+                else if (oc == 'L')
+                        physical = 0;
+                else if (oc != 'e' && oc != '@') {
+                        warnx_("%s: -%c: invalid option", me, oc);
+                        warnx_("%s: usage: cd [-L|[-P [-e]]] [-@] [dir]", me);
+                        return 2;
                 }
         }
         if (i < argc && !argv[i][0]) {
@@ -2282,36 +2328,30 @@ int bi_shopt(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int quiet = 0, printable = 0, set_o_mode = 0;
         int s_seen = 0, u_seen = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 's':
+                        action = 1;
+                        s_seen = 1;
                         break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
+                case 'u':
+                        action = 2;
+                        u_seen = 1;
                         break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        switch (*q) {
-                        case 's':
-                                action = 1;
-                                s_seen = 1;
-                                break;
-                        case 'u':
-                                action = 2;
-                                u_seen = 1;
-                                break;
-                        case 'q':
-                                quiet = 1;
-                                break;
-                        case 'p':
-                                printable = 1;
-                                break;
-                        case 'o':
-                                set_o_mode = 1;
-                                break;
-                        default:
-                                warnx_("shopt: -%c: invalid option", *q);
-                                return 2;
-                        }
+                case 'q':
+                        quiet = 1;
+                        break;
+                case 'p':
+                        printable = 1;
+                        break;
+                case 'o':
+                        set_o_mode = 1;
+                        break;
+                default:
+                        warnx_("shopt: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         if (s_seen && u_seen) {
@@ -2504,43 +2544,36 @@ int bi_jobs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int form = JF_STD, state = 0, exec_x = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                char* nonnull a = argv[i];
-                if (a[0] != '-' || !a[1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 'l':
+                        form = JF_LONG;
                         break;
-                if (!strcmp(a, "--")) {
-                        i++;
+                case 'p':
+                        form = JF_PID;
                         break;
-                }
-                for (char* nonnull q = a + 1; *q; q++) {
-                        switch (*q) {
-                        case 'l':
-                                form = JF_LONG;
-                                break;
-                        case 'p':
-                                form = JF_PID;
-                                break;
-                        case 'n':
-                                form = JF_CHANGED;
-                                break;
-                        case 'r':
-                                state = 1;
-                                break;
-                        case 's':
-                                state = 2;
-                                break;
-                        case 'x':
-                                if (form != JF_STD) {
-                                        warnx_("jobs: no other options allowed with `-x'");
-                                        return 1;
-                                }
-                                exec_x = 1;
-                                break;
-                        default:
-                                warnx_("jobs: -%c: invalid option", *q);
-                                fputs("jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n", stderr);
-                                return 2;
+                case 'n':
+                        form = JF_CHANGED;
+                        break;
+                case 'r':
+                        state = 1;
+                        break;
+                case 's':
+                        state = 2;
+                        break;
+                case 'x':
+                        if (form != JF_STD) {
+                                warnx_("jobs: no other options allowed with `-x'");
+                                return 1;
                         }
+                        exec_x = 1;
+                        break;
+                default:
+                        warnx_("jobs: -%c: invalid option", oc);
+                        fputs("jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n", stderr);
+                        return 2;
                 }
         }
         if (exec_x) {
@@ -2666,29 +2699,22 @@ int bi_wait(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int opt_n = 0;
         const char* nullable pvar = NULL;
         int i = 1;
-        for (; i < argc; i++) {
-                char* nonnull a = argv[i];
-                if (a[0] != '-' || !a[1])
-                        break;
-                if (!strcmp(a, "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = a + 1; *q; q++) {
-                        if (*q == 'n') {
-                                opt_n = 1;
-                        } else if (*q == 'f') {
-                                /* force: no-op without job control */
-                        } else if (*q == 'p') {
-                                if (i + 1 >= argc) {
-                                        warnx_("wait: -p: option requires an argument");
-                                        return 2;
-                                }
-                                pvar = argv[++i];
-                        } else {
-                                warnx_("wait: -%c: invalid option", *q);
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'n') {
+                        opt_n = 1;
+                } else if (oc == 'f') {
+                        /* force: no-op without job control */
+                } else if (oc == 'p') {
+                        if (i + 1 >= argc) {
+                                warnx_("wait: -p: option requires an argument");
                                 return 2;
                         }
+                        pvar = argv[++i];
+                } else {
+                        warnx_("wait: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         sh_reap_pending(sh);
@@ -3212,28 +3238,22 @@ int bi_command(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int mode = 0; /* 1 = -v, 2 = -V (last one wins) */
         int p_mode = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
-                        break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        if (*q == 'v')
-                                mode = 1;
-                        else if (*q == 'V')
-                                mode = 2;
-                        else if (*q == 'p') {
-                                if (sh->opts.restricted) {
-                                        warnx_("command: -p: restricted");
-                                        return 1;
-                                }
-                                p_mode = 1;
-                        } else {
-                                warnx_("command: -%c: invalid option", *q);
-                                return 2;
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'v')
+                        mode = 1;
+                else if (oc == 'V')
+                        mode = 2;
+                else if (oc == 'p') {
+                        if (sh->opts.restricted) {
+                                warnx_("command: -p: restricted");
+                                return 1;
                         }
+                        p_mode = 1;
+                } else {
+                        warnx_("command: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         /* -p: use the standard utility PATH */
@@ -3331,33 +3351,27 @@ int bi_type(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int t_mode = 0, p_mode = 0, P_mode = 0, all = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 't':
+                        t_mode = 1;
                         break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
+                case 'p':
+                        p_mode = 1;
                         break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        switch (*q) {
-                        case 't':
-                                t_mode = 1;
-                                break;
-                        case 'p':
-                                p_mode = 1;
-                                break;
-                        case 'P':
-                                P_mode = 1;
-                                break;
-                        case 'a':
-                                all = 1;
-                                break;
-                        case 'f':
-                                break; /* accepted, no readline */
-                        default:
-                                warnx_("type: -%c: invalid option", *q);
-                                return 2;
-                        }
+                case 'P':
+                        P_mode = 1;
+                        break;
+                case 'a':
+                        all = 1;
+                        break;
+                case 'f':
+                        break; /* accepted, no readline */
+                default:
+                        warnx_("type: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         int status = 0;
@@ -3424,34 +3438,28 @@ int bi_hash(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int l_mode = 0, t_mode = 0, d_mode = 0, p_mode = 0, r_mode = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 'l':
+                        l_mode = 1;
                         break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
+                case 't':
+                        t_mode = 1;
                         break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        switch (*q) {
-                        case 'l':
-                                l_mode = 1;
-                                break;
-                        case 't':
-                                t_mode = 1;
-                                break;
-                        case 'd':
-                                d_mode = 1;
-                                break;
-                        case 'p':
-                                p_mode = 1;
-                                break;
-                        case 'r':
-                                r_mode = 1;
-                                break;
-                        default:
-                                warnx_("hash: -%c: invalid option", *q);
-                                return 2;
-                        }
+                case 'd':
+                        d_mode = 1;
+                        break;
+                case 'p':
+                        p_mode = 1;
+                        break;
+                case 'r':
+                        r_mode = 1;
+                        break;
+                default:
+                        warnx_("hash: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         if (!sh->opts.hashall && !r_mode && !p_mode && !d_mode) {
@@ -4068,25 +4076,19 @@ int bi_exec(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         int clear_env = 0, login = 0;
         const char* nullable a0 = NULL;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
-                        break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        if (*q == 'c') {
-                                clear_env = 1;
-                        } else if (*q == 'l') {
-                                login = 1;
-                        } else if (*q == 'a') {
-                                if (i + 1 < argc)
-                                        a0 = argv[++i];
-                        } else {
-                                warnx_("exec: -%c: invalid option", *q);
-                                return 2;
-                        }
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'c') {
+                        clear_env = 1;
+                } else if (oc == 'l') {
+                        login = 1;
+                } else if (oc == 'a') {
+                        if (i + 1 < argc)
+                                a0 = argv[++i];
+                } else {
+                        warnx_("exec: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         if (i >= argc) {
@@ -4431,25 +4433,19 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int all = 0, running = 0, h_mode = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
-                        break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        if (*q == 'a')
-                                all = 1;
-                        else if (*q == 'r')
-                                running = 1;
-                        else if (*q == 'h')
-                                h_mode = 1;
-                        else {
-                                warnx_("disown: -%c: invalid option", *q);
-                                fputs("disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n", stderr);
-                                return 2;
-                        }
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'a')
+                        all = 1;
+                else if (oc == 'r')
+                        running = 1;
+                else if (oc == 'h')
+                        h_mode = 1;
+                else {
+                        warnx_("disown: -%c: invalid option", oc);
+                        fputs("disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n", stderr);
+                        return 2;
                 }
         }
         if (i >= argc) {
@@ -4599,22 +4595,15 @@ int bi_suspend(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int force = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                char* nonnull a = argv[i];
-                if (a[0] != '-' || !a[1])
-                        break;
-                if (!strcmp(a, "--")) {
-                        i++;
-                        break;
-                }
-                for (char* nonnull q = a + 1; *q; q++) {
-                        if (*q == 'f')
-                                force = 1;
-                        else {
-                                warnx_("suspend: -%c: invalid option", *q);
-                                fputs("suspend: usage: suspend [-f]\n", stderr);
-                                return 2;
-                        }
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                if (oc == 'f')
+                        force = 1;
+                else {
+                        warnx_("suspend: -%c: invalid option", oc);
+                        fputs("suspend: usage: suspend [-f]\n", stderr);
+                        return 2;
                 }
         }
         if (!force && !sh->sess.job_control) {
@@ -4650,37 +4639,31 @@ int bi_enable(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int n_mode = 0, a_mode = 0, p_mode = 0, s_mode = 0, f_mode = 0, d_mode = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 'n':
+                        n_mode = 1;
                         break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
+                case 'a':
+                        a_mode = 1;
                         break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        switch (*q) {
-                        case 'n':
-                                n_mode = 1;
-                                break;
-                        case 'a':
-                                a_mode = 1;
-                                break;
-                        case 'p':
-                                p_mode = 1;
-                                break;
-                        case 's':
-                                s_mode = 1;
-                                break;
-                        case 'f':
-                                f_mode = 1;
-                                break;
-                        case 'd':
-                                d_mode = 1;
-                                break;
-                        default:
-                                warnx_("enable: -%c: invalid option", *q);
-                                return 2;
-                        }
+                case 'p':
+                        p_mode = 1;
+                        break;
+                case 's':
+                        s_mode = 1;
+                        break;
+                case 'f':
+                        f_mode = 1;
+                        break;
+                case 'd':
+                        d_mode = 1;
+                        break;
+                default:
+                        warnx_("enable: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         (void)p_mode; /* -p only selects the (always reusable) output form */
@@ -4782,28 +4765,22 @@ int bi_help(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         (void)sh;
         int sflag = 0, dflag = 0, mflag = 0;
         int i = 1;
-        for (; i < argc; i++) {
-                if (argv[i][0] != '-' || !argv[i][1])
+        const char* nullable q = NULL;
+        int oc;
+        while ((oc = opt_next(argc, argv, &i, &q)) != 0) {
+                switch (oc) {
+                case 'd':
+                        dflag = 1;
                         break;
-                if (!strcmp(argv[i], "--")) {
-                        i++;
+                case 'm':
+                        mflag = 1;
                         break;
-                }
-                for (char* nonnull q = argv[i] + 1; *q; q++) {
-                        switch (*q) {
-                        case 'd':
-                                dflag = 1;
-                                break;
-                        case 'm':
-                                mflag = 1;
-                                break;
-                        case 's':
-                                sflag = 1;
-                                break;
-                        default:
-                                warnx_("help: -%c: invalid option", *q);
-                                return 2;
-                        }
+                case 's':
+                        sflag = 1;
+                        break;
+                default:
+                        warnx_("help: -%c: invalid option", oc);
+                        return 2;
                 }
         }
         if (i >= argc) {

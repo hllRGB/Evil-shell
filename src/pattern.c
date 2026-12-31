@@ -768,13 +768,7 @@ fail:
         return 0;
 }
 
-static int subject_is_ascii(const char* nonnull s, size_t n)
-{
-        for (size_t i = 0; i < n; i++)
-                if ((unsigned char)s[i] >= 0x80)
-                        return 0;
-        return 1;
-}
+static int bytes_ascii(const char* nonnull s, size_t n);
 
 static void fpat_compile_subject(fpat* nonnull f, const sh_pat* nonnull cp,
                                  const char* nonnull subj, size_t n)
@@ -783,7 +777,7 @@ static void fpat_compile_subject(fpat* nonnull f, const sh_pat* nonnull cp,
         f->cp = cp;
         f->subj = subj;
         f->total = n;
-        f->ascii = subject_is_ascii(subj, n);
+        f->ascii = bytes_ascii(subj, n);
         fpat_boundaries(f, subj, n, f->ascii);
 }
 
@@ -1205,24 +1199,60 @@ void sh_pat_longest_all(sh_pat* nonnull cp, const char* nonnull str, size_t n,
         }
 }
 
-int sh_match_extglob_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
-                       const char* nonnull str, size_t n)
+/* Shared compile+match wrapper for sh_match_n / sh_match_extglob_n.
+ *
+ * bash decides whether extended pattern operators (?(...), *(...), +(...),
+ * @(...), !(...)) are active from context: shopt -s extglob enables them for
+ * word/[[ ]] matching (parse-time and expansion-time patterns), while case
+ * patterns and some patterns built before the option was set stay plain.
+ * The only difference between the two entry points is that sh_pat_init
+ * flag; everything else (compile, match, release the temporary sh_pat
+ * unit/lit buffers) is identical.
+ *
+ * Resources: sh_pat is stack-local, its dynamic buffers are freed by
+ * sh_pat_free before return; no allocation escapes. */
+static int match_n_flags(const char* nonnull pattern, const unsigned char* nonnull qmask,
+                         const char* nonnull str, size_t n, int extglob)
 {
         assert(pattern && qmask && str);
         sh_pat cp;
-        sh_pat_init(&cp, pattern, qmask, 1);
+        sh_pat_init(&cp, pattern, qmask, extglob);
         int r = sh_pat_match_n(&cp, str, n);
         sh_pat_free(&cp);
         return r;
 }
 
+int sh_match_extglob_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
+                       const char* nonnull str, size_t n)
+{
+        return match_n_flags(pattern, qmask, str, n, 1);
+}
+
 int sh_match_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
                const char* nonnull str, size_t n)
 {
+        return match_n_flags(pattern, qmask, str, n, 0);
+}
+
+/* Shared wrapper for prefix/suffix pattern searches.
+ *
+ * ${x#pat}/${x##pat} and ${x%pat}/${x%%pat} (POSIX 2.6.2) differ only in
+ * direction and whether the match is shortest or longest: PREFIX=1 calls
+ * sh_pat_prefix_len, PREFIX=0 calls sh_pat_suffix_start; LONGEST carries
+ * the ##/%% choice.  Both compile the pattern with EXTGLOB and release
+ * the temporary sh_pat buffers before returning.
+ *
+ * Resources: sh_pat is stack-local, freed by sh_pat_free; no allocation
+ * escapes. */
+static size_t match_edge(const char* nonnull pattern, const unsigned char* nonnull qmask,
+                         const char* nonnull str, size_t n, int extglob, int longest,
+                         int prefix)
+{
         assert(pattern && qmask && str);
         sh_pat cp;
-        sh_pat_init(&cp, pattern, qmask, 0);
-        int r = sh_pat_match_n(&cp, str, n);
+        sh_pat_init(&cp, pattern, qmask, extglob);
+        size_t r = prefix ? sh_pat_prefix_len(&cp, str, n, longest)
+                          : sh_pat_suffix_start(&cp, str, n, longest);
         sh_pat_free(&cp);
         return r;
 }
@@ -1230,23 +1260,13 @@ int sh_match_n(const char* nonnull pattern, const unsigned char* nonnull qmask,
 size_t sh_match_prefix_len(const char* nonnull pattern, const unsigned char* nonnull qmask,
                            const char* nonnull str, size_t n, int extglob, int longest)
 {
-        assert(pattern && qmask && str);
-        sh_pat cp;
-        sh_pat_init(&cp, pattern, qmask, extglob);
-        size_t r = sh_pat_prefix_len(&cp, str, n, longest);
-        sh_pat_free(&cp);
-        return r;
+        return match_edge(pattern, qmask, str, n, extglob, longest, 1);
 }
 
 size_t sh_match_suffix_start(const char* nonnull pattern, const unsigned char* nonnull qmask,
                              const char* nonnull str, size_t n, int extglob, int longest)
 {
-        assert(pattern && qmask && str);
-        sh_pat cp;
-        sh_pat_init(&cp, pattern, qmask, extglob);
-        size_t r = sh_pat_suffix_start(&cp, str, n, longest);
-        sh_pat_free(&cp);
-        return r;
+        return match_edge(pattern, qmask, str, n, extglob, longest, 0);
 }
 
 void sh_match_longest_all(const char* nonnull pattern, const unsigned char* nonnull qmask,

@@ -46,6 +46,8 @@ int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable
 void sh_run_pending_traps(shell* nonnull sh);
 void sh_set_trap(shell* nonnull sh, int sig, const char* nullable action);
 const char* nullable sh_get_trap(const shell* nonnull sh, int sig);
+/* borrowed entry for SIG (see exec.c); valid until the next trap mutation */
+const trap_entry* nullable sh_trap_find(const shell* nonnull sh, int sig);
 int sh_trap_set_depth(const shell* nonnull sh, int sig);
 int sh_debug_trap_active(const shell* nonnull sh);
 /* names a restricted shell refuses to assign or unset (bash) */

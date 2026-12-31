@@ -800,6 +800,42 @@ static int child_exit_trap(shell* nonnull sh, int st)
         return st;
 }
 
+/* Run one command in an already-forked child and terminate the process.
+ *
+ * Shared tail of all three forked children that execute an AST: child_run
+ * (pipeline/command child), capture_output ($(...) / backtick) and
+ * spawn_subshell (<( ) / >( )).  bash's subshell_exit runs the command in
+ * a child with a fresh exception frame, then lets the EXIT trap run and
+ * exits with the low 8 bits of the status; return/break/continue set the
+ * flow fields instead of unwinding, so they are converted to a status here
+ * (a non-interactive child must not leak its flow control into the parent).
+ *
+ * Redirections, signal resets and subshell counters differ at each call
+ * site and stay there; this only covers the execute + trap + exit part.
+ *
+ * Resources: the exception frame is stack-local and linked on sh->xs.exn
+ * for the duration of the command (longjmp unwinds to it).  Never returns:
+ * _exit ends the child process. */
+static void child_exec_exit(shell* nonnull sh, command* nonnull c) NORETURN;
+static void child_exec_exit(shell* nonnull sh, command* nonnull c)
+{
+        exn_frame f;
+        exn_push_child(sh, &f);
+        int st = 0;
+        if (setjmp(f.jb) == 0) {
+                st = exec_command(sh, c);
+                if (sh->xs.flow_kind != EXN_NONE) {
+                        st = sh->xs.flow_code;
+                        sh->xs.flow_kind = EXN_NONE;
+                }
+        } else {
+                st = exn_status(sh);
+        }
+        st = child_exit_trap(sh, st);
+        fflush(NULL);
+        _exit(st & 0xff);
+}
+
 static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_fd,
                       int pipe_element)
 {
@@ -823,21 +859,7 @@ static void child_run(shell* nonnull sh, command* nonnull c, int in_fd, int out_
         }
         /* bash's jobs_hack: only a pipeline element keeps the table */
         reset_subshell(sh, pipe_element && runs_jobs_builtin(sh, c));
-        exn_frame f;
-        exn_push_child(sh, &f);
-        int st = 0;
-        if (setjmp(f.jb) == 0) {
-                st = exec_command(sh, c);
-                if (sh->xs.flow_kind != EXN_NONE) {
-                        st = sh->xs.flow_code;
-                        sh->xs.flow_kind = EXN_NONE;
-                }
-        } else {
-                st = exn_status(sh);
-        }
-        st = child_exit_trap(sh, st);
-        fflush(NULL);
-        _exit(st & 0xff);
+        child_exec_exit(sh, c);
 }
 
 /* ================= environment ================= */
@@ -4181,6 +4203,50 @@ static void xtrace_emit(shell* nonnull sh, const strbuf* nonnull b)
         }
 }
 
+/* Redirection scope around a compound command body.
+ *
+ * (( )) and [[ ]] are compound commands (bash execute_cmd.c:
+ * execute_arith_command / execute_cond_command); redirections attached to
+ * them apply for the whole command and are undone afterwards, and process
+ * substitutions created while setting them up are closed at command end.
+ * On an apply failure everything done so far is rolled back and the
+ * command fails with status 1.  The saved descriptors are also pushed on
+ * the unwinding save stack because sh_throw may longjmp out of the body
+ * (e.g. arithmetic errors); the longjmp path restores them independently.
+ *
+ * Resources: RS is caller-owned stack storage; its redir_save is copied
+ * into the save stack on push, so it need not outlive the scope.  The mark
+ * is a process-substitution table watermark (integer), valid until leave. */
+typedef struct redir_scope {
+        int pmark;
+        redir_save sv;
+        int saved;
+} redir_scope;
+
+static int redir_scope_enter(shell* nonnull sh, command* nonnull c, redir_scope* nonnull rs)
+{
+        rs->pmark = procsub_mark(sh);
+        memset(&rs->sv, 0, sizeof(rs->sv));
+        rs->saved = 0;
+        if (c->redirs) {
+                if (apply_redirects(sh, c->redirs, &rs->sv) < 0) {
+                        restore_fds(&rs->sv);
+                        procsub_close(sh, rs->pmark);
+                        return 0;
+                }
+                save_stack_push(&rs->sv);
+                rs->saved = 1;
+        }
+        return 1;
+}
+
+static void redir_scope_leave(shell* nonnull sh, redir_scope* nonnull rs)
+{
+        if (rs->saved)
+                save_stack_restore(&rs->sv);
+        procsub_close(sh, rs->pmark);
+}
+
 static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
 {
         set_bash_command(sh, c);
@@ -4194,18 +4260,9 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
                 xtrace_emit(sh, &tb);
                 sb_free(&tb);
         }
-        int pmark = procsub_mark(sh);
-        redir_save sv = {0};
-        int saved = 0;
-        if (c->redirs) {
-                if (apply_redirects(sh, c->redirs, &sv) < 0) {
-                        restore_fds(&sv);
-                        procsub_close(sh, pmark);
-                        return 1;
-                }
-                save_stack_push(&sv);
-                saved = 1;
-        }
+        redir_scope rs;
+        if (!redir_scope_enter(sh, c, &rs))
+                return 1;
         char* nullable exp_owned = NULL;
         const char* nonnull exp = c->u.arith.text;
         if (expand_text_needs_pass(exp)) {
@@ -4219,9 +4276,7 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
         else if (err && err != 4) /* 4: already reported (readonly) */
                 warnx_("%s: %s", arith_err_text(err), exp);
         free(exp_owned);
-        if (saved)
-                save_stack_restore(&sv);
-        procsub_close(sh, pmark);
+        redir_scope_leave(sh, &rs);
         if (sh->xs.flow_kind != EXN_NONE)
                 return sh->xs.flow_code;
         if (err == 6) /* array subscript error aborts this command */
@@ -4250,22 +4305,11 @@ static int exec_cond_cmd(shell* nonnull sh, command* nonnull c)
                 xtrace_emit(sh, &tb);
                 sb_free(&tb);
         }
-        int pmark = procsub_mark(sh);
-        redir_save sv = {0};
-        int saved = 0;
-        if (c->redirs) {
-                if (apply_redirects(sh, c->redirs, &sv) < 0) {
-                        restore_fds(&sv);
-                        procsub_close(sh, pmark);
-                        return 1;
-                }
-                save_stack_push(&sv);
-                saved = 1;
-        }
+        redir_scope rs;
+        if (!redir_scope_enter(sh, c, &rs))
+                return 1;
         int r = cond_eval_node(sh, c->u.cond.expr);
-        if (saved)
-                save_stack_restore(&sv);
-        procsub_close(sh, pmark);
+        redir_scope_leave(sh, &rs);
         if (sh->xs.flow_kind != EXN_NONE)
                 return sh->xs.flow_code;
         if (r == -2)
@@ -4797,21 +4841,7 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
                 sh->sess.xtrace_level++;
                 reset_subshell(sh, 0);
                 reset_child_signals(sh);
-                exn_frame f;
-                exn_push_child(sh, &f);
-                int st = 0;
-                if (setjmp(f.jb) == 0) {
-                        st = exec_command(sh, ast);
-                        if (sh->xs.flow_kind != EXN_NONE) {
-                                st = sh->xs.flow_code;
-                                sh->xs.flow_kind = EXN_NONE;
-                        }
-                } else {
-                        st = exn_status(sh);
-                }
-                st = child_exit_trap(sh, st);
-                fflush(NULL);
-                _exit(st & 0xff);
+                child_exec_exit(sh, ast);
         }
         close(fds[1]);
         strbuf b;
@@ -5024,21 +5054,7 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
                 sh->sess.xtrace_level++;
                 reset_subshell(sh, 0);
                 reset_child_signals(sh);
-                exn_frame f;
-                exn_push_child(sh, &f);
-                int st = 0;
-                if (setjmp(f.jb) == 0) {
-                        st = exec_command(sh, ast);
-                        if (sh->xs.flow_kind != EXN_NONE) {
-                                st = sh->xs.flow_code;
-                                sh->xs.flow_kind = EXN_NONE;
-                        }
-                } else {
-                        st = exn_status(sh);
-                }
-                st = child_exit_trap(sh, st);
-                fflush(NULL);
-                _exit(st & 0xff);
+                child_exec_exit(sh, ast);
         }
         if (in_fd >= 0)
                 close(in_fd);
@@ -6252,13 +6268,30 @@ int sh_debug_trap_active(const shell* nonnull sh)
         return 0;
 }
 
-/* function depth at which SIG's trap was set (-1 if none) */
-int sh_trap_set_depth(const shell* nonnull sh, int sig)
+/* Find the trap entry for SIG, or NULL.
+ *
+ * bash keeps one handler per signal plus the pseudo-signals EXIT/ERR/DEBUG/
+ * RETURN in a fixed table (bash trap.c: trap_list[]), so lookup is a linear
+ * scan over the active entries; inherited-but-reset entries stay visible
+ * and are found here too.  Shared by trap listing (builtins.c) and the
+ * set-depth query below.
+ *
+ * Resources: returns a borrowed pointer into sh->ts.traps (owned by the
+ * shell's trap state); valid only until the next trap mutation or trap-state
+ * restore, so callers must not keep it across trap changes. */
+const trap_entry* nullable sh_trap_find(const shell* nonnull sh, int sig)
 {
         for (int i = 0; i < sh->ts.ntrap_entries; i++)
                 if (sh->ts.traps[i].sig == sig)
-                        return sh->ts.traps[i].set_depth;
-        return -1;
+                        return &sh->ts.traps[i];
+        return NULL;
+}
+
+/* function depth at which SIG's trap was set (-1 if none) */
+int sh_trap_set_depth(const shell* nonnull sh, int sig)
+{
+        const trap_entry* nullable te = sh_trap_find(sh, sig);
+        return te ? te->set_depth : -1;
 }
 
 const char* nullable sh_get_trap(const shell* nonnull sh, int sig)

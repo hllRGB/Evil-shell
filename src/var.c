@@ -920,20 +920,33 @@ void var_attr_letters(int attrs, char* nonnull buf, size_t n)
         buf[k] = 0;
 }
 
+/* Release the scalar/indexed-array storage of V without touching attrs.
+ *
+ * bash discards previous contents when a variable changes type (declaring
+ * it associative, or assigning with a key) and when it is cleared, so both
+ * paths free the scalar value, dense indexed elements and the sparse tail.
+ *
+ * Resources: frees v->value, every v->array[i], v->array and v->sparse and
+ * resets them to empty; v itself stays owned by its scope. */
+static void var_clear_scalar_storage(var* nonnull v)
+{
+        free(v->value);
+        v->value = NULL;
+        for (size_t i = 0; i < v->array_len; i++)
+                free(v->array[i]);
+        free(v->array);
+        v->array = NULL;
+        v->array_len = 0;
+        sparse_free(v->sparse);
+        v->sparse = NULL;
+}
+
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val)
 {
         v->assigned = 1;
         if (!(v->attrs & V_ASSOC)) {
                 /* convert to assoc: drop scalar/array contents */
-                free(v->value);
-                v->value = NULL;
-                for (size_t i = 0; i < v->array_len; i++)
-                        free(v->array[i]);
-                free(v->array);
-                v->array = NULL;
-                v->array_len = 0;
-                sparse_free(v->sparse);
-                v->sparse = NULL;
+                var_clear_scalar_storage(v);
                 v->attrs |= V_ASSOC;
                 v->attrs &= ~V_ARRAY;
         }
@@ -969,15 +982,7 @@ void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull 
 
 void var_clear(var* nonnull v)
 {
-        free(v->value);
-        v->value = NULL;
-        for (size_t i = 0; i < v->array_len; i++)
-                free(v->array[i]);
-        free(v->array);
-        v->array = NULL;
-        v->array_len = 0;
-        sparse_free(v->sparse);
-        v->sparse = NULL;
+        var_clear_scalar_storage(v);
         var_assoc_clear(v);
         free(v->assoc);
         v->assoc = NULL;

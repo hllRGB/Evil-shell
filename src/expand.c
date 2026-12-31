@@ -1421,17 +1421,29 @@ static char* nullable string_var_assignment(shell* sh, const char* nonnull name,
         return sb_finish(&b);
 }
 
-/* array_to_assign / assoc_to_assign rendering */
-static char* nonnull array_assign_value(var* nonnull vv)
+/* Render the elements of an array/assoc as quoted key/value pairs.
+ *
+ * Two bash formats share this core:
+ * - declare -p / ${v@A} (BRACKETS=1): `([0]="a" [2]="b" )' for indexed and
+ *   `([k]="v" [k2]="v2" )' for associative arrays; note the trailing space
+ *   before `)' that bash's array_to_assign/assoc_to_assign emit.
+ * - ${v@K} / ${v[@]@K} (BRACKETS=0): `0 "a" 2 "b"' / `k "v" k2 "v2" ';
+ *   associative form keeps the trailing space, indexed/scalar form does not.
+ * Only the key prefix differs (`[k]="' vs `k "'); quoting and escaping are
+ * bash's ansic/double-quote form shared by both.
+ *
+ * Resources: appends to caller-owned B; reads VV only, no allocation except
+ * the string buffer's internal growth owned by the caller. */
+static void render_kv_pairs(strbuf* nonnull b, var* nonnull vv, int brackets)
 {
-        strbuf b;
-        sb_init(&b);
-        sb_putc(&b, '(');
         if (vv->attrs & V_ASSOC) {
                 for (size_t i = 0; i < vv->assoc_len; i++) {
-                        sb_printf(&b, "[%s]=\"", vv->assoc[i].key);
-                        sb_dq_escape(&b, vv->assoc[i].val);
-                        sb_puts(&b, "\" ");
+                        if (brackets)
+                                sb_printf(b, "[%s]=\"", vv->assoc[i].key);
+                        else
+                                sb_printf(b, "%s \"", vv->assoc[i].key);
+                        sb_dq_escape(b, vv->assoc[i].val);
+                        sb_puts(b, "\" ");
                 }
         } else if (vv->attrs & V_ARRAY) {
                 var_array_iter it;
@@ -1441,13 +1453,25 @@ static char* nonnull array_assign_value(var* nonnull vv)
                 int first = 1;
                 while (var_array_iter_next(&it, &ai, &av)) {
                         if (!first)
-                                sb_putc(&b, ' ');
+                                sb_putc(b, ' ');
                         first = 0;
-                        sb_printf(&b, "[%jd]=\"", ai);
-                        sb_dq_escape(&b, av);
-                        sb_putc(&b, '"');
+                        if (brackets)
+                                sb_printf(b, "[%jd]=\"", ai);
+                        else
+                                sb_printf(b, "%jd \"", ai);
+                        sb_dq_escape(b, av);
+                        sb_putc(b, '"');
                 }
         }
+}
+
+/* array_to_assign / assoc_to_assign rendering */
+static char* nonnull array_assign_value(var* nonnull vv)
+{
+        strbuf b;
+        sb_init(&b);
+        sb_putc(&b, '(');
+        render_kv_pairs(&b, vv, 1);
         sb_putc(&b, ')');
         return sb_finish(&b);
 }
@@ -1459,26 +1483,8 @@ static char* nonnull param_kv(var* nullable vv)
         sb_init(&b);
         if (!vv)
                 return sb_finish(&b);
-        int first = 1;
-        if (vv->attrs & V_ASSOC) {
-                for (size_t i = 0; i < vv->assoc_len; i++) {
-                        sb_printf(&b, "%s \"", vv->assoc[i].key);
-                        sb_dq_escape(&b, vv->assoc[i].val);
-                        sb_puts(&b, "\" ");
-                }
-        } else if (vv->attrs & V_ARRAY) {
-                var_array_iter it;
-                intmax_t ai;
-                char* nonnull av;
-                var_array_iter_init(&it, vv);
-                while (var_array_iter_next(&it, &ai, &av)) {
-                        if (!first)
-                                sb_putc(&b, ' ');
-                        first = 0;
-                        sb_printf(&b, "%jd \"", ai);
-                        sb_dq_escape(&b, av);
-                        sb_putc(&b, '"');
-                }
+        if (vv->attrs & (V_ASSOC | V_ARRAY)) {
+                render_kv_pairs(&b, vv, 0);
         } else if (vv->value) {
                 sb_printf(&b, "0 \"");
                 sb_dq_escape(&b, vv->value);
