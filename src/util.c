@@ -399,6 +399,34 @@ nodiscard size_t mb_byte_off(const char* nonnull s, size_t char_idx)
 
 /* ---- escape decoding ---- */
 
+/* Read at most MAX hexadecimal digits from *PP, advancing *PP past them,
+ * and store the value in *OUT.  Returns the digit count (0 = none).
+ *
+ * bash's three backslash decoders (echo -e, printf's format/%b, and $'...')
+ * all use the same rule for hex escapes: \x takes at most 2 digits, \u at
+ * most 4 and \U at most 8 (bash lib/sh/strtrans.c: ansicstr / echo.c:
+ * print_escape_char); what differs is only what each context does with the
+ * value (UTF-8 encoding, locale fallback, warnings).  Keeping the digit
+ * reader in one place stops those limits from drifting apart again.
+ *
+ * Resources: pure reader; *PP points into caller-owned text, no allocation. */
+int hex_escape_parse(const char* nonnull* nonnull pp, int max, unsigned long* nonnull out)
+{
+        const char* nonnull p = *pp;
+        unsigned long v = 0;
+        int k = 0;
+        while (k < max && isxdigit((unsigned char)*p)) {
+                v = v * 16 + (isdigit((unsigned char)*p)
+                                  ? (unsigned long)(*p - '0')
+                                  : (unsigned long)(tolower((unsigned char)*p) - 'a' + 10));
+                p++;
+                k++;
+        }
+        *pp = p;
+        *out = v;
+        return k;
+}
+
 nodiscard char* nonnull decode_escapes(const char* nonnull s)
 {
         strbuf b;
@@ -454,41 +482,29 @@ nodiscard char* nonnull decode_escapes(const char* nonnull s)
                         sb_putc(&b, '?');
                         break;
                 case 'x': {
-                        int v = 0, k = 0;
-                        while (k < 2 && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0'
-                                                                          : tolower((unsigned char)*s) - 'a' + 10);
-                                s++;
-                                k++;
-                        }
-                        if (k == 0) {
+                        unsigned long v = 0;
+                        if (hex_escape_parse(&s, 2, &v) == 0) {
                                 /* no hex digits: the escape is literal (bash) */
                                 sb_putc(&b, '\\');
                                 sb_putc(&b, 'x');
                         } else {
-                                sb_putc(&b, v);
+                                sb_putc(&b, (int)v);
                         }
                         break;
                 }
                 case 'u':
                 case 'U': {
                         int max = c == 'u' ? 4 : 8;
-                        long v = 0;
-                        int k = 0;
-                        while (k < max && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0'
-                                                                          : tolower((unsigned char)*s) - 'a' + 10);
-                                s++;
-                                k++;
-                                if (v > 0x10FFFF)
-                                        v = 0xFFFD;
-                        }
-                        if (k == 0) {
+                        unsigned long v = 0;
+                        if (hex_escape_parse(&s, max, &v) == 0) {
                                 /* no hex digits: the escape is literal (bash) */
                                 sb_putc(&b, '\\');
                                 sb_putc(&b, c);
                                 break;
                         }
+                        /* out-of-range code points become U+FFFD (bash) */
+                        if (v > 0x10FFFF)
+                                v = 0xFFFD;
                         /* utf-8 encode (single-byte locales keep \uXXXX) */
                         if (v < 0x80) {
                                 sb_putc(&b, (int)v);

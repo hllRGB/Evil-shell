@@ -82,18 +82,13 @@ static int put_escape(const char* nonnull* nonnull pp, strbuf* nonnull out, int 
                 sb_putc(out, 'c');
                 break;
         case 'x': {
-                int v = 0, k = 0;
-                while (k < 2 && isxdigit((unsigned char)*p)) {
-                        v = v * 16 + (isdigit((unsigned char)*p) ? *p - '0' : tolower((unsigned char)*p) - 'a' + 10);
-                        p++;
-                        k++;
-                }
-                if (k == 0) {
+                unsigned long v = 0;
+                if (hex_escape_parse(&p, 2, &v) == 0) {
                         sb_putc(out, '\\');
                         sb_putc(out, 'x');
                         warnx_("printf: missing hex digit for \\x");
                 } else {
-                        sb_putc(out, v);
+                        sb_putc(out, (int)v);
                 }
                 break;
         }
@@ -101,13 +96,7 @@ static int put_escape(const char* nonnull* nonnull pp, strbuf* nonnull out, int 
         case 'U': {
                 int max = c == 'u' ? 4 : 8;
                 unsigned long v = 0;
-                int k = 0;
-                while (k < max && isxdigit((unsigned char)*p)) {
-                        v = v * 16 + (isdigit((unsigned char)*p) ? *p - '0' : tolower((unsigned char)*p) - 'a' + 10);
-                        p++;
-                        k++;
-                }
-                if (k == 0) {
+                if (hex_escape_parse(&p, max, &v) == 0) {
                         sb_putc(out, '\\');
                         sb_putc(out, c);
                         warnx_("printf: missing hex digit for \\%c", c);

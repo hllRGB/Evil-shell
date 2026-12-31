@@ -7,8 +7,6 @@
 
 /* ================= lexer ================= */
 
-/* token separators (word_stop minus the quote and expansion characters) */
-
 /* ================= parser ================= */
 
 /* extra tokens a construct accepts while finishing (the keywords it
@@ -89,37 +87,25 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c);
 
 static void compile_range(cwctx* nonnull c, const char* nonnull s, const char* nonnull end);
 
-static const unsigned char meta_char[256] = {
-    [' '] = 1,
-    ['\t'] = 1,
-    ['\n'] = 1,
-    [';'] = 1,
-    ['&'] = 1,
-    ['|'] = 1,
-    ['('] = 1,
-    [')'] = 1,
-    ['<'] = 1,
-    ['>'] = 1,
-};
+/* Characters that end an unquoted word.  Two tiers, one source list:
+ * - META_CHAR_LIST: POSIX/bash metacharacters (blank, tab, newline, ; & | ( ) < >)
+ *   that can never be part of an unquoted word and are themselves tokens.
+ * - OTHER_STOP_LIST: quote/expansion introducers (backslash, quotes, backtick,
+ *   dollar).  They ARE part of the word, but the scanner must stop on them to
+ *   enter the quoting/expansion sub-scanner, so the fast byte loop treats
+ *   them like stops and only pure literal bytes fall through.
+ * Both tables are static const (process lifetime, no allocation); deriving
+ * word_stop from the same list keeps the two from drifting when a new
+ * metacharacter is added. */
+#define META_CHAR_LIST \
+        X(' ') X('\t') X('\n') X(';') X('&') X('|') X('(') X(')') X('<') X('>')
+#define OTHER_STOP_LIST \
+        X('\\') X('\'') X('"') X('`') X('$')
 
-/* bytes that end the ordinary fast path of a word */
-static const unsigned char word_stop[256] = {
-    [' '] = 1,
-    ['\t'] = 1,
-    ['\n'] = 1,
-    [';'] = 1,
-    ['&'] = 1,
-    ['|'] = 1,
-    ['('] = 1,
-    [')'] = 1,
-    ['<'] = 1,
-    ['>'] = 1,
-    ['\\'] = 1,
-    ['\''] = 1,
-    ['"'] = 1,
-    ['`'] = 1,
-    ['$'] = 1,
-};
+#define X(c) [c] = 1,
+static const unsigned char meta_char[256] = {META_CHAR_LIST};
+static const unsigned char word_stop[256] = {META_CHAR_LIST OTHER_STOP_LIST};
+#undef X
 
 /* reserved words, classified only when the current masks ask for them */
 static const struct keyword_entry {
@@ -171,25 +157,15 @@ static const char* nullable token_keyword_text(token_type t)
         return NULL;
 }
 
-/* keyword comparison ignoring \\<newline> continuations */
-static int keyword_matches(const char* nonnull text, const char* nonnull kw)
-{
-        while (*text && *kw) {
-                if (*text == '\\' && text[1] == '\n') {
-                        text += 2;
-                        continue;
-                }
-                if (*text != *kw)
-                        return 0;
-                text++;
-                kw++;
-        }
-        while (*text == '\\' && text[1] == '\n')
-                text += 2;
-        return *text == 0 && *kw == 0;
-}
-
-/* same comparison for a span that is not NUL-terminated */
+/* Reserved-word comparison shared by NUL-terminated and span text.
+ *
+ * bash lets a newline escaped by a backslash (line continuation) be removed
+ * before a word is recognized, so `i\<newline>f' is still the keyword `if'
+ * (bash parse.y: shell_getc / read_token_word skip the pair).  END bounds
+ * TEXT so a token slice that is not NUL-terminated never reads past its
+ * bytes; the NUL-terminated wrapper passes strlen(text).
+ *
+ * Resources: pure reader over caller-owned bytes, no allocation. */
 static int keyword_span_matches(const char* nonnull text, size_t len, const char* nonnull kw)
 {
         const char* nonnull end = text + len;
@@ -206,6 +182,11 @@ static int keyword_span_matches(const char* nonnull text, size_t len, const char
         while (text + 1 < end && text[0] == '\\' && text[1] == '\n')
                 text += 2;
         return text == end && *kw == 0;
+}
+
+static int keyword_matches(const char* nonnull text, const char* nonnull kw)
+{
+        return keyword_span_matches(text, strlen(text), kw);
 }
 
 /* keyword for TEXT, or TOK_NONE. ACCEPT gates which keywords are live; the
@@ -298,8 +279,20 @@ static token_type keyword_classify(const char* nonnull text, token_mask accept)
         return TOK_NONE;
 }
 
-/* is an assignment word acceptable after T? (subset of bash's rule) */
-static int assign_ok_after(token_type t)
+/* Is T a position where a new command may begin?
+ *
+ * bash derives two related predicates from the previous token:
+ * - assignment prefix: POSIX 2.9.1 recognizes `name=value' as an
+ *   assignment word only in command-name position; evil also has to know
+ *   this before tokenizing `a[1 + 2]=x' because the subscript may contain
+ *   blanks (scan_word_end), hence the narrow set (ALIAS_CTX = 0).
+ * - alias lookup: bash reserved_word_acceptable() (parse.y) lets an alias
+ *   expand only in command position, which additionally includes tokens
+ *   that end a construct or open a reserved-word body (then/do/else/...,
+ *   RPAREN, RBRACE, BANG, TIME, ...); that is ALIAS_CTX = 1.
+ * The common group is the word separators/operators; the extra group is
+ * only accepted in the wider alias context. */
+static int cmd_start_after(token_type t, int alias_ctx)
 {
         switch (t) {
         case TOK_NONE:
@@ -313,9 +306,32 @@ static int assign_ok_after(token_type t)
         case TOK_LPAREN:
         case TOK_LBRACE:
                 return 1;
+        case TOK_RPAREN:
+        case TOK_RBRACE:
+        case TOK_BANG:
+        case TOK_TIME:
+        case TOK_IF:
+        case TOK_THEN:
+        case TOK_ELSE:
+        case TOK_ELIF:
+        case TOK_WHILE:
+        case TOK_UNTIL:
+        case TOK_DO:
+        case TOK_DONE:
+        case TOK_ESAC:
+        case TOK_FI:
+        case TOK_COND_END:
+        case TOK_COPROC:
+                return alias_ctx;
         default:
                 return 0;
         }
+}
+
+/* assignment-word scan context (see cmd_start_after) */
+static int assign_ok_after(token_type t)
+{
+        return cmd_start_after(t, 0);
 }
 
 static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull p, const char* nonnull end)
@@ -1005,40 +1021,11 @@ static token peek_token(parser* nonnull p)
 
 /* ---------------- alias expansion ---------------- */
 
-/* bash's reserved_word_acceptable: may a word here be an alias? */
+/* bash's reserved_word_acceptable: may a word here be an alias?
+ * (wider command-position set; see cmd_start_after) */
 static int alias_ok_after(token_type t)
 {
-        switch (t) {
-        case TOK_NONE:
-        case TOK_NEWLINE:
-        case TOK_SEMI:
-        case TOK_AMP:
-        case TOK_AND_AND:
-        case TOK_OR_OR:
-        case TOK_PIPE:
-        case TOK_PIPE_AMP:
-        case TOK_LPAREN:
-        case TOK_RPAREN:
-        case TOK_LBRACE:
-        case TOK_RBRACE:
-        case TOK_BANG:
-        case TOK_TIME:
-        case TOK_IF:
-        case TOK_THEN:
-        case TOK_ELSE:
-        case TOK_ELIF:
-        case TOK_WHILE:
-        case TOK_UNTIL:
-        case TOK_DO:
-        case TOK_DONE:
-        case TOK_ESAC:
-        case TOK_FI:
-        case TOK_COND_END:
-        case TOK_COPROC:
-                return 1;
-        default:
-                return 0;
-        }
+        return cmd_start_after(t, 1);
 }
 
 /* the token text without line continuations */

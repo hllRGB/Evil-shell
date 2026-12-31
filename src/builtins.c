@@ -404,32 +404,20 @@ static int echo_escapes(const char* nonnull s)
                         break;
                 }
                 case 'x': {
-                        int v = 0, k = 0;
-                        while (k < 2 && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower((unsigned char)*s) - 'a' + 10);
-                                s++;
-                                k++;
-                        }
-                        if (k == 0) {
+                        unsigned long v = 0;
+                        if (hex_escape_parse(&s, 2, &v) == 0) {
                                 /* no hex digits: passed through (bash) */
                                 putchar('\\');
                                 putchar('x');
                         } else {
-                                putchar(v);
+                                putchar((int)v);
                         }
                         break;
                 }
                 case 'u':
                 case 'U': {
-                        int max = c == 'u' ? 4 : 8;
                         unsigned long v = 0;
-                        int k = 0;
-                        while (k < max && isxdigit((unsigned char)*s)) {
-                                v = v * 16 + (isdigit((unsigned char)*s) ? *s - '0' : tolower((unsigned char)*s) - 'a' + 10);
-                                s++;
-                                k++;
-                        }
-                        if (k == 0) {
+                        if (hex_escape_parse(&s, c == 'u' ? 4 : 8, &v) == 0) {
                                 putchar('\\');
                                 putchar(c);
                         } else {

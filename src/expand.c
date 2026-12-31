@@ -3754,62 +3754,70 @@ char* nonnull expand_pattern_word(shell* nonnull sh, const word* nullable w, uns
         return r;
 }
 
+/* Compile runtime TEXT and expand it to one string.
+ *
+ * bash has no parse-time word tree for strings that only appear while
+ * expanding: an assignment's right-hand side (the parser stops at the
+ * unquoted `='), the operand words of ${x:-word} / ${x#pattern}, and
+ * arithmetic bodies kept as raw text (see ast.h CMD_ARITH) are re-scanned
+ * with the same quoting rules as ordinary words (bash word.c:
+ * param_expand / expand_word_internal).  Malformed syntax in those strings
+ * is therefore an expansion-time "bad substitution", not a parse error:
+ * the parser never saw these bytes, and bash only reports them when the
+ * command actually expands them.
+ *
+ * We reuse the parser's word compiler so quote handling cannot drift from
+ * parse-time words, then run the normal expander on the resulting IR.
+ * FLAGS are the context's WCF_* switches (parser.h): tilde and process
+ * substitution are only legal where bash accepts them, and arithmetic text
+ * compiles with WCF_ARITH so quotes stay literal inside $((...)).
+ *
+ * Resources: the word IR and every string it points to live in the scratch
+ * arena of the command being expanded (sh_scratch_arena) so they die with
+ * that command; if no command arena is active, LOCAL is created and
+ * destroyed before returning (owned).  The returned string is a separate
+ * heap copy owned by the caller.
+ */
+static char* nonnull expand_runtime_word(shell* nonnull sh, const char* nonnull text, int flags)
+{
+        arena local;
+        int owned = sh_scratch_arena(sh) == NULL;
+        arena* nullable a = rt_arena(sh, &local);
+        int ok = 0;
+        word* nullable w = compile_runtime_word(sh, a, text, flags, &ok);
+        if (!ok) {
+                if (owned)
+                        arena_destroy(&local);
+                sh_expand_error(sh, 1, "bad substitution: %s", text);
+                return xstrdup("");
+        }
+        char* nonnull r = expand_word_to_string_ir(sh, w);
+        if (owned)
+                arena_destroy(&local);
+        return r;
+}
+
+/* RHS of a scalar/array assignment.  bash expands `~' after `=' and every
+ * unquoted `:' (PATH-style lists), and allows process substitution on the
+ * RHS, hence WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB. */
 char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs)
 {
-        arena local;
-        int owned = sh_scratch_arena(sh) == NULL;
-        arena* nullable a = rt_arena(sh, &local);
-        int ok = 0;
-        word* nullable w = compile_runtime_word(sh, a, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB, &ok);
-        if (!ok) {
-                if (owned)
-                        arena_destroy(&local);
-                sh_expand_error(sh, 1, "bad substitution: %s", rhs);
-                return xstrdup("");
-        }
-        char* nonnull r = expand_word_to_string_ir(sh, w);
-        if (owned)
-                arena_destroy(&local);
-        return r;
+        return expand_runtime_word(sh, rhs, WCF_TILDE | WCF_ASSIGN | WCF_PROCSUB);
 }
 
+/* Ordinary word-level expansion of TEXT (no tilde or process substitution
+ * in arithmetic/name contexts). */
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text)
 {
-        arena local;
-        int owned = sh_scratch_arena(sh) == NULL;
-        arena* nullable a = rt_arena(sh, &local);
-        int ok = 0;
-        /* no tilde or process substitution in arithmetic/name contexts */
-        word* nullable w = compile_runtime_word(sh, a, text, 0, &ok);
-        if (!ok) {
-                if (owned)
-                        arena_destroy(&local);
-                sh_expand_error(sh, 1, "bad substitution: %s", text);
-                return xstrdup("");
-        }
-        char* nonnull r = expand_word_to_string_ir(sh, w);
-        if (owned)
-                arena_destroy(&local);
-        return r;
+        return expand_runtime_word(sh, text, 0);
 }
 
+/* Arithmetic text: bash expands `$((...))' / subscripts with Q_ARITH, where
+ * double-quote escapes are honored but single quotes stay literal and are
+ * left for the arithmetic parser to reject as an operand error. */
 char* nonnull expand_arith_string(shell* nonnull sh, const char* nonnull text)
 {
-        arena local;
-        int owned = sh_scratch_arena(sh) == NULL;
-        arena* nullable a = rt_arena(sh, &local);
-        int ok = 0;
-        word* nullable w = compile_runtime_word(sh, a, text, WCF_ARITH, &ok);
-        if (!ok) {
-                if (owned)
-                        arena_destroy(&local);
-                sh_expand_error(sh, 1, "bad substitution: %s", text);
-                return xstrdup("");
-        }
-        char* nonnull r = expand_word_to_string_ir(sh, w);
-        if (owned)
-                arena_destroy(&local);
-        return r;
+        return expand_runtime_word(sh, text, WCF_ARITH);
 }
 
 int expand_text_needs_pass(const char* nonnull text)
@@ -3821,6 +3829,11 @@ int expand_text_needs_pass(const char* nonnull text)
         return 0;
 }
 
+/* Bash name grammar: `name ::= [_A-Za-z][_A-Za-z0-9]*' (POSIX.1 3.231,
+ * bash general.c: legal_identifier).  Unlike some other shells, `:' is not
+ * allowed and a digit may not start a name.  Single implementation for
+ * assignment/subscript validation, `declare'/`local'/nameref targets, and
+ * the `for name' variable check (they used to be three static copies). */
 int sh_is_valid_name(const char* nullable s)
 {
         if (!s || !(*s == '_' || isalpha((unsigned char)*s)))

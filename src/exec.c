@@ -3429,16 +3429,6 @@ static void select_print_menu(shell* nonnull sh, strvec* nonnull words)
         }
 }
 
-static int valid_var_name(const char* nullable s)
-{
-        if (!s || !(*s == '_' || isalpha((unsigned char)*s)))
-                return 0;
-        for (s++; *s; s++)
-                if (!(*s == '_' || isalnum((unsigned char)*s)))
-                        return 0;
-        return 1;
-}
-
 /* evaluate one C-style for header expression */
 static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line, int* nonnull err)
 {
@@ -3507,7 +3497,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 return st;
         }
 
-        if (!valid_var_name(c->u.for_cmd.var)) {
+        if (!sh_is_valid_name(c->u.for_cmd.var)) {
                 warnx_("`%s': not a valid identifier", c->u.for_cmd.var);
                 return 1; /* bash skips the loop but keeps going */
         }
@@ -5434,43 +5424,51 @@ void sh_throw(shell* nonnull sh, int kind, int code, int count)
         longjmp(sh->xs.exn->jb, 1);
 }
 
+/* Shared body for the three fatal diagnostics below.
+ *
+ * Bash distinguishes the classes by what they abort:
+ * - a shell error (sh_error) is fatal to the current input unit;
+ * - an expansion error such as "bad substitution" (sh_expand_error) aborts
+ *   only the command being expanded, so a non-interactive shell sets $? and
+ *   continues (top-level sh_run_input discards the command);
+ * - an arithmetic error (sh_arith_error) aborts the current evaluation.
+ * All three print identically first -- flush stdout so redirected output
+ * keeps its order, print the shell prefix, then the message and newline --
+ * and only the exception kind/status handed to sh_throw differ.
+ *
+ * Resources: writes to stderr; never returns (longjmps to the nearest
+ * exception frame, or exits when no frame is active).  The caller owns the
+ * va_list it started; no va_end is needed because this call unwinds. */
+static void sh_verror(shell* nonnull sh, int kind, int status, const char* nonnull fmt, va_list ap) NORETURN;
+static void sh_verror(shell* nonnull sh, int kind, int status, const char* nonnull fmt, va_list ap)
+{
+        fflush(stdout);
+        sh_error_prefix();
+        vfprintf(stderr, fmt, ap);
+        fputc('\n', stderr);
+        sh_throw(sh, kind, status, 0);
+        __builtin_unreachable();
+}
+
 void sh_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
 {
         va_list ap;
-        fflush(stdout);
-        sh_error_prefix();
         va_start(ap, fmt);
-        vfprintf(stderr, fmt, ap);
-        va_end(ap);
-        fputc('\n', stderr);
-        sh_throw(sh, EXN_FATAL, status, 0);
-        __builtin_unreachable();
+        sh_verror(sh, EXN_FATAL, status, fmt, ap);
 }
 
 void sh_expand_error(shell* nonnull sh, int status, const char* nonnull fmt, ...)
 {
         va_list ap;
-        fflush(stdout);
-        sh_error_prefix();
         va_start(ap, fmt);
-        vfprintf(stderr, fmt, ap);
-        va_end(ap);
-        fputc('\n', stderr);
-        sh_throw(sh, EXN_EXPAND, status, 0);
-        __builtin_unreachable();
+        sh_verror(sh, EXN_EXPAND, status, fmt, ap);
 }
 
 void sh_arith_error(shell* nonnull sh, const char* nonnull fmt, ...)
 {
         va_list ap;
-        fflush(stdout);
-        sh_error_prefix();
         va_start(ap, fmt);
-        vfprintf(stderr, fmt, ap);
-        va_end(ap);
-        fputc('\n', stderr);
-        sh_throw(sh, EXN_ARITH, 1, 0);
-        __builtin_unreachable();
+        sh_verror(sh, EXN_ARITH, 1, fmt, ap);
 }
 
 int sh_random_next(shell* nonnull sh)

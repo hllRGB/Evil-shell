@@ -98,6 +98,9 @@ static inline int funsub_char(int c)
 }
 
 /* ---- escape decoding ---- */
+/* shared hex-escape digit reader for echo -e / printf / $'...'; max is 2 for
+ * \x, 4 for \u, 8 for \U; returns digits consumed and advances *pp */
+int hex_escape_parse(const char* nonnull* nonnull pp, int max, unsigned long* nonnull out);
 char* nonnull decode_escapes(const char* nonnull s);
 /* decode a $'...' body; p points after the opening quote, out_end after close */
 char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull end,

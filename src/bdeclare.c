@@ -421,16 +421,6 @@ static int split_assign(const char* nonnull arg, char* nonnull* nonnull name_out
         return 1;
 }
 
-static int valid_name(const char* nullable s)
-{
-        if (!s || !(*s == '_' || isalpha((unsigned char)*s)))
-                return 0;
-        for (s++; *s; s++)
-                if (!(*s == '_' || isalnum((unsigned char)*s)))
-                        return 0;
-        return 1;
-}
-
 static int valid_ref_target(const char* nullable s)
 {
         if (!s || !*s)
@@ -749,7 +739,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                 var_scope* nullable scope = NULL;
                 var* nullable v;
                 if (!o->print_mode && split_assign(arg, &name, &sub, &append, &val)) {
-                        if (!valid_name(name)) {
+                        if (!sh_is_valid_name(name)) {
                                 warnx_("`%s': not a valid identifier", arg);
                                 status = 1;
                                 free(name);
@@ -859,7 +849,7 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                         continue;
                 }
                 char* nonnull base = br ? xstrndup(arg, (size_t)(br - arg)) : xstrdup(arg);
-                if (!valid_name(base)) {
+                if (!sh_is_valid_name(base)) {
                         warnx_("`%s': not a valid identifier", arg);
                         status = 1;
                         free(base);
