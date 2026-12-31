@@ -514,6 +514,22 @@ static inline size_t seq_format(const SEQSPEC_T* nonnull sp, long long v, char* 
                                 size_t cap)
 {
         if (!sp->numeric) {
+                /* generated chars can be syntax-significant when the parser
+                 * re-compiles the alternative text: {a..A} walks over both
+                 * the backtick (kept literal via an escape) and the lone
+                 * backslash (bash quote-removes it to an empty field) */
+                if (v == '`') {
+                        buf[0] = '\\';
+                        buf[1] = '`';
+                        buf[2] = '\0';
+                        return 2;
+                }
+                if (v == '\\') {
+                        buf[0] = '\'';
+                        buf[1] = '\'';
+                        buf[2] = '\0';
+                        return 2;
+                }
                 buf[0] = (char)v;
                 buf[1] = '\0';
                 return 1;

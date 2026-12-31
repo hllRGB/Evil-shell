@@ -24,4 +24,10 @@ echo "$x"{a,b}
 echo '{a,b}'{,}
 echo {1..3}{1..3}
 
+# sequence-generated chars: the backtick of {a..A} must stay literal, the
+# lone backslash quote-removes to an empty retained field (bash).
+echo {a..A}
+echo {A..a}
+printf '[%s]' {a..A}; echo
+
 echo "Execution finish:t_brace_edge.sh"

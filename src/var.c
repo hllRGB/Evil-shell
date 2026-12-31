@@ -787,9 +787,9 @@ int var_is_set(var_scope* nullable s, const char* nonnull name)
         if (v->attrs & V_NAMEREF)
                 return 0; /* unresolved reference */
         if (v->attrs & V_ARRAY)
-                return var_array_count(v) > 0;
+                return var_array_get(v, 0) != NULL;
         if (v->attrs & V_ASSOC)
-                return v->assoc_len > 0;
+                return var_assoc_get(v, "0") != NULL;
         return v->value != NULL;
 }
 

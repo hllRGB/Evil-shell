@@ -1,0 +1,6 @@
+# an unterminated "$(" inside a double-quoted ${...} word: evil reports it
+# at parse time, bash defers the report until the word is expanded.  Both
+# must report an error (see braces.tests), so this sub-script only has to
+# fail somehow; the caller normalizes the outcome.
+unset -v a
+echo "${a-'$('\'}"

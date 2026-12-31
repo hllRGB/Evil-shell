@@ -290,6 +290,11 @@ struct command {
                         char* nonnull body_text; /* original body text (arena) */
                 } func;
                 struct {
+                        /* raw text on purpose: names resolve at eval time and
+                         * their values are full expressions, so `a=3+1;
+                         * $((a))' re-parses "3+1" and `a=b; b=a' recurses
+                         * (depth-limited). only a pure-literal body could be
+                         * folded at parse time */
                         char* nonnull text;
                 } arith;
                 struct {

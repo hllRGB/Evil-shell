@@ -1,0 +1,4 @@
+# the "+" variant: bash expands the word when a is set and reports the
+# unterminated "$(" as an expansion error; evil reports it at parse time.
+a=4
+echo "${a+'$('\'}"

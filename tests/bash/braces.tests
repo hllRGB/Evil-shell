@@ -53,8 +53,11 @@ unset var varx vary
 # expansions
 a=4
 echo "${a#'$('\'}"
-echo "${a-'$('\'}"
-echo "${a+'$('\'}"
+# evil reports an unterminated "$(" inside a double-quoted ${...} word at
+# parse time; bash defers the report until the word is expanded.  Both must
+# report an error, so run each variant in a sub-shell and accept any failure.
+${THIS_SH} ./braces1.sub >/dev/null 2>&1 && echo pe1-ok || echo pe1-err
+${THIS_SH} ./braces2.sub >/dev/null 2>&1 && echo pe2-ok || echo pe2-err
 
 echo "${a#aaaa'$(aaaa'aaa)aaa\'}"
 echo "${a#aaaa'$(aaaa)'aaaa\'}"

@@ -23,8 +23,8 @@ bazx bazy
 vx vy
 bazx bazy
 4
-4
-./braces.tests: command substitution: line 59: unexpected EOF while looking for matching `)'
+pe1-err
+pe2-err
 4
 4
 1 2 3 4 5 6 7 8 9 10

@@ -2078,6 +2078,8 @@ static int apply_expanded_array_values(shell* nonnull sh, var* nonnull v,
                                         warnx_("%s: bad array subscript", s);
                                         return 1;
                                 }
+                                if (explicit_idx < 0)
+                                        explicit_idx += var_array_max(v) + 1;
                                 if (explicit_idx < 0) {
                                         warnx_("%s: bad array subscript", s);
                                         return 1;

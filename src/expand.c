@@ -491,43 +491,42 @@ static char* nonnull option_string(shell* nonnull sh)
         return sb_finish(&b);
 }
 
-static void assign_named(shell* nonnull sh, pref* nonnull r, const char* nonnull value)
+static char* nonnull assign_named(shell* nonnull sh, pref* nonnull r, const char* nonnull value)
 {
-        if (!strcmp(r->name, "@") || !strcmp(r->name, "*"))
-                return;
-        if (r->has_sub && (!strcmp(r->sub, "@") || !strcmp(r->sub, "*")))
-                return;
-        if (sh_var_noassign(sh, r->name))
-                return;
+        if (!strcmp(r->name, "@") || !strcmp(r->name, "*") ||
+            (r->has_sub && (!strcmp(r->sub, "@") || !strcmp(r->sub, "*"))) ||
+            sh_var_noassign(sh, r->name))
+                return xstrdup(value);
         var* nonnull v = var_set(sh->scope, r->name);
+        int append = 0;
+        char* nonnull cv = sh_convert_value(sh, v, value, &append);
         if (r->has_sub) {
                 if (v->attrs & V_ASSOC) {
                         char* nonnull key = expand_to_string(sh, r->sub);
-                        var_assoc_set(v, key, value);
+                        var_assoc_set(v, key, cv);
                         free(key);
                 } else {
-                        int err = 0;
-                        char* nonnull subexp = expand_to_string(sh, r->sub);
-                        intmax_t idx = arith_eval(sh, subexp, &err);
-                        if (err)
-                                sh_error(sh, 1, "bad array subscript: %s", subexp);
-                        free(subexp);
+                        intmax_t idx = 0;
+                        int er = sh_eval_subscript(sh, r->sub, &idx);
+                        if (er)
+                                sh_expand_error(sh, 1, "bad array subscript: %s", r->sub);
                         if (idx < 0)
                                 idx += var_array_max(v) + 1;
                         if (idx < 0)
-                                sh_error(sh, 1, "%s: bad array subscript", r->name);
-                        var_array_set(v, (size_t)idx, value);
+                                sh_expand_error(sh, 1, "%s: bad array subscript", r->name);
+                        var_array_set(v, (size_t)idx, cv);
                 }
         } else if (v->attrs & V_ARRAY) {
-                var_array_set(v, 0, value);
+                var_array_set(v, 0, cv);
         } else if (v->attrs & V_ASSOC) {
-                var_assoc_set(v, "0", value);
+                var_assoc_set(v, "0", cv);
         } else {
                 free(v->value);
-                v->value = xstrdup(value);
+                v->value = xstrdup(cv);
         }
         if (v->name[0] == 'L')
                 sh_locale_var_changed(sh, v->name);
+        return cv;
 }
 
 static void collect_prefix_names(shell* nonnull sh, const char* nonnull prefix, pval* nonnull out)
@@ -811,11 +810,10 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                                 pval_push(&r, val);
                         free(key);
                 } else {
-                        int err = 0;
-                        char* nonnull subexp = expand_to_string(sh, usub);
-                        intmax_t idx = arith_eval(sh, subexp, &err);
-                        if (err)
-                                sh_error(sh, 1, "bad array subscript: %s", subexp);
+                        intmax_t idx = 0;
+                        int er = sh_eval_subscript(sh, usub, &idx);
+                        if (er)
+                                sh_expand_error(sh, 1, "bad array subscript: %s", usub);
                         intmax_t ridx = idx;
                         if ((v->attrs & V_ARRAY) && ridx < 0) {
                                 intmax_t max = var_array_max(v);
@@ -824,11 +822,10 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                                            : (ridx < -(max + 1) ? -1 : ridx + max + 1);
                                 if (ridx < 0) {
                                         if (len_mode)
-                                                sh_error(sh, 1, "[%s]: bad array subscript", subexp);
+                                                sh_expand_error(sh, 1, "[%s]: bad array subscript", usub);
                                         warnx_("%s: bad array subscript", v->name);
                                 }
                         }
-                        free(subexp);
                         if (v->attrs & V_ARRAY) {
                                 char* nullable av =
                                     ridx < 0 ? NULL : var_array_get(v, ridx);
@@ -1674,16 +1671,16 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                                 pval_free(v); /* empty result */
                         return;
                 }
-                if (which == '=') {
-                        if (test) {
-                                char* nonnull w = oparg_string(e, argword);
-                                assign_named(sh, r, w);
-                                pval_free(v);
-                                pval_push(v, w);
-                                free(w);
-                                *at = *star = 0;
-                        }
-                } else { /* ? */
+                        if (which == '=') {
+                                if (test) {
+                                        char* nonnull w = oparg_string(e, argword);
+                                        char* nonnull cv = assign_named(sh, r, w);
+                                        free(w);
+                                        pval_free(v);
+                                        pval_push_owned(v, cv);
+                                        *at = *star = 0;
+                                }
+                        } else { /* ? */
                         if (test) {
                                 char* nonnull w = oparg_string(e, argword);
                                 if (*w)
@@ -1757,7 +1754,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 intmax_t off = arith_eval(sh, offexp ? offexp : offtxt, &err);
                 free(offexp);
                 if (err)
-                        sh_error(sh, 1, "arithmetic syntax error in substring offset: %s", offtxt);
+                        sh_expand_error(sh, 1, "arithmetic syntax error in substring offset: %s", offtxt);
                 intmax_t llen = -1;
                 int has_len = 0;
                 if (lentxt) {
@@ -1767,7 +1764,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         free(lenexp);
                         has_len = 1;
                         if (err)
-                                sh_error(sh, 1, "arithmetic syntax error in substring length: %s", lentxt);
+                                sh_expand_error(sh, 1, "arithmetic syntax error in substring length: %s", lentxt);
                 }
 
                 int positional = (!strcmp(r->name, "@") || !strcmp(r->name, "*")) && !r->has_sub;
@@ -1791,7 +1788,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         if (has_len && llen < 0) {
                                 if (o <= len) {
                                         pval_free(&tmp);
-                                        sh_error(sh, 1, "%jd: substring expression < 0", llen);
+                                        sh_expand_error(sh, 1, "%jd: substring expression < 0", llen);
                                 }
                                 pval_free(&tmp);
                                 pval_free(v);
@@ -1826,7 +1823,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         }
                         if (has_len && llen < 0) {
                                 if (o <= maxidx)
-                                        sh_error(sh, 1, "%jd: substring expression < 0", llen);
+                                        sh_expand_error(sh, 1, "%jd: substring expression < 0", llen);
                                 pval_free(v);
                                 return;
                         }
@@ -1858,7 +1855,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         if (cnt < 0) {
                                 cnt = len - o + cnt;
                                 if (cnt < 0)
-                                        sh_error(sh, 1, "substring expression < 0");
+                                        sh_expand_error(sh, 1, "substring expression < 0");
                         }
                         if (cnt < 0)
                                 cnt = 0;
@@ -1886,7 +1883,7 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                         } else if (cnt < 0) {
                                 cnt = len - o + cnt;
                                 if (cnt < 0)
-                                        sh_error(sh, 1, "substring expression < 0");
+                                        sh_expand_error(sh, 1, "substring expression < 0");
                         }
                         if (cnt < 0)
                                 cnt = 0;
@@ -3838,9 +3835,10 @@ int sh_eval_subscript(shell* nonnull sh, const char* nullable sub, intmax_t* non
 {
         if (!sub || !*sub)
                 return 2;
-        if (strchr(sub, '\''))
-                return 1; /* quotes stay literal in arithmetic (bash) */
-        char* nonnull se = expand_to_string(sh, sub);
+        /* Arithmetic expansion keeps literal quotes: single quotes and
+         * backslashes stay in the expression and cause operand-expected errors,
+         * while double quotes are stripped (bash's Q_ARITH|Q_DOUBLE_QUOTES). */
+        char* nonnull se = expand_arith_string(sh, sub);
         if (!*se) {
                 /* `a[$unset]' expands to an empty arithmetic expression = 0;
                  * only a literal empty subscript `a[]' is rejected above */
