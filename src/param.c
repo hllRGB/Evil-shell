@@ -173,7 +173,10 @@ size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start, char* n
         } else if (strchr("-=?+", inner[i])) {
                 op[0] = inner[i];
                 i += 1;
-        } else if (inner[i] == '#' || inner[i] == '%') {
+        } else if (inner[i] == '#' || inner[i] == '%' || inner[i] == '^' || inner[i] == ',') {
+                /* ##/%%/#/% (long/short prefix/suffix removal) and ^^/,,/^/,
+                 * (case modification): a doubled letter selects the long form
+                 * (bash subst.c: parameter_brace_expand) */
                 op[0] = inner[i];
                 i += 1;
                 if (i < n && inner[i] == op[0]) {
@@ -188,13 +191,6 @@ size_t sh_param_op(const char* nonnull inner, size_t n, size_t op_start, char* n
                         i += 1;
                 } else if (i < n && (inner[i] == '#' || inner[i] == '%')) {
                         op[1] = inner[i];
-                        i += 1;
-                }
-        } else if (inner[i] == '^' || inner[i] == ',') {
-                op[0] = inner[i];
-                i += 1;
-                if (i < n && inner[i] == op[0]) {
-                        op[1] = op[0];
                         i += 1;
                 }
         } else if (inner[i] == '@' && i + 1 < n) {

@@ -440,6 +440,38 @@ nodiscard size_t mb_byte_off(const char* nonnull s, size_t char_idx)
         return off;
 }
 
+/* Read all bytes from FD into a new heap string, retrying EINTR.
+ *
+ * bash command substitution (subst.c: command_substitute) and $(<file)
+ * read a pipe/file to EOF and strip every trailing newline from the result;
+ * STRIP_NL selects that rule.  The descriptor is drained but not closed --
+ * the caller owns it and decides when to close/wait.
+ *
+ * Resources: returns an xmalloc'd NUL-terminated string (empty on immediate
+ * EOF); read errors other than EINTR end the stream like EOF, matching the
+ * callers' previous loops. */
+char* nonnull read_fd_strip_newlines(int fd, int strip_nl)
+{
+        strbuf b;
+        sb_init(&b);
+        char buf[4096];
+        for (;;) {
+                ssize_t n = read(fd, buf, sizeof(buf));
+                if (n < 0 && errno == EINTR)
+                        continue;
+                if (n <= 0)
+                        break;
+                sb_putn(&b, buf, (size_t)n);
+        }
+        char* nonnull r = sb_finish(&b);
+        if (strip_nl) {
+                size_t len = strlen(r);
+                while (len && r[len - 1] == '\n')
+                        r[--len] = 0;
+        }
+        return r;
+}
+
 /* ---- escape decoding ---- */
 
 /* Read at most MAX hexadecimal digits from *PP, advancing *PP past them,
@@ -577,6 +609,46 @@ void sh_print_ctrl_quoted(const char* nonnull s)
                         else
                                 putchar(*p);
                 }
+        }
+        putchar('\'');
+}
+
+/* Print S in the single-quote-only-when-needed form bash uses in `set' and
+ * in plain `declare'/`typeset' listings (bash sh_single_quote, flags=0):
+ * control characters switch to $'...' (sh_print_ctrl_quoted); otherwise a
+ * value consisting only of [A-Za-z0-9_./:@%+=,-] prints bare, and anything
+ * else is wrapped in single quotes with embedded `' spelled `'\''.  An empty
+ * value prints nothing after `name=' (bash does not print `''' there).
+ *
+ * Resources: writes to stdout only; no allocation. */
+void sh_print_sq_quoted(const char* nonnull s)
+{
+        int ctrl = 0;
+        for (const char* nonnull p = s; *p; p++)
+                if ((unsigned char)*p < 0x20 || *p == 0x7f) {
+                        ctrl = 1;
+                        break;
+                }
+        if (ctrl) {
+                sh_print_ctrl_quoted(s);
+                return;
+        }
+        int need = 0;
+        for (const char* nonnull p = s; *p; p++)
+                if (!(isalnum((unsigned char)*p) || strchr("_./:@%+=,-", *p))) {
+                        need = 1;
+                        break;
+                }
+        if (!need) {
+                fputs(s, stdout);
+                return;
+        }
+        putchar('\'');
+        for (const char* nonnull p = s; *p; p++) {
+                if (*p == '\'')
+                        fputs("'\\''", stdout);
+                else
+                        putchar(*p);
         }
         putchar('\'');
 }

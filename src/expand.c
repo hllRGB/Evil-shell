@@ -2675,13 +2675,69 @@ static int glob_recurse_ok(const char* nonnull path)
         return S_ISDIR(st.st_mode);
 }
 
+/* Visit every entry of DIR accepted by the glob walker.
+ *
+ * bash's globbing scans a directory with readdir and skips the dot entries
+ * (bash glob.c: glob_dirscan / glob_vector); the recursive `**' forms
+ * below share that loop and differ only in what they do with each accepted
+ * entry (emit it, descend into it, or both).  VISIT receives the entry NAME
+ * and its joined FULL path and calls back into the matching walker when
+ * needed.  The depth limit (32, same guard as bash's globstar recursion)
+ * is checked here and by each walker.
+ *
+ * Resources: TA is xf_arena(sh) when an output arena exists; otherwise the
+ * joined path is heap-allocated for the duration of VISIT and freed right
+ * after.  FULL must not escape VISIT.  DIR is closed before return. */
+typedef void (*globstar_visit_fn)(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                                  const char* nonnull name, const char* nonnull full, int depth,
+                                  void* nullable ctx);
+
+static void globstar_all(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                         strvec* nonnull out, int depth, int include_self);
+static void globstar_walk(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                          const char* nonnull rest, const unsigned char* nonnull rq,
+                          strvec* nonnull out, int depth);
+static void globstar_dirs(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                          strvec* nonnull out, int depth);
+
+static void globstar_scan(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                          int depth, globstar_visit_fn nonnull visit, void* nullable ctx)
+{
+        if (depth > 32)
+                return;
+        DIR* nullable d = opendir(*dir ? dir : ".");
+        if (!d)
+                return;
+        arena* nullable ta = a ? xf_arena(sh) : NULL;
+        struct dirent* nullable de;
+        while ((de = readdir(d))) {
+                if (!glob_dir_entry_ok(sh, de->d_name))
+                        continue;
+                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
+                visit(sh, a, dir, de->d_name, full, depth, ctx);
+                out_strfree(ta, full);
+        }
+        closedir(d);
+}
+
 /* ** as the last component: DIR itself (as DIR/) and everything below */
+static void globstar_visit_all(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                               const char* nonnull name, const char* nonnull full, int depth,
+                               void* nullable ctx)
+{
+        (void)dir;
+        (void)name;
+        strvec* nonnull out = ctx;
+        sv_push_owned(out, out_strdup(a, full));
+        if (glob_recurse_ok(full))
+                globstar_all(sh, a, full, out, depth + 1, 0);
+}
+
 static void globstar_all(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
                          strvec* nonnull out, int depth, int include_self)
 {
         if (depth > 32)
                 return;
-        arena* nullable ta = a ? xf_arena(sh) : NULL;
         if (include_self && *dir) {
                 size_t dl = strlen(dir);
                 int sep = strcmp(dir, "/") != 0;
@@ -2693,70 +2749,60 @@ static void globstar_all(shell* nonnull sh, arena* nullable a, const char* nonnu
                 r[len] = '\0';
                 sv_push_owned(out, r);
         }
-        DIR* nullable d = opendir(*dir ? dir : ".");
-        if (!d)
-                return;
-        struct dirent* nullable de;
-        while ((de = readdir(d))) {
-                if (!glob_dir_entry_ok(sh, de->d_name))
-                        continue;
-                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
-                sv_push_owned(out, out_strdup(a, full));
-                if (glob_recurse_ok(full))
-                        globstar_all(sh, a, full, out, depth + 1, 0);
-                out_strfree(ta, full);
-        }
-        closedir(d);
+        globstar_scan(sh, a, dir, depth, globstar_visit_all, out);
 }
 
 /* ** followed by more pattern: try the rest here and in every subdir */
-static void globstar_walk(shell* nonnull sh, arena* nullable a, const char* nonnull dir, const char* nonnull rest,
-                          const unsigned char* nonnull rq, strvec* nonnull out, int depth)
+typedef struct globstar_walk_ctx {
+        const char* nonnull rest;
+        const unsigned char* nonnull rq;
+        strvec* nonnull out;
+} globstar_walk_ctx;
+
+static void globstar_visit_walk(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                                const char* nonnull name, const char* nonnull full, int depth,
+                                void* nullable ctx)
+{
+        (void)dir;
+        (void)name;
+        globstar_walk_ctx* nonnull wc = ctx;
+        if (glob_recurse_ok(full))
+                globstar_walk(sh, a, full, wc->rest, wc->rq, wc->out, depth + 1);
+}
+
+static void globstar_walk(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                          const char* nonnull rest, const unsigned char* nonnull rq,
+                          strvec* nonnull out, int depth)
 {
         if (depth > 32)
                 return;
-        arena* nullable ta = a ? xf_arena(sh) : NULL;
         glob_walk(sh, a, rest, rq, dir, out, depth + 1);
-        DIR* nullable d = opendir(*dir ? dir : ".");
-        if (!d)
-                return;
-        struct dirent* nullable de;
-        while ((de = readdir(d))) {
-                if (!glob_dir_entry_ok(sh, de->d_name))
-                        continue;
-                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
-                if (glob_recurse_ok(full))
-                        globstar_walk(sh, a, full, rest, rq, out, depth + 1);
-                out_strfree(ta, full);
-        }
-        closedir(d);
+        globstar_walk_ctx wc = {.rest = rest, .rq = rq, .out = out};
+        globstar_scan(sh, a, dir, depth, globstar_visit_walk, &wc);
 }
 
 /* recursive ** with a trailing slash: every directory below DIR */
-static void globstar_dirs(shell* nonnull sh, arena* nullable a, const char* nonnull dir, strvec* nonnull out, int depth)
+static void globstar_visit_dirs(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                                const char* nonnull name, const char* nonnull full, int depth,
+                                void* nullable ctx)
+{
+        strvec* nonnull out = ctx;
+        struct stat st;
+        /* symlinked directories are listed but not entered */
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                char* nonnull sl = glob_join(a, dir, name, 1);
+                sv_push_owned(out, sl);
+                if (glob_recurse_ok(full))
+                        globstar_dirs(sh, a, full, out, depth + 1);
+        }
+}
+
+static void globstar_dirs(shell* nonnull sh, arena* nullable a, const char* nonnull dir,
+                          strvec* nonnull out, int depth)
 {
         if (depth > 32)
                 return;
-        arena* nullable ta = a ? xf_arena(sh) : NULL;
-        DIR* nullable d = opendir(*dir ? dir : ".");
-        if (!d)
-                return;
-        struct dirent* nullable de;
-        while ((de = readdir(d))) {
-                if (!glob_dir_entry_ok(sh, de->d_name))
-                        continue;
-                char* nonnull full = glob_join(ta, dir, de->d_name, 0);
-                struct stat st;
-                /* symlinked directories are listed but not entered */
-                if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
-                        char* nonnull sl = glob_join(a, dir, de->d_name, 1);
-                        sv_push_owned(out, sl);
-                        if (glob_recurse_ok(full))
-                                globstar_dirs(sh, a, full, out, depth + 1);
-                }
-                out_strfree(ta, full);
-        }
-        closedir(d);
+        globstar_scan(sh, a, dir, depth, globstar_visit_dirs, out);
 }
 
 static void glob_walk(shell* nonnull sh, arena* nullable a, const char* nullable pat,
@@ -3095,6 +3141,10 @@ static int ast_is_input_redirect(command* nullable ast, word * nonnull * nonnull
         return 1;
 }
 
+/* $(<file): bash reads the file without running a subshell (subst.c:
+ * command_substitute); the file contents have trailing newlines stripped
+ * like any command substitution.  STATUS is 0 on success, 1 if the file
+ * cannot be opened. */
 static char* nonnull read_file_strip_newlines(const char* nonnull path, int* nonnull status)
 {
         int fd = open(path, O_RDONLY);
@@ -3103,23 +3153,9 @@ static char* nonnull read_file_strip_newlines(const char* nonnull path, int* non
                 *status = 1;
                 return xstrdup("");
         }
-        strbuf b;
-        sb_init(&b);
-        char buf[4096];
-        for (;;) {
-                ssize_t n = read(fd, buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
+        char* nonnull r = read_fd_strip_newlines(fd, 1);
         close(fd);
         *status = 0;
-        char* nonnull r = sb_finish(&b);
-        size_t len = strlen(r);
-        while (len && r[len - 1] == '\n')
-                r[--len] = 0;
         return r;
 }
 
@@ -3931,48 +3967,7 @@ int assign_name_value(shell* nonnull sh, const char* nonnull nref, const char* n
         }
         int append = 0;
         char* nonnull val = sh_convert_value(sh, v, value, &append);
-        int ret = 0;
-        if (eff) {
-                if (v->attrs & V_ASSOC) {
-                        char* nonnull key = expand_to_string(sh, eff);
-                        if (!*key) {
-                                warnx_("`%s': bad array subscript", nref);
-                                free(key);
-                                ret = 1;
-                        } else {
-                                sh_element_set(sh, v, 1, key, 0, append, val);
-                                free(key);
-                        }
-                } else {
-                        intmax_t idx = 0;
-                        int er = sh_eval_subscript(sh, eff, &idx);
-                        if (er == 2) {
-                                warnx_("`%s': bad array subscript", nref);
-                                ret = 1;
-                        } else if (er == 1) {
-                                free(val);
-                                free(final_name);
-                                free(rsub);
-                                free(name);
-                                sh_arith_error(sh, "%s: arithmetic syntax error: operand expected", eff);
-                        } else {
-                                if (idx < 0) {
-                                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC))
-                                                           ? var_array_max(v)
-                                                           : 0;
-                                        idx += max + 1;
-                                }
-                                if (idx < 0) {
-                                        warnx_("%s[%s]: bad array subscript", v->name, eff);
-                                        ret = 1;
-                                } else {
-                                        sh_element_set(sh, v, 1, NULL, idx, append, val);
-                                }
-                        }
-                }
-        } else {
-                sh_element_set(sh, v, 0, NULL, 0, append, val);
-        }
+        int ret = sh_store_assignment(sh, v, eff, nref, append, val);
         free(val);
         free(final_name);
         free(rsub);

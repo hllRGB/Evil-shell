@@ -52,11 +52,21 @@ static int cmp_var(const void* nonnull a, const void* nonnull b)
         return strcmp((*(var* const*)a)->name, (*(var* const*)b)->name);
 }
 
-/* the =([...]=...) part of an array/assoc value, if any */
-static void print_array_value(var* nonnull v)
+/* Print the `(...)' body of an array or associative array value.
+ *
+ * Shared by `declare -p'/`export -p' (print_array_value) and the `set'
+ * builtin (set_print_var); bash renders both from array_to_assign /
+ * assoc_to_assign: indexed elements are `[i]=VALUE' separated by spaces,
+ * associative elements are `[key]=VALUE' each followed by a space.  A key
+ * made only of [A-Za-z0-9_.-] prints bare (bash sh_quote_reusable for
+ * assoc keys); values and other keys use the control-aware double-quote
+ * form.  Callers add the `name=' or `declare -x name' prefix and newline.
+ *
+ * Resources: writes to stdout; reads V only; no allocation. */
+void sh_print_array_body(var* nonnull v)
 {
-        if ((v->attrs & V_ARRAY) && (var_array_count(v) || v->assigned)) {
-                printf("=(");
+        putchar('(');
+        if (v->attrs & V_ARRAY) {
                 int first = 1;
                 var_array_iter it;
                 intmax_t ai;
@@ -69,9 +79,7 @@ static void print_array_value(var* nonnull v)
                         printf("[%jd]=", ai);
                         sh_print_dq_quoted(av);
                 }
-                printf(")");
-        } else if ((v->attrs & V_ASSOC) && (v->assoc_len || v->assigned)) {
-                printf("=(");
+        } else if (v->attrs & V_ASSOC) {
                 for (size_t i = 0; i < v->assoc_len; i++) {
                         const char* nonnull key = v->assoc[i].key;
                         int plain = 1;
@@ -90,7 +98,19 @@ static void print_array_value(var* nonnull v)
                         sh_print_dq_quoted(v->assoc[i].val);
                         putchar(' ');
                 }
-                printf(")");
+        }
+        putchar(')');
+}
+
+/* the =([...]=...) part of an array/assoc value, if any */
+static void print_array_value(var* nonnull v)
+{
+        if ((v->attrs & V_ARRAY) && (var_array_count(v) || v->assigned)) {
+                putchar('=');
+                sh_print_array_body(v);
+        } else if ((v->attrs & V_ASSOC) && (v->assoc_len || v->assigned)) {
+                putchar('=');
+                sh_print_array_body(v);
         }
 }
 
@@ -117,29 +137,6 @@ static void print_decl(var* nonnull v, int readonly_posix)
         putchar('\n');
 }
 
-/* bash's sh_single_quote: quote only when needed */
-static void print_sq(const char* nonnull s)
-{
-        int need = 0;
-        for (const char* nonnull p = s; *p; p++)
-                if (!(isalnum((unsigned char)*p) || strchr("_./:@%+=,-", *p))) {
-                        need = 1;
-                        break;
-                }
-        if (!need) {
-                fputs(s, stdout);
-                return;
-        }
-        putchar('\'');
-        for (const char* nonnull p = s; *p; p++) {
-                if (*p == '\'')
-                        fputs("'\\''", stdout);
-                else
-                        putchar(*p);
-        }
-        putchar('\'');
-}
-
 /* bare `declare'/`set' style: name=value, arrays quoted, no-value omitted */
 static void print_assign_line(var* nonnull v)
 {
@@ -149,7 +146,7 @@ static void print_assign_line(var* nonnull v)
                 putchar('\n');
         } else if (v->value) {
                 printf("%s=", v->name);
-                print_sq(v->value);
+                sh_print_sq_quoted(v->value);
                 putchar('\n');
         }
 }
@@ -576,34 +573,8 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                 return 0;
         }
         /* list all variables, sorted by name (bash) */
-        strvec seen;
-        sv_init(&seen);
-        var* nonnull* nullable list = NULL;
-        size_t n = 0, cap = 0;
-        for (var_scope* nullable s = sh->scope; s; s = s->parent) {
-                if (s->temporary)
-                        continue;
-                for (size_t i = 0; i < s->nbuckets; i++) {
-                        for (var* nullable v = s->buckets[i]; v; v = v->next) {
-                                int dup = 0;
-                                for (size_t k = 0; k < seen.len; k++)
-                                        if (!strcmp(seen.v[k], v->name)) {
-                                                dup = 1;
-                                                break;
-                                        }
-                                if (dup)
-                                        continue;
-                                sv_push(&seen, xstrdup(v->name));
-                                if (n == cap) {
-                                        cap = cap ? cap * 2 : 64;
-                                        list = xrealloc(list, cap * sizeof(*list));
-                                }
-                                list[n++] = v;
-                        }
-                }
-        }
-        if (n > 1)
-                sh_qsort(list, n, sizeof(*list), cmp_var);
+        size_t n = 0;
+        var* nullable* nullable list = var_collect_visible(sh, &n);
         for (size_t k = 0; k < n; k++) {
                 var* nonnull v = list[k];
                 if (o->set_mask && (v->attrs & o->set_mask) != o->set_mask)
@@ -621,7 +592,6 @@ static int decl_list(shell* nonnull sh, decl_opts* nonnull o, int local_mode, in
                 }
         }
         free(list);
-        sv_free(&seen);
         return 0;
 }
 

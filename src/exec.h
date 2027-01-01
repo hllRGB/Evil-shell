@@ -41,6 +41,9 @@ char* nonnull sh_convert_value(shell* nonnull sh, var* nonnull v, const char* no
 /* store a value in a variable, an array element or an assoc element */
 int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* nullable key,
                    intmax_t idx, int append, const char* nonnull val);
+/* store an assignment at an optional subscript (exec.c; shared with expand.c) */
+int sh_store_assignment(shell* nonnull sh, var* nonnull v, const char* nullable eff_sub,
+                        const char* nonnull diag_name, int append, const char* nonnull val);
 /* apply parsed compound array assignment values to V */
 int sh_apply_array_values(shell* nonnull sh, var* nonnull v, word_list* nullable values, int append);
 void sh_run_pending_traps(shell* nonnull sh);

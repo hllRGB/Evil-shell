@@ -980,6 +980,56 @@ void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull 
                 v->assoc_hash[assoc_hash_slot(v, key)] = v->assoc_len;
 }
 
+static int var_cmp_name(const void* nonnull a, const void* nonnull b)
+{
+        return strcmp((*(var* const*)a)->name, (*(var* const*)b)->name);
+}
+
+/* Collect every variable visible from SH's scope chain, innermost first.
+ *
+ * Shadowed names appear once (the inner variable wins), temporary command
+ * scopes are skipped, and the result is sorted by name for deterministic
+ * `set' / `declare -p' output (bash variables.c: all_variables sorts).
+ * Shared by builtins.c:bi_set and bdeclare.c:decl_list.
+ *
+ * Resources: returns an xmalloc'd array of borrowed var* (caller frees the
+ * array; elements remain owned by their scopes and are valid until the scope
+ * or variable changes); *N_OUT receives the element count.  NULL when empty. */
+var* nullable* nullable var_collect_visible(const shell* nonnull sh, size_t* nonnull n_out)
+{
+        strvec seen;
+        sv_init(&seen);
+        var* nullable* nullable list = NULL;
+        size_t n = 0, cap = 0;
+        for (var_scope* nullable s = sh->scope; s; s = s->parent) {
+                if (s->temporary)
+                        continue;
+                for (size_t i = 0; i < s->nbuckets; i++) {
+                        for (var* nullable v = s->buckets[i]; v; v = v->next) {
+                                int dup = 0;
+                                for (size_t k = 0; k < seen.len; k++)
+                                        if (!strcmp(seen.v[k], v->name)) {
+                                                dup = 1;
+                                                break;
+                                        }
+                                if (dup)
+                                        continue;
+                                sv_push(&seen, xstrdup(v->name));
+                                if (n == cap) {
+                                        cap = cap ? cap * 2 : 64;
+                                        list = xrealloc(list, cap * sizeof(*list));
+                                }
+                                list[n++] = v;
+                        }
+                }
+        }
+        sv_free(&seen);
+        if (n > 1)
+                sh_qsort(list, n, sizeof(*list), var_cmp_name);
+        *n_out = n;
+        return list;
+}
+
 void var_clear(var* nonnull v)
 {
         var_clear_scalar_storage(v);

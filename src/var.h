@@ -130,6 +130,9 @@ void var_assoc_clear(var* nonnull v);
 void var_assoc_remove(var* nonnull v, const char* nonnull key);
 /* bash's attribute letters, in bash's order (aAf(inrtxclu) */
 void var_attr_letters(int attrs, char* nonnull buf, size_t n);
+/* collect visible variables (innermost wins, sorted by name); caller frees array */
+struct shell;
+var* nullable* nullable var_collect_visible(const struct shell* nonnull sh, size_t* nonnull n_out);
 void var_clear(var* nonnull v);
 
 /* type definitions */

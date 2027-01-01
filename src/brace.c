@@ -113,6 +113,24 @@ static int gob_try_skip_span(GOB_T* nonnull g)
         return 0;
 }
 
+/* Backslash escape shared by the brace gobbler and the nested group skipper.
+ *
+ * bash's braces.c treats a backslash as escaping the next character except
+ * inside single quotes (brace_gobbler: `quoted' state); this sets pass_next
+ * so the next iteration skips that byte.  Returns 1 if the current byte was
+ * the backslash and was consumed.
+ *
+ * Resources: mutates G's cursor/pass_next only; no allocation. */
+static int gob_backslash(GOB_T* nonnull g, char c)
+{
+        if (c == '\\' && (g->quoted == 0 || g->quoted == '"' || g->quoted == '`')) {
+                g->pass_next = 1;
+                gob_adv(g);
+                return 1;
+        }
+        return 0;
+}
+
 /* skip a whole `$( … )` / `<( … )` / `>( … )`, quotes and nesting included */
 static void gob_skip_paren_group(GOB_T* nonnull g)
 {
@@ -128,11 +146,8 @@ static void gob_skip_paren_group(GOB_T* nonnull g)
                         gob_adv(g);
                         continue;
                 }
-                if (c == '\\' && (g->quoted == 0 || g->quoted == '"' || g->quoted == '`')) {
-                        g->pass_next = 1;
-                        gob_adv(g);
+                if (gob_backslash(g, c))
                         continue;
-                }
                 if (g->quoted) {
                         if (c == (char)g->quoted)
                                 g->quoted = 0;
@@ -178,11 +193,8 @@ static int gobbler(GOB_T* nonnull g, int satisfy, int* nullable typep)
                         continue;
 
                 /* backslash escapes next char except in single quotes */
-                if (c == '\\' && (g->quoted == 0 || g->quoted == '"' || g->quoted == '`')) {
-                        g->pass_next = 1;
-                        gob_adv(g);
+                if (gob_backslash(g, c))
                         continue;
-                }
 
                 /* treat ${ like \{ ; raise level when unquoted (braces.c:679) */
                 if (c == '$' && g->i + 1 < g->n && g->s[g->i + 1] == '{' && g->quoted != '\'') {

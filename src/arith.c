@@ -732,17 +732,36 @@ static aval a_primary(ap* nonnull a)
         return r;
 }
 
+/* Shared checks for pre/post ++ and --.
+ *
+ * bash's arithmetic evaluator (expr.c: expassign) requires the operand of
+ * ++/-- to be an lvalue (otherwise error 1), checks unset tracking, and
+ * rejects writing through an lvalue immediately followed by an assignment
+ * operator with error 3 ("inc/dec result is not an assignable lvalue").
+ * Returns 1 when the assignment-operator error applies; the caller then
+ * skips the write and returns its own result shape (post returns the old
+ * value, pre returns the value without lval).
+ *
+ * Resources: updates A->err; V is the operand value owned by caller's stack. */
+static int incdec_lvalue_checks(ap* nonnull a, aval* nonnull v)
+{
+        if (!v->lval)
+                a->err = 1;
+        a_check_unset(a, v);
+        if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
+                a->err = 3; /* inc/dec result is not an assignable lvalue */
+                return 1;
+        }
+        return 0;
+}
+
 static aval a_postfix(ap* nonnull a)
 {
         aval v = a_primary(a);
         while (a_is_op(a, "++") || a_is_op(a, "--")) {
                 int inc = a->t.op[0] == '+';
                 a_next(a);
-                if (!v.lval)
-                        a->err = 1;
-                a_check_unset(a, &v);
-                if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
-                        a->err = 3; /* inc/dec result is not an assignable lvalue */
+                if (incdec_lvalue_checks(a, &v)) {
                         v.lval = 0;
                         break;
                 }
@@ -886,21 +905,30 @@ static intmax_t binop_apply(ap* nonnull a, char c0, char c1, intmax_t l, intmax_
         }
 }
 
-static aval a_pre_incdec(ap* nonnull a, int inc)
+/* Parse the operand of a unary operator under the recursion guard.
+ *
+ * bash's arithmetic evaluator (expr.c: expcom) bounds unary nesting with a
+ * depth counter; when the guard trips the operand evaluates as zero.  All
+ * prefix operators (!, ~, unary +/-, prefix ++/--) share this entry.
+ *
+ * Resources: no allocation; returns an aval with the operand's
+ * val/unset/lval (or zero when a_enter reports overflow). */
+static aval a_unary_operand(ap* nonnull a)
 {
-        a_next(a);
         aval v = {0};
         if (a_enter(a)) {
                 v = a_unary(a);
                 a_leave(a);
         }
-        if (!v.lval)
-                a->err = 1;
-        a_check_unset(a, &v);
-        if (a->t.type == AT_OP && is_assign_op(a->t.op)) {
-                a->err = 3; /* inc/dec result is not an assignable lvalue */
+        return v;
+}
+
+static aval a_pre_incdec(ap* nonnull a, int inc)
+{
+        a_next(a);
+        aval v = a_unary_operand(a);
+        if (incdec_lvalue_checks(a, &v))
                 return (aval){.val = v.val};
-        }
         intmax_t nv = inc ? (intmax_t)((uintmax_t)v.val + 1)
                            : (intmax_t)((uintmax_t)v.val - 1);
         assign_lval(a, &v, nv);
@@ -915,33 +943,20 @@ static aval a_unary(ap* nonnull a)
                 case '!':
                         if (!c1) {
                                 a_next(a);
-                                aval v = {0};
-                                if (a_enter(a)) {
-                                        v = a_unary(a);
-                                        a_leave(a);
-                                }
+                                aval v = a_unary_operand(a);
                                 return (aval){.val = !v.val, .unset = v.unset};
                         }
                         break;
                 case '~':
                         a_next(a);
                         {
-                                aval v = {0};
-                                if (a_enter(a)) {
-                                        v = a_unary(a);
-                                        a_leave(a);
-                                }
+                                aval v = a_unary_operand(a);
                                 return (aval){.val = ~v.val, .unset = v.unset};
                         }
                 case '+':
                         if (!c1) {
                                 a_next(a);
-                                aval v = {0};
-                                if (a_enter(a)) {
-                                        v = a_unary(a);
-                                        a_leave(a);
-                                }
-                                return v;
+                                return a_unary_operand(a);
                         }
                         if (c1 == '+')
                                 return a_pre_incdec(a, 1);
@@ -949,11 +964,7 @@ static aval a_unary(ap* nonnull a)
                 case '-':
                         if (!c1) {
                                 a_next(a);
-                                aval v = {0};
-                                if (a_enter(a)) {
-                                        v = a_unary(a);
-                                        a_leave(a);
-                                }
+                                aval v = a_unary_operand(a);
                                 return (aval){.val = (intmax_t)(0 - (uintmax_t)v.val), .unset = v.unset};
                         }
                         if (c1 == '-')
@@ -1063,6 +1074,26 @@ static int is_assign_op(const char* nonnull op)
         return 0;
 }
 
+/* Integer division / modulo with bash's guards.
+ *
+ * bash arithmetic (expr.c: expassign) sets error 2 on division by zero and
+ * yields 0; INTMAX_MIN / -1 wraps to INTMAX_MIN (avoiding SIGFPE) and
+ * INTMAX_MIN % -1 is 0.  MOD selects % instead of /.  Shared by `/= ' and
+ * `%='.
+ *
+ * Resources: pure integer math; updates a->err; no allocation. */
+static intmax_t arith_divmod(ap* nonnull a, intmax_t l, intmax_t r, int mod)
+{
+        if (r == 0) {
+                if (!a->err && !a->noeval)
+                        a->err = 2; /* division by 0 */
+                return 0;
+        }
+        if (l == INTMAX_MIN && r == -1)
+                return mod ? 0 : INTMAX_MIN;
+        return mod ? l % r : l / r;
+}
+
 static aval a_assign(ap* nonnull a)
 {
         aval l = a_ternary(a);
@@ -1092,25 +1123,9 @@ static aval a_assign(ap* nonnull a)
                 } else if (!strcmp(op, "*=")) {
                         nv = (intmax_t)((uintmax_t)l.val * (uintmax_t)r.val);
                 } else if (!strcmp(op, "/=")) {
-                        if (r.val == 0) {
-                                if (!a->err && !a->noeval)
-                                        a->err = 2; /* division by 0 */
-                                nv = 0;
-                        } else if (l.val == INTMAX_MIN && r.val == -1) {
-                                nv = INTMAX_MIN; /* avoid SIGFPE; bash wraps */
-                        } else {
-                                nv = l.val / r.val;
-                        }
+                        nv = arith_divmod(a, l.val, r.val, 0);
                 } else if (!strcmp(op, "%=")) {
-                        if (r.val == 0) {
-                                if (!a->err && !a->noeval)
-                                        a->err = 2; /* division by 0 */
-                                nv = 0;
-                        } else if (l.val == INTMAX_MIN && r.val == -1) {
-                                nv = 0; /* bash: INTMAX_MIN % -1 == 0 */
-                        } else {
-                                nv = l.val % r.val;
-                        }
+                        nv = arith_divmod(a, l.val, r.val, 1);
                 } else if (!strcmp(op, "<<=")) {
                         nv = shift_left(l.val, r.val);
                 } else if (!strcmp(op, ">>=")) {

@@ -82,6 +82,8 @@ typedef struct {
 } bi_cache_ent;
 
 /* bdeclare.c */
+/* print `(...)' array/assoc body shared with the set builtin */
+void sh_print_array_body(var* nonnull v);
 typedef struct decl_opts {
         int set_mask, clear_mask;
         int global, print_mode, func_mode, func_name_only;

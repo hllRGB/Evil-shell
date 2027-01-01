@@ -233,6 +233,31 @@ static int assign_fields(shell* nonnull sh, char* nonnull line, int nnames, char
         return st;
 }
 
+/* Fetch the value of a read option that takes an argument.
+ *
+ * bash's read (builtins/read.def) accepts both attached and separate option
+ * values (`-n10' and `-n 10'); an attached value consumes the rest of the
+ * option cluster.  *O walks the current cluster and *ARGI is the argv cursor
+ * shared with read's option loop.  When neither form is present, DEF is
+ * returned (callers already diagnosed missing required arguments before the
+ * switch; -p/-a/-i pass NULL meaning "leave unset").
+ *
+ * Resources: returns a borrowed pointer into argv or to the constant DEF;
+ * no allocation. */
+static const char* nullable read_opt_arg(const char* nonnull* nonnull o, int argc,
+                                         char* nullable* nonnull argv, int* nonnull argi,
+                                         const char* nullable def)
+{
+        if (**o) {
+                const char* nonnull val = *o;
+                *o += strlen(*o);
+                return val;
+        }
+        if (*argi + 1 < argc)
+                return argv[++*argi];
+        return def;
+}
+
 int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int raw = 0, silent = 0, fd = 0;
@@ -276,41 +301,21 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 use_bash_completion = 1;
                                 break;
                         case 'p':
-                                if (*o) {
-                                        prompt = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        prompt = argv[++argi];
+                                prompt = read_opt_arg(&o, argc, argv, &argi, NULL);
                                 break;
                         case 'a':
-                                if (*o) {
-                                        arrayname = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        arrayname = argv[++argi];
+                                arrayname = read_opt_arg(&o, argc, argv, &argi, NULL);
                                 break;
                         case 'd': {
-                                const char* nonnull val;
-                                if (*o) {
-                                        val = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        val = argv[++argi];
-                                else
-                                        val = "";
+                                const char* nonnull val =
+                                    read_opt_arg(&o, argc, argv, &argi, "");
                                 delim = val[0];
                                 break;
                         }
                         case 'n':
                         case 'N': {
-                                const char* nonnull val;
-                                if (*o) {
-                                        val = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        val = argv[++argi];
-                                else
-                                        val = "0";
+                                const char* nonnull val =
+                                    read_opt_arg(&o, argc, argv, &argi, "0");
                                 intmax_t lv = 0;
                                 if (!sh_parse_int(val, 10, 0, INT_MAX, &lv)) {
                                         warnx_("read: %s: invalid number", val);
@@ -322,14 +327,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 break;
                         }
                         case 't': {
-                                const char* nonnull val;
-                                if (*o) {
-                                        val = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        val = argv[++argi];
-                                else
-                                        val = "0";
+                                const char* nonnull val =
+                                    read_opt_arg(&o, argc, argv, &argi, "0");
                                 char* nullable end = NULL;
                                 double t = strtod(val, &end);
                                 if (!*val || (end && *end) || !isfinite(t) || t < 0 ||
@@ -342,14 +341,8 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 break;
                         }
                         case 'u': {
-                                const char* nonnull val;
-                                if (*o) {
-                                        val = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc)
-                                        val = argv[++argi];
-                                else
-                                        val = "0";
+                                const char* nonnull val =
+                                    read_opt_arg(&o, argc, argv, &argi, "0");
                                 intmax_t lv = 0;
                                 if (!sh_parse_int(val, 10, 0, INT_MAX, &lv)) {
                                         warnx_("read: %s: invalid file descriptor specification", val);
@@ -360,12 +353,7 @@ int bi_read(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 break;
                         }
                         case 'i':
-                                if (*o) {
-                                        itext = o;
-                                        o += strlen(o);
-                                } else if (argi + 1 < argc) {
-                                        itext = argv[++argi];
-                                }
+                                itext = read_opt_arg(&o, argc, argv, &argi, NULL);
                                 break;
                         default:
                                 warnx_("read: -%c: invalid option", flag);

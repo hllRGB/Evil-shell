@@ -368,6 +368,26 @@ static int pending_wait_signal(shell* nonnull sh)
         return 0;
 }
 
+/* Publish one reaped child to wait_next_child: account for its status (job
+ * table / procsub record) and fill the caller's out-parameters.  bash's
+ * wait_for / notify_of_job_status does the same bookkeeping on both the
+ * queued-SIGCHLD path and the direct waitpid(2) path.
+ *
+ * SIGCHLD was blocked around the wait; OLD is the mask saved by
+ * wait_next_child (stack-owned there) and is restored before returning.
+ * Returns 1 = a child status was consumed.
+ *
+ * Resources: no allocation; OUT_PID/OUT_ST live in the caller's frame. */
+static int take_reaped_child(shell* nonnull sh, pid_t pid, int st, pid_t* nonnull out_pid,
+                             int* nonnull out_st, const sigset_t* nonnull old)
+{
+        record_child_status(sh, pid, st);
+        *out_pid = pid;
+        *out_st = st;
+        sigprocmask(SIG_SETMASK, old, NULL);
+        return 1;
+}
+
 /* Pop one status or wait for any child.  SIGCHLD is blocked around the
  * blocking wait so the handler cannot steal a status we are about to use. */
 static int wait_next_child(shell* nonnull sh, int wait_builtin, pid_t* nonnull out_pid,
@@ -386,32 +406,18 @@ static int wait_next_child(shell* nonnull sh, int wait_builtin, pid_t* nonnull o
                         int h = sh->js.qhead;
                         reap_event ev = q[h];
                         sh->js.qhead = (h + 1) % SH_REAPQ_CAP;
-                        record_child_status(sh, ev.pid, ev.status);
-                        *out_pid = ev.pid;
-                        *out_st = ev.status;
-                        sigprocmask(SIG_SETMASK, &old, NULL);
-                        return 1;
+                        return take_reaped_child(sh, ev.pid, ev.status, out_pid, out_st, &old);
                 }
                 pid = waitpid(-1, &st, wopts | WNOHANG);
-                if (pid > 0) {
-                        record_child_status(sh, pid, st);
-                        *out_pid = pid;
-                        *out_st = st;
-                        sigprocmask(SIG_SETMASK, &old, NULL);
-                        return 1;
-                }
+                if (pid > 0)
+                        return take_reaped_child(sh, pid, st, out_pid, out_st, &old);
                 if (pid < 0 && errno == ECHILD) {
                         sigprocmask(SIG_SETMASK, &old, NULL);
                         return 0;
                 }
                 pid = waitpid(-1, &st, wopts);
-                if (pid > 0) {
-                        record_child_status(sh, pid, st);
-                        *out_pid = pid;
-                        *out_st = st;
-                        sigprocmask(SIG_SETMASK, &old, NULL);
-                        return 1;
-                }
+                if (pid > 0)
+                        return take_reaped_child(sh, pid, st, out_pid, out_st, &old);
                 int e = errno;
                 if (pid < 0 && e == EINTR) {
                         sigprocmask(SIG_SETMASK, &old, NULL);
@@ -1011,11 +1017,63 @@ static void run_script_child(shell* nonnull sh, const char* nonnull path, char* 
         _exit(st & 0xff);
 }
 
+/* Try to replace the current process with CMD using ARGV/ENVP.
+ *
+ * bash's shell_execve (execute_cmd.c): a cmd containing `/' is exec'd
+ * directly; otherwise the command hash table is consulted first (when
+ * USE_HASH is set, i.e. normal command execution), then PATH is scanned
+ * left to right.  An ENOEXEC result is returned to the caller through
+ * *ENOEXEC_OUT so it can run the file as a shell script (the ENOEXEC
+ * interpreter fallback in bash); the first other errno wins over later
+ * ENOENT/ENOTDIR misses.  Returns 0 only if execve succeeded (never in a
+ * successful call); on failure returns the errno to report.
+ *
+ * Resources: *ENOEXEC_OUT is NULL or an xmalloc'd path owned by the
+ * caller (freed or handed to run_script_child); temporary candidates from
+ * path_search_next are freed here except the one kept as *ENOEXEC_OUT. */
+static int exec_search_path(shell* nonnull sh, const char* nonnull cmd,
+                            char* nullable* nonnull argv, char* nullable* nonnull envp,
+                            int use_hash, char* nullable* nonnull enoexec_out)
+{
+        int e = ENOENT;
+        *enoexec_out = NULL;
+        if (strchr(cmd, '/')) {
+                execve(cmd, argv, envp);
+                e = errno;
+                if (e == ENOEXEC)
+                        *enoexec_out = xstrdup(cmd);
+                return e;
+        }
+        if (use_hash) {
+                const char* nullable hp = sh_hash_get(sh, cmd, 0);
+                if (hp) {
+                        execve(hp, argv, envp);
+                        e = errno; /* fall back to the PATH scan */
+                }
+        }
+        const char* nullable path = var_get_str(sh->scope, "PATH");
+        if (!path)
+                path = SH_DEFAULT_PATH;
+        const char* nonnull cur = path;
+        char* nullable cand;
+        while ((cand = path_search_next(path, &cur, cmd))) {
+                execve(cand, argv, envp);
+                int ee = errno;
+                if (ee == ENOEXEC) {
+                        e = ee;
+                        *enoexec_out = cand;
+                        break;
+                }
+                free(cand);
+                if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
+                        e = ee;
+        }
+        return e;
+}
+
 static void exec_command_vector(shell* nonnull sh, char* nullable* nonnull argv, char* nullable* nonnull envp)
 {
         const char* nullable cmd = argv[0];
-        int e = ENOENT;
-        char* nullable enoexec = NULL;
         if (!cmd || !*cmd) {
                 warnx_(": command not found");
                 _exit(127);
@@ -1024,35 +1082,8 @@ static void exec_command_vector(shell* nonnull sh, char* nullable* nonnull argv,
                 warnx_("%s: restricted: cannot specify `/' in command names", cmd);
                 _exit(1);
         }
-        if (strchr(cmd, '/')) {
-                execve(cmd, argv, envp);
-                e = errno;
-                if (e == ENOEXEC)
-                        enoexec = xstrdup(cmd);
-        } else {
-                const char* nullable hp = sh_hash_get(sh, cmd, 0);
-                if (hp) {
-                        execve(hp, argv, envp);
-                        e = errno; /* fall back to the PATH scan */
-                }
-                const char* nullable path = var_get_str(sh->scope, "PATH");
-                if (!path)
-                        path = SH_DEFAULT_PATH;
-                const char* nonnull cur = path;
-                char* nullable cand;
-                while ((cand = path_search_next(path, &cur, cmd))) {
-                        execve(cand, argv, envp);
-                        int ee = errno;
-                        if (ee == ENOEXEC) {
-                                e = ee;
-                                enoexec = cand;
-                                break;
-                        }
-                        free(cand);
-                        if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
-                                e = ee;
-                }
-        }
+        char* nullable enoexec = NULL;
+        int e = exec_search_path(sh, cmd, argv, envp, 1, &enoexec);
         if (e == ENOEXEC && enoexec)
                 run_script_child(sh, enoexec, argv, envp);
         free(enoexec);
@@ -1706,6 +1737,94 @@ static char* nonnull element_append(shell* nonnull sh, var* nonnull v, const cha
         return str_concat(old, val);
 }
 
+/* Seed a freshly created scope variable from the caller's value for `+='.
+ *
+ * bash's temp environment (~ assignment through a nameref or a temporary
+ * command prefix) starts a new local variable; for `name+=...' it first
+ * copies the old value into the temporary (element 0 for arrays, scalar
+ * otherwise; associative arrays are not copied) together with the value-
+ * conversion attributes (integer/case), so the append and conversion see
+ * the caller's value while the final variable keeps only the export flag.
+ *
+ * Resources: V is the new variable owned by its scope (its value is set by
+ * this call or stays NULL); PARENT is borrowed from an outer scope and is
+ * never modified.  NULL PARENT means nothing to seed. */
+static void assign_seed_append(var* nonnull v, var* nullable parent)
+{
+        if (!parent)
+                return;
+        if (parent->attrs & V_ARRAY) {
+                char* nullable ov = var_array_get(parent, 0);
+                if (ov)
+                        v->value = xstrdup(ov);
+        } else if (!(parent->attrs & V_ASSOC) && parent->value) {
+                v->value = xstrdup(parent->value);
+        }
+        v->attrs |= parent->attrs & (V_INTEGER | V_UPPER | V_LOWER | V_CAPCASE);
+}
+
+/* Store VAL into V at an optional subscript, following bash's assignment
+ * semantics for both plain assignments and ${name[...]=...}.
+ *
+ * - No subscript: sh_element_set(has_idx=0) stores a scalar or element 0
+ *   depending on V's attributes (arrays/assoc conversions live there).
+ * - Associative array: the subscript is the key, expanded as a word first;
+ *   an empty key is rejected as a bad subscript (bash assoc.c).
+ * - Indexed array/scalar: the subscript is an arithmetic expression
+ *   evaluated after expansion; negative indices count from max+1
+ *   (bash array.c: array_variable_part); an empty subscript is a bad
+ *   subscript and an arithmetic syntax error is fatal to the current
+ *   arithmetic context (sh_arith_error, no return).
+ * DIAG_NAME supplies the variable name used in diagnostics.  Returns 0 on
+ * success, 1 after a reported bad subscript.
+ *
+ * Resources: temporary key strings are freed here; VAL is borrowed (the
+ * caller frees it); V is owned by its scope and mutated in place. */
+int sh_store_assignment(shell* nonnull sh, var* nonnull v, const char* nullable eff_sub,
+                        const char* nonnull diag_name, int append, const char* nonnull val)
+{
+        int ret = 0;
+        if (eff_sub) {
+                if (v->attrs & V_ASSOC) {
+                        char* nonnull key = expand_to_string(sh, eff_sub);
+                        if (!*key) {
+                                warnx_("%s[%s]: bad array subscript", diag_name, eff_sub);
+                                ret = 1;
+                        } else {
+                                sh_element_set(sh, v, 1, key, 0, append, val);
+                        }
+                        free(key);
+                } else {
+                        intmax_t idx = 0;
+                        int er = sh_eval_subscript(sh, eff_sub, &idx);
+                        if (er == 2) {
+                                warnx_("%s[]: bad array subscript", diag_name);
+                                ret = 1;
+                        } else if (er == 1) {
+                                /* no return: the error unwinds the caller's context */
+                                sh_arith_error(sh, "%s: arithmetic syntax error: operand expected",
+                                               eff_sub);
+                        } else {
+                                if (idx < 0) {
+                                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC))
+                                                           ? var_array_max(v)
+                                                           : 0;
+                                        idx += max + 1;
+                                }
+                                if (idx < 0) {
+                                        warnx_("%s[%s]: bad array subscript", diag_name, eff_sub);
+                                        ret = 1;
+                                } else {
+                                        sh_element_set(sh, v, 1, NULL, idx, append, val);
+                                }
+                        }
+                }
+        } else {
+                sh_element_set(sh, v, 0, NULL, 0, append, val);
+        }
+        return ret;
+}
+
 static int apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* nullable scope)
 {
         if (sh_restricted_name(sh, ai->name)) {
@@ -1785,17 +1904,8 @@ static int apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* n
                                 via_parent = target;
                                 v = var_create(scope, tname);
                                 temp_new = 1;
-                                if (ai->append && via_parent) {
-                                        if (via_parent->attrs & V_ARRAY) {
-                                                char* nullable ov = var_array_get(via_parent, 0);
-                                                if (ov)
-                                                        v->value = xstrdup(ov);
-                                        } else if (!(via_parent->attrs & V_ASSOC) && via_parent->value) {
-                                                v->value = xstrdup(via_parent->value);
-                                        }
-                                        v->attrs |= via_parent->attrs &
-                                                    (V_INTEGER | V_UPPER | V_LOWER | V_CAPCASE);
-                                }
+                                if (ai->append)
+                                        assign_seed_append(v, via_parent);
                         }
                         v->attrs |= V_EXPORT;
                 } else {
@@ -1850,19 +1960,10 @@ static int apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* n
                 if (!v) {
                         v = var_create(scope, ai->name);
                         temp_new = 1;
-                        if (ai->append && via_parent) {
+                        if (ai->append)
                                 /* bash builds a temporary scalar from the old
                                  * value and conversion attrs, then keeps only x */
-                                if (via_parent->attrs & V_ARRAY) {
-                                        char* nullable ov = var_array_get(via_parent, 0);
-                                        if (ov)
-                                                v->value = xstrdup(ov);
-                                } else if (!(via_parent->attrs & V_ASSOC) && via_parent->value) {
-                                        v->value = xstrdup(via_parent->value);
-                                }
-                                v->attrs |= via_parent->attrs &
-                                            (V_INTEGER | V_UPPER | V_LOWER | V_CAPCASE);
-                        }
+                                assign_seed_append(v, via_parent);
                 }
                 v->attrs |= V_EXPORT;
         } else {
@@ -1874,47 +1975,7 @@ static int apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* n
         if (temp_new)
                 v->attrs &= ~(V_INTEGER | V_UPPER | V_LOWER | V_CAPCASE);
 
-        int ret = 0;
-        if (eff_sub) {
-                if (v->attrs & V_ASSOC) {
-                        char* nonnull key = expand_to_string(sh, eff_sub);
-                        if (!*key) {
-                                warnx_("%s[%s]: bad array subscript", ai->name, eff_sub);
-                                ret = 1;
-                        } else {
-                                sh_element_set(sh, v, 1, key, 0, append, val);
-                        }
-                        free(key);
-                } else {
-                        intmax_t idx = 0;
-                        int er = sh_eval_subscript(sh, eff_sub, &idx);
-                        if (er == 2) {
-                                warnx_("%s[]: bad array subscript", ai->name);
-                                ret = 1;
-                        } else if (er == 1) {
-                                char* nonnull subtext = xstrdup(eff_sub);
-                                free(val);
-                                free(final_name);
-                                free(rsub);
-                                sh_arith_error(sh, "%s: arithmetic syntax error: operand expected", subtext);
-                        } else {
-                                if (idx < 0) {
-                                        intmax_t max = (v->attrs & (V_ARRAY | V_ASSOC))
-                                                           ? var_array_max(v)
-                                                           : 0;
-                                        idx += max + 1;
-                                }
-                                if (idx < 0) {
-                                        warnx_("%s[%s]: bad array subscript", ai->name, eff_sub);
-                                        ret = 1;
-                                } else {
-                                        sh_element_set(sh, v, 1, NULL, idx, append, val);
-                                }
-                        }
-                }
-        } else {
-                sh_element_set(sh, v, 0, NULL, 0, append, val);
-        }
+        int ret = sh_store_assignment(sh, v, eff_sub, ai->name, append, val);
         if (!ret) {
                 if (sh->opts.allexport && v)
                         v->attrs |= V_EXPORT; /* set -a */
@@ -2410,6 +2471,38 @@ static void positional_restore(shell* nonnull sh, char* nullable* nullable argv,
         sh->cf.argv_alloc_len = cap;
 }
 
+/* Restore the caller's execution context after a function body returns or
+ * unwinds.  bash executes a function in a new variable context and restores
+ * the caller's positional parameters, options, loop nesting and name on
+ * every exit path (execute_cmd.c: execute_function); because errors longjmp
+ * out, the same restoration is needed on normal return, redirect setup
+ * failure and exception unwinding.
+ *
+ * FNScope is the scope created for this call and is freed here.  The
+ * OPTIND/getopts state is only restored when the function created a local
+ * OPTIND (bash getopts.c: getopts_save/getopts_restore).  Saved argv is a
+ * borrowed pointer restored by positional_restore.
+ *
+ * Resources: frees FNScope (and its locals) last; must not be called
+ * twice for the same call (func_depth/scope would be restored twice). */
+static void function_context_leave(shell* nonnull sh, var_scope* nonnull fnscope,
+                                   char* nullable* nullable save_argv, int save_argc,
+                                   char* nullable* nullable save_aalloc, size_t save_acap,
+                                   var_scope* nonnull save_scope, var_scope* nullable save_fscope,
+                                   int save_loop, const char* nullable save_fn, getopts_state gs)
+{
+        sh->nest.loop = save_loop;
+        sh->cf.funcname = save_fn;
+        sh_restore_options(sh);
+        sh->cf.func_depth--;
+        sh->scope = save_scope;
+        sh->function_scope = save_fscope;
+        positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
+        if (var_find_local_raw(fnscope, "OPTIND"))
+                sh_getopts_restore(sh, gs);
+        scope_free(fnscope);
+}
+
 static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int argc, char* nullable* nonnull argv)
 {
         char* nullable* nullable save_argv = sh->cf.argv;
@@ -2465,16 +2558,9 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         if (apply_redirects(sh, fb->redirs, &fsv) < 0) {
                                 exn_unwind(sh, &f);
                                 restore_fds(&fsv);
-                                sh->nest.loop = save_loop;
-                                sh->cf.funcname = save_fn;
-                                sh_restore_options(sh);
-                                sh->cf.func_depth--;
-                                sh->scope = save_scope;
-                                sh->function_scope = save_fscope;
-                                positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
-                                if (var_find_local_raw(fnscope, "OPTIND"))
-                                        sh_getopts_restore(sh, gs);
-                                scope_free(fnscope);
+                                function_context_leave(sh, fnscope, save_argv, save_argc,
+                                                       save_aalloc, save_acap, save_scope,
+                                                       save_fscope, save_loop, save_fn, gs);
                                 procsub_close(sh, pmark);
                                 func_body_unref(fb);
                                 return 1;
@@ -2525,16 +2611,9 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         sh->xs.exn_kind = EXN_NONE; /* handled by this frame */
                 } else {
                         sh->xs.exn = f.prev;
-                        sh->nest.loop = save_loop;
-                        sh->cf.funcname = save_fn;
-                        sh_restore_options(sh);
-                        sh->cf.func_depth--;
-                        sh->scope = save_scope;
-                        sh->function_scope = save_fscope;
-                        positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
-                        if (var_find_local_raw(fnscope, "OPTIND"))
-                                sh_getopts_restore(sh, gs);
-                        scope_free(fnscope);
+                        function_context_leave(sh, fnscope, save_argv, save_argc, save_aalloc,
+                                               save_acap, save_scope, save_fscope, save_loop,
+                                               save_fn, gs);
                         procsub_close(sh, pmark);
                         arr_pop(sh, &ssv);
                         arr_pop(sh, &fnsv);
@@ -2568,16 +2647,8 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 sh->ts.in_trap = 0;
         }
 
-        sh->nest.loop = save_loop;
-        sh->cf.funcname = save_fn;
-        sh_restore_options(sh);
-        sh->cf.func_depth--;
-        sh->scope = save_scope;
-        sh->function_scope = save_fscope;
-        positional_restore(sh, save_argv, save_argc, save_aalloc, save_acap);
-        if (var_find_local_raw(fnscope, "OPTIND"))
-                sh_getopts_restore(sh, gs);
-        scope_free(fnscope);
+        function_context_leave(sh, fnscope, save_argv, save_argc, save_aalloc, save_acap,
+                               save_scope, save_fscope, save_loop, save_fn, gs);
         func_body_unref(fb);
         return st;
 }
@@ -2856,6 +2927,51 @@ static int exec_argv_redirected(shell* nonnull sh, int argc, char* nullable* non
         return st;
 }
 
+/* Set up a forked pipeline element child and run its command.
+ *
+ * bash's execute_pipeline forks each element and in the child connects the
+ * pipe ends (prev_read -> stdin, fds[1] -> stdout unless last), joins the
+ * process group, carries the DEBUG-pre-trap state, and executes the element
+ * (preserving the jobs table for pipeline elements).  ASYNC is the `&'
+ * form built by exec_async, which additionally marks async_child and records
+ * job_pgid so the child knows it is a background job; the synchronous
+ * pipeline path leaves those alone.
+ *
+ * Resources: consumes/dups and closes the child's copies of the pipe fds
+ * (caller's fds array stays stack-owned in the parent); never returns --
+ * child_run ends in child_exec_exit/_exit. */
+static void pipeline_child_run(shell* nonnull sh, command* nonnull c, int i, int n,
+                               int prev_read, int* nonnull fds, pid_t pgid,
+                               int pre_ran, int pre_st, int async_child)
+{
+        job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
+        if (async_child) {
+                sh->sess.async_child = 1;
+                if (sh->sess.job_control)
+                        sh->sess.job_pgid = getpgrp();
+        }
+        if (pre_ran) {
+                sh->ec.debug_pre_trap = 1;
+                sh->ec.debug_pre_status = pre_st;
+        }
+        if (prev_read >= 0 && prev_read != 0) {
+                dup2(prev_read, 0);
+                close(prev_read);
+        }
+        if (i < n - 1) {
+                if (fds[1] != 1) {
+                        dup2(fds[1], 1);
+                        close(fds[1]);
+                }
+                /* the read end may already be fd 0/1: keep it then */
+                if (fds[0] != 0 && fds[0] != 1)
+                        close(fds[0]);
+                if (c->u.pipeline.pipe_amp[i])
+                        sh->ec.pipe_amp = 1;
+        }
+        child_run(sh, c->u.pipeline.cmds[i], -1, -1, 1);
+}
+
 static int exec_async(shell* nonnull sh, command* nonnull c)
 {
         if (c->type == CMD_PIPELINE && c->u.pipeline.n > 1 &&
@@ -2897,31 +3013,9 @@ static int exec_async(shell* nonnull sh, command* nonnull c)
                                 }
                                 break;
                         }
-                        if (pid == 0) {
-                                job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
-                                sh->sess.async_child = 1;
-                                if (pre_ran) {
-                                        sh->ec.debug_pre_trap = 1;
-                                        sh->ec.debug_pre_status = pre_st;
-                                }
-                                if (sh->sess.job_control)
-                                        sh->sess.job_pgid = getpgrp();
-                                if (prev_read >= 0 && prev_read != 0) {
-                                        dup2(prev_read, 0);
-                                        close(prev_read);
-                                }
-                                if (i < n - 1) {
-                                        if (fds[1] != 1) {
-                                                dup2(fds[1], 1);
-                                                close(fds[1]);
-                                        }
-                                        if (fds[0] != 0 && fds[0] != 1)
-                                                close(fds[0]);
-                                        if (c->u.pipeline.pipe_amp[i])
-                                                sh->ec.pipe_amp = 1;
-                                }
-                                child_run(sh, c->u.pipeline.cmds[i], -1, -1, 1);
-                        }
+                        if (pid == 0)
+                                pipeline_child_run(sh, c, i, n, prev_read, fds, pgid,
+                                                   pre_ran, pre_st, 1);
                         pids[i] = pid;
                         cmds[i] = command_to_text(c->u.pipeline.cmds[i]);
                         made++;
@@ -3131,29 +3225,9 @@ static int exec_pipeline(shell* nonnull sh, command* nonnull c)
                         free(pids);
                         return 1;
                 }
-                if (pid == 0) {
-                        job_pgid_set(sh, 0, pgid < 0 ? 0 : pgid, 1);
-                        if (pre_ran) {
-                                sh->ec.debug_pre_trap = 1;
-                                sh->ec.debug_pre_status = pre_st;
-                        }
-                        if (prev_read >= 0 && prev_read != 0) {
-                                dup2(prev_read, 0);
-                                close(prev_read);
-                        }
-                        if (i < n - 1) {
-                                if (fds[1] != 1) {
-                                        dup2(fds[1], 1);
-                                        close(fds[1]);
-                                }
-                                /* the read end may already be fd 0/1: keep it then */
-                                if (fds[0] != 0 && fds[0] != 1)
-                                        close(fds[0]);
-                                if (c->u.pipeline.pipe_amp[i])
-                                        sh->ec.pipe_amp = 1;
-                        }
-                        child_run(sh, c->u.pipeline.cmds[i], -1, -1, 1);
-                }
+                if (pid == 0)
+                        pipeline_child_run(sh, c, i, n, prev_read, fds, pgid, pre_ran,
+                                           pre_st, 0);
                 pids[i] = pid;
                 job_pgid_set(sh, pid, pgid < 0 ? pid : pgid, 0);
                 if (pgid < 0)
@@ -4856,26 +4930,12 @@ static char* nonnull capture_output(shell* nonnull sh, command* nonnull ast)
                 child_exec_exit(sh, ast);
         }
         close(fds[1]);
-        strbuf b;
-        sb_init(&b);
-        char buf[8192];
-        for (;;) {
-                ssize_t n = read(fds[0], buf, sizeof(buf));
-                if (n < 0 && errno == EINTR)
-                        continue;
-                if (n <= 0)
-                        break;
-                sb_putn(&b, buf, (size_t)n);
-        }
+        char* nonnull r = read_fd_strip_newlines(fds[0], 1);
         close(fds[0]);
         int wst = 0;
         if (sh_wait_pid(sh, pid, &wst, 0, NULL) != 1)
                 wst = 127 << 8;
         sh->lc.subst = status_from_wait(wst);
-        char* nonnull r = sb_finish(&b);
-        size_t len = strlen(r);
-        while (len && r[len - 1] == '\n')
-                r[--len] = 0;
         return r;
 }
 
@@ -5998,30 +6058,8 @@ int sh_exec_replace(shell* nonnull sh, int argc, char* nullable* nonnull argv, i
         char* nullable* nonnull envp = clear_env ? empty_env : build_env(sh);
         /* exe is the resolved program; argv[0] may have been renamed */
         const char* nullable cmd = exe ? exe : argv[0];
-        int e = ENOENT;
         char* nullable enoexec = NULL;
-        if (strchr(cmd, '/')) {
-                execve(cmd, argv, envp);
-                e = errno;
-                if (e == ENOEXEC)
-                        enoexec = xstrdup(cmd);
-        } else {
-                const char* nullable path = var_get_str(sh->scope, "PATH");
-                if (!path)
-                        path = SH_DEFAULT_PATH;
-                const char* nonnull cur = path;
-                char* nullable cand;
-                while ((cand = path_search_next(path, &cur, cmd))) {
-                        execve(cand, argv, envp);
-                        int ee = errno;
-                        if (ee == ENOEXEC)
-                                enoexec = cand;
-                        else
-                                free(cand);
-                        if (ee != ENOENT && ee != ENOTDIR && e == ENOENT)
-                                e = ee;
-                }
-        }
+        int e = exec_search_path(sh, cmd, argv, envp, 0, &enoexec);
         if (e == ENOEXEC && enoexec)
                 run_script_child(sh, enoexec, argv, envp);
         free(enoexec);

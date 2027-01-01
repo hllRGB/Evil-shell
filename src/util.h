@@ -97,6 +97,9 @@ static inline int funsub_char(int c)
         return c == ' ' || c == '\t' || c == '\n' || c == '|' || c == '(';
 }
 
+/* read FD to EOF into a heap string; strip_nl trims trailing newlines */
+char* nonnull read_fd_strip_newlines(int fd, int strip_nl);
+
 /* ---- escape decoding ---- */
 /* shared hex-escape digit reader for echo -e / printf / $'...'; max is 2 for
  * \x, 4 for \u, 8 for \U; returns digits consumed and advances *pp */
@@ -104,6 +107,7 @@ int hex_escape_parse(const char* nonnull* nonnull pp, int max, unsigned long* no
 char* nonnull decode_escapes(const char* nonnull s);
 /* stdout quoting helpers shared by declare -p and set output (util.c) */
 void sh_print_ctrl_quoted(const char* nonnull s);
+void sh_print_sq_quoted(const char* nonnull s);
 void sh_print_dq_quoted(const char* nonnull s);
 /* append S in $'...' form to B; esc_as_e=1 spells ESC as \E (printf %q) */
 void sb_puts_ansi_c(strbuf* nonnull b, const char* nonnull s, int esc_as_e);

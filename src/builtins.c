@@ -234,11 +234,29 @@ static void set_positional(shell* nonnull sh, int argc, char* nullable* nonnull 
         sh->cf.argv_alloc_len = (size_t)argc + 1;
 }
 
-static char* nullable search_path_mode(shell* nonnull sh, const char* nullable name, int mode)
+/* Resolve NAME on PATH (or as a slash path) using a file predicate.
+ *
+ * bash's find_user_command_in_path / file_status (findcmd.c): a name with
+ * `/' is used as-is; otherwise PATH (default SH_DEFAULT_PATH when unset) is
+ * searched left to right.  command search needs X_OK; command -v/type -p
+ * use a readable-regular-file predicate instead (REGULAR_ONLY=1 with R_OK),
+ * because a non-executable readable file is still reported by bash.
+ *
+ * Resources: returns a heap copy of the resolved path (caller frees) or
+ * NULL; temporary candidate paths are freed here. */
+static char* nullable search_path_pred(shell* nonnull sh, const char* nullable name, int mode,
+                                       int regular_only)
 {
         if (!name || !*name)
                 return NULL;
         if (strchr(name, '/')) {
+                if (regular_only) {
+                        struct stat st;
+                        if (access(name, mode) == 0 && stat(name, &st) == 0 &&
+                            S_ISREG(st.st_mode))
+                                return xstrdup(name);
+                        return NULL;
+                }
                 if (access(name, mode) == 0)
                         return xstrdup(name);
                 return NULL;
@@ -249,11 +267,22 @@ static char* nullable search_path_mode(shell* nonnull sh, const char* nullable n
         const char* nonnull cur = path;
         char* nullable cand;
         while ((cand = path_search_next(path, &cur, name))) {
-                if (access(cand, mode) == 0)
+                if (regular_only) {
+                        struct stat st;
+                        if (access(cand, mode) == 0 && stat(cand, &st) == 0 &&
+                            S_ISREG(st.st_mode))
+                                return cand;
+                } else if (access(cand, mode) == 0) {
                         return cand;
+                }
                 free(cand);
         }
         return NULL;
+}
+
+static char* nullable search_path_mode(shell* nonnull sh, const char* nullable name, int mode)
+{
+        return search_path_pred(sh, name, mode, 0);
 }
 
 static char* nullable search_path(shell* nonnull sh, const char* nonnull name)
@@ -264,26 +293,7 @@ static char* nullable search_path(shell* nonnull sh, const char* nonnull name)
 /* command -v / type -t find readable regular files even without +x */
 static char* nullable search_path_readable(shell* nonnull sh, const char* nonnull name)
 {
-        if (!name || !*name)
-                return NULL;
-        if (strchr(name, '/')) {
-                struct stat st;
-                if (access(name, R_OK) == 0 && stat(name, &st) == 0 && S_ISREG(st.st_mode))
-                        return xstrdup(name);
-                return NULL;
-        }
-        const char* nullable path = var_get_str(sh->scope, "PATH");
-        if (!path)
-                path = SH_DEFAULT_PATH;
-        const char* nonnull cur = path;
-        char* nullable cand;
-        while ((cand = path_search_next(path, &cur, name))) {
-                struct stat st;
-                if (access(cand, R_OK) == 0 && stat(cand, &st) == 0 && S_ISREG(st.st_mode))
-                        return cand;
-                free(cand);
-        }
-        return NULL;
+        return search_path_pred(sh, name, R_OK, 1);
 }
 
 static int parse_trap_signal(const char* nonnull s)
@@ -367,7 +377,14 @@ static void print_signal_table(void)
                 putchar('\n');
 }
 
-static const char* nonnull signal_name(int sig)
+/* Pseudo-signal names shared by signal_name and trap_sig_name.
+ *
+ * bash treats EXIT/ERR/DEBUG/RETURN as signal names without the `SIG'
+ * prefix (bash trap.c: signal_name / decode_signal), while real signals
+ * are reported with SIG.  Returns NULL for a real signal number.
+ *
+ * Resources: static string literals; no allocation. */
+static const char* nullable trap_pseudo_name(int sig)
 {
         if (sig == TRAP_EXIT)
                 return "EXIT";
@@ -377,6 +394,14 @@ static const char* nonnull signal_name(int sig)
                 return "DEBUG";
         if (sig == TRAP_RETURN)
                 return "RETURN";
+        return NULL;
+}
+
+static const char* nonnull signal_name(int sig)
+{
+        const char* nullable pseudo = trap_pseudo_name(sig);
+        if (pseudo)
+                return pseudo;
         for (size_t i = 0; i < sizeof(signames) / sizeof(signames[0]); i++)
                 if (signames[i].sig == sig)
                         return signames[i].name;
@@ -490,23 +515,50 @@ static int echo_escapes(const char* nonnull s)
 
 /* ================= cd / pwd ================= */
 
+/* One step of a lexical path walk.
+ *
+ * Skips '/' separators and "." components; returns 1 for a ".." component,
+ * 2 for an ordinary component (SP/len give its text), 0 at end of path.
+ * Both cd -L canonicalizers use bash's textual rule (bash cd.c:
+ * canonicalize_path splits on '/' and drops "." before resolving ".."),
+ * one building a component array and one validating each prefix on the fly.
+ *
+ * Resources: pure reader; *PP advances over the consumed component, SP
+ * points into the caller's path string and stays valid while it lives. */
+static int path_step(const char* nonnull* nonnull pp, const char* nonnull* nonnull sp,
+                     size_t* nonnull len)
+{
+        const char* p = *pp;
+        for (;;) {
+                while (*p == '/')
+                        p++;
+                const char* nonnull s = p;
+                while (*p && *p != '/')
+                        p++;
+                size_t l = (size_t)(p - s);
+                if (l == 0)
+                        return 0;
+                if (l == 1 && s[0] == '.')
+                        continue;
+                *pp = p;
+                *sp = s;
+                *len = l;
+                return (l == 2 && s[0] == '.' && s[1] == '.') ? 1 : 2;
+        }
+}
+
 /* lexical canonicalization for cd -L: drop . and resolve .. textually */
 static char* nonnull canon_logical(const char* nonnull path)
 {
         size_t cap = strlen(path) / 2 + 2;
         char* nonnull* nonnull parts = xmalloc(cap * sizeof(*parts));
         size_t n = 0;
-        const char* nonnull p = path;
-        while (*p) {
-                while (*p == '/')
-                        p++;
-                const char* nonnull s = p;
-                while (*p && *p != '/')
-                        p++;
-                size_t len = (size_t)(p - s);
-                if (len == 0 || (len == 1 && s[0] == '.'))
-                        continue;
-                if (len == 2 && s[0] == '.' && s[1] == '.') {
+        const char* p = path;
+        const char* s;
+        size_t len;
+        int kind;
+        while ((kind = path_step(&p, &s, &len)) != 0) {
+                if (kind == 1) {
                         if (n)
                                 n--;
                         continue;
@@ -537,17 +589,12 @@ static char* nullable canon_logical_exists(const char* nonnull path)
                 return NULL;
         strbuf b;
         sb_init(&b);
-        const char* nonnull p = path;
-        while (*p) {
-                while (*p == '/')
-                        p++;
-                const char* nonnull s = p;
-                while (*p && *p != '/')
-                        p++;
-                size_t len = (size_t)(p - s);
-                if (len == 0 || (len == 1 && s[0] == '.'))
-                        continue;
-                if (len == 2 && s[0] == '.' && s[1] == '.') {
+        const char* p = path;
+        const char* s;
+        size_t len;
+        int kind;
+        while ((kind = path_step(&p, &s, &len)) != 0) {
+                if (kind == 1) {
                         while (b.len > 0 && b.s[b.len - 1] != '/')
                                 b.len--;
                         if (b.len > 0)
@@ -730,85 +777,14 @@ static int set_named_option(shell* nonnull sh, const char* nonnull name, int on)
         return 1;
 }
 
-static int set_cmp_var(const void* nonnull a, const void* nonnull b)
-{
-        return strcmp((*(var* const*)a)->name, (*(var* const*)b)->name);
-}
-
-static int set_has_ctrl(const char* nonnull s)
-{
-        for (; *s; s++)
-                if ((unsigned char)*s < 0x20 || *s == 0x7f)
-                        return 1;
-        return 0;
-}
-
-static void set_put_sq(const char* nonnull s)
-{
-        if (set_has_ctrl(s)) {
-                sh_print_ctrl_quoted(s);
-                return;
-        }
-        int need = !*s;
-        for (const char* nonnull p = s; !need && *p; p++)
-                if (!(isalnum((unsigned char)*p) || strchr("_./:@%+=,-", *p)))
-                        need = 1;
-        if (!need) {
-                fputs(s, stdout);
-                return;
-        }
-        putchar('\'');
-        for (const char* nonnull p = s; *p; p++) {
-                if (*p == '\'')
-                        fputs("'\\''", stdout);
-                else
-                        putchar(*p);
-        }
-        putchar('\'');
-}
-
 static void set_print_var(var* nonnull v)
 {
         fputs(v->name, stdout);
         putchar('=');
-        if (v->attrs & V_ARRAY) {
-                putchar('(');
-                var_array_iter it;
-                intmax_t idx;
-                char* nonnull av;
-                var_array_iter_init(&it, v);
-                int first = 1;
-                while (var_array_iter_next(&it, &idx, &av)) {
-                        if (!first)
-                                putchar(' ');
-                        first = 0;
-                        printf("[%jd]=", idx);
-                        sh_print_dq_quoted(av);
-                }
-                putchar(')');
-        } else if (v->attrs & V_ASSOC) {
-                putchar('(');
-                for (size_t i = 0; i < v->assoc_len; i++) {
-                        const char* nonnull key = v->assoc[i].key;
-                        int plain = 1;
-                        for (const char* nonnull p = key; *p; p++)
-                                if (!isalnum((unsigned char)*p) && !strchr("_.-", *p)) {
-                                        plain = 0;
-                                        break;
-                                }
-                        putchar('[');
-                        if (plain)
-                                fputs(key, stdout);
-                        else
-                                sh_print_dq_quoted(key);
-                        putchar(']');
-                        putchar('=');
-                        sh_print_dq_quoted(v->assoc[i].val);
-                        putchar(' ');
-                }
-                putchar(')');
+        if (v->attrs & (V_ARRAY | V_ASSOC)) {
+                sh_print_array_body(v);
         } else if (v->value) {
-                set_put_sq(v->value);
+                sh_print_sq_quoted(v->value);
         }
         putchar('\n');
 }
@@ -856,14 +832,9 @@ static int* nullable shopt_ptr(shell* nonnull sh, const char* nonnull name)
 static const char* nonnull trap_sig_name(int sig)
 {
         static char buf[32];
-        if (sig == TRAP_EXIT)
-                return "EXIT";
-        if (sig == TRAP_ERR)
-                return "ERR";
-        if (sig == TRAP_DEBUG)
-                return "DEBUG";
-        if (sig == TRAP_RETURN)
-                return "RETURN";
+        const char* nullable pseudo = trap_pseudo_name(sig);
+        if (pseudo)
+                return pseudo;
         char nb[32];
         const char* nullable nm = signal_display_name(sig, nb, sizeof(nb));
         snprintf(buf, sizeof(buf), "SIG%s", nm ? nm : "?");
@@ -877,6 +848,26 @@ static const char* nullable trap_lookup_any(shell* nonnull sh, int sig)
         return te ? te->action : NULL;
 }
 
+/* Print one stored trap action in `trap -p' / `trap -P' format.
+ *
+ * bash's trap builtin (builtins/trap.c: showtrap) prints `-P' raw as the
+ * action alone, and the default as `trap -- 'ACTION' SIGNAME' with the
+ * action single-quoted via sh_quote_single; the signal name goes through
+ * trap_sig_name (pseudo traps bare, real signals SIG-prefixed).
+ *
+ * Resources: ACT is borrowed from the trap entry; Q is heap-owned and
+ * freed here; output goes to stdout. */
+static void trap_print_action(int sig, const char* nonnull act, int raw)
+{
+        if (raw) {
+                puts(act);
+        } else {
+                char* nonnull q = sh_quote_single(act);
+                printf("trap -- %s %s\n", q, trap_sig_name(sig));
+                free(q);
+        }
+}
+
 /* bash lists EXIT first, then signals ascending, then DEBUG/ERR/RETURN */
 static void trap_list_one(shell* nonnull sh, int sig, int raw)
 {
@@ -885,13 +876,7 @@ static void trap_list_one(shell* nonnull sh, int sig, int raw)
                 return;
         if (sig == TRAP_DEBUG && !sh_debug_trap_active(sh))
                 return;
-        if (raw) {
-                puts(act);
-        } else {
-                char* nonnull q = sh_quote_single(act);
-                printf("trap -- %s %s\n", q, trap_sig_name(sig));
-                free(q);
-        }
+        trap_print_action(sig, act, raw);
 }
 
 static void trap_list_all(shell* nonnull sh, int raw)
@@ -1954,29 +1939,47 @@ int bi_pwd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= flow control ================= */
 
+/* Parse the optional numeric status argument of exit/return.
+ *
+ * bash's exit/return builtins (builtins/exit.def, return.def) accept
+ * `[--] [N]': a leading `--' ends options; a non-numeric N prints
+ * "NAME: N: numeric argument required"; more than one argument prints
+ * "NAME: too many arguments".  N wraps to its low 8 bits when valid.
+ * Returns 1 when CODE_OUT was set, 0 when no argument was given (caller
+ * keeps its default status) and -1 on a diagnostic (caller uses status 2;
+ * exit returns without throwing, return throws 2).
+ *
+ * Resources: pure reader; no allocation. */
+static int flow_parse_status(int argc, char* nullable* nonnull argv, const char* nonnull who,
+                             int* nonnull code_out)
+{
+        int idx = 1;
+        if (idx < argc && !strcmp(argv[idx], "--"))
+                idx++;
+        if (idx >= argc)
+                return 0;
+        const char* nonnull a = argv[idx];
+        char* nullable end = NULL;
+        errno = 0;
+        long long v = strtoll(a, &end, 10);
+        if (!*a || (end && *end) || errno == ERANGE) {
+                warnx_("%s: %s: numeric argument required", who, a);
+                return -1;
+        }
+        if (idx + 1 < argc) {
+                warnx_("%s: too many arguments", who);
+                return -1;
+        }
+        *code_out = (int)(v & 0xff);
+        return 1;
+}
+
 int bi_exit(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         /* a bare exit in the EXIT trap keeps the triggering status */
         int code = sh->ts.in_exit_trap ? sh->ts.exit_trap_status : sh->lc.status;
-        int idx = 1;
-        if (idx < argc && !strcmp(argv[idx], "--"))
-                idx++;
-        if (idx < argc) {
-                const char* nonnull a = argv[idx];
-                char* nullable end = NULL;
-                errno = 0;
-                long long v = strtoll(a, &end, 10);
-                if (!*a || (end && *end) || errno == ERANGE) {
-                        warnx_("exit: %s: numeric argument required", a);
-                        return 2;
-                }
-                if (idx + 1 < argc) {
-                        /* bash 5.3: report usage error without exiting */
-                        warnx_("exit: too many arguments");
-                        return 2;
-                }
-                code = (int)(v & 0xff);
-        }
+        if (flow_parse_status(argc, argv, "exit", &code) < 0)
+                return 2;
         sh_throw(sh, EXN_EXIT, code, 0);
         return 0;
 }
@@ -1988,24 +1991,8 @@ int bi_return(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 return 2;
         }
         int code = sh->lc.status;
-        int idx = 1;
-        if (idx < argc && !strcmp(argv[idx], "--"))
-                idx++;
-        if (idx < argc) {
-                const char* nonnull a = argv[idx];
-                char* nullable end = NULL;
-                errno = 0;
-                long long v = strtoll(a, &end, 10);
-                if (!*a || (end && *end) || errno == ERANGE) {
-                        warnx_("return: %s: numeric argument required", a);
-                        code = 2;
-                } else if (idx + 1 < argc) {
-                        warnx_("return: too many arguments");
-                        code = 2;
-                } else {
-                        code = (int)(v & 0xff);
-                }
-        }
+        if (flow_parse_status(argc, argv, "return", &code) < 0)
+                code = 2;
         sh_throw(sh, EXN_RETURN, code, 0);
         return 0;
 }
@@ -2092,37 +2079,13 @@ int bi_set(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         if (argc == 1) {
                 /* print all variables sorted by name (bash) */
-                strvec seen;
-                sv_init(&seen);
-                var* nullable* nullable vars = NULL;
                 size_t nv = 0;
-                for (var_scope* nullable s = sh->scope; s; s = s->parent) {
-                        if (s->temporary)
-                                continue;
-                        for (size_t i = 0; i < s->nbuckets; i++) {
-                                for (var* nullable v = s->buckets[i]; v; v = v->next) {
-                                        int dup = 0;
-                                        for (size_t k = 0; k < seen.len; k++)
-                                                if (!strcmp(seen.v[k], v->name)) {
-                                                        dup = 1;
-                                                        break;
-                                                }
-                                        if (dup)
-                                                continue;
-                                        sv_push(&seen, xstrdup(v->name));
-                                        vars = xrealloc(vars, (nv + 1) * sizeof(*vars));
-                                        vars[nv++] = v;
-                                }
-                        }
-                }
-                if (nv > 1)
-                        sh_qsort(vars, nv, sizeof(*vars), set_cmp_var);
+                var* nullable* nullable vars = var_collect_visible(sh, &nv);
                 for (size_t i = 0; i < nv; i++) {
                         sh_sync_special_var(sh, vars[i]);
                         set_print_var(vars[i]);
                 }
                 free(vars);
-                sv_free(&seen);
                 /* functions come after the variables, sorted by name (bash) */
                 strvec fnames;
                 sv_init(&fnames);
@@ -2410,13 +2373,7 @@ int bi_trap(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         const char* nullable act = trap_lookup_any(sh, sig);
                         if (!act || !strcmp(act, "-"))
                                 continue;
-                        if (raw) {
-                                puts(act);
-                        } else {
-                                char* nonnull q = sh_quote_single(act);
-                                printf("trap -- %s %s\n", q, trap_sig_name(sig));
-                                free(q);
-                        }
+                        trap_print_action(sig, act, raw);
                 }
                 return 0;
         }
@@ -3795,6 +3752,36 @@ int bi_times(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         return 0;
 }
 
+/* Store one input line into the mapfile array and run the -C callback.
+ *
+ * bash's mapfile/readarray (builtins/mapfile.def) fires the callback every
+ * QUANTUM lines with the index of the line being stored (checked as
+ * `++line_count % quantum == 0', i.e. on each quantum-th line) before
+ * storing it; the callback may reassign or unset the target variable, so V
+ * is refreshed by name here and re-marked as an indexed array.  The line is
+ * then converted for attributes (integer/case) and stored at ORIGIN+COUNT;
+ * a partial line at EOF goes through the same path.
+ *
+ * Resources: S is borrowed from the caller; *VP is a scope-owned variable
+ * pointer refreshed if the callback recreates it; converted CV is heap and
+ * freed here; COUNT/LINE_COUNT live in bi_mapfile's stack frame. */
+static void mapfile_store_line(shell* nonnull sh, var* nullable* nonnull vp,
+                               const char* nonnull arrname, const char* nullable callback,
+                               long quantum, long* nonnull line_count, int origin, int count,
+                               const char* nonnull s)
+{
+        if (callback && (++*line_count % quantum) == 0) {
+                mapfile_callback(sh, callback, (size_t)(origin + count), s);
+                *vp = var_set(sh->scope, arrname);
+                (*vp)->attrs |= V_ARRAY;
+                (*vp)->assigned = 1;
+        }
+        int app = 0;
+        char* nonnull cv = sh_convert_value(sh, *vp, s, &app);
+        var_array_set(*vp, (size_t)(origin + count), cv);
+        free(cv);
+}
+
 int bi_mapfile(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int strip = 0;
@@ -3930,17 +3917,8 @@ int bi_mapfile(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                  * complete one, callback included */
                                 char* nonnull s = sb_finish(&line);
                                 if (skipped >= skip) {
-                                        if (callback && (++line_count % quantum) == 0) {
-                                                mapfile_callback(sh, callback,
-                                                                 (size_t)(origin + count), s);
-                                                v = var_set(sh->scope, arrname);
-                                                v->attrs |= V_ARRAY;
-                                                v->assigned = 1;
-                                        }
-                                        int app = 0;
-                                        char* nonnull cv = sh_convert_value(sh, v, s, &app);
-                                        var_array_set(v, (size_t)(origin + count), cv);
-                                        free(cv);
+                                        mapfile_store_line(sh, &v, arrname, callback, quantum,
+                                                           &line_count, origin, count, s);
                                         count++;
                                 }
                                 free(s);
@@ -3958,16 +3936,8 @@ int bi_mapfile(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                                 free(s);
                                 continue;
                         }
-                        if (callback && (++line_count % quantum) == 0) {
-                                mapfile_callback(sh, callback, (size_t)(origin + count), s);
-                                v = var_set(sh->scope, arrname);
-                                v->attrs |= V_ARRAY;
-                                v->assigned = 1;
-                        }
-                        int app = 0;
-                        char* nonnull cv = sh_convert_value(sh, v, s, &app);
-                        var_array_set(v, (size_t)(origin + count), cv);
-                        free(cv);
+                        mapfile_store_line(sh, &v, arrname, callback, quantum, &line_count,
+                                           origin, count, s);
                         count++;
                         free(s);
                         if (maxn >= 0 && count >= maxn)
@@ -4163,6 +4133,24 @@ void sh_dirstack_from_array(shell* nonnull sh)
         free(tmp.v);
 }
 
+/* Resolve a dirs/pushd/popd stack index: +N counts from the top, -N from
+ * the bottom (bash builtins/dirs.def).  Reports
+ * "WHO: INDEX: directory stack index out of range" and returns 1 when out
+ * of bounds; otherwise stores the absolute position in *AT and returns 0.
+ *
+ * Resources: L is a borrowed list produced by dirs_list; no allocation. */
+static int dirs_index_of(const strvec* nonnull l, int index, const char* nonnull who,
+                         size_t* nonnull at)
+{
+        long idx = index < 0 ? (long)l->len - 1 + index : index;
+        if (idx < 0 || (size_t)idx >= l->len) {
+                warnx_("%s: %d: directory stack index out of range", who, index);
+                return 1;
+        }
+        *at = (size_t)idx;
+        return 0;
+}
+
 int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         int mode = 0, long_form = 0, clear = 0, index = 0, have_index = 0;
@@ -4198,13 +4186,12 @@ int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (have_index) {
                 strvec l;
                 dirs_list(sh, &l);
-                long idx = index < 0 ? (long)l.len - 1 + index : index;
-                if (idx < 0 || (size_t)idx >= l.len) {
-                        warnx_("dirs: %d: directory stack index out of range", index);
+                size_t at = 0;
+                if (dirs_index_of(&l, index, "dirs", &at)) {
                         sv_free(&l);
                         return 1;
                 }
-                char* nonnull e = dirs_entry(sh, l.v[idx], long_form);
+                char* nonnull e = dirs_entry(sh, l.v[at], long_form);
                 puts(e);
                 free(e);
                 sv_free(&l);
@@ -4214,14 +4201,30 @@ int bi_dirs(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         return 0;
 }
 
-int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
+/* Parse pushd/popd options into their shared flag set.
+ *
+ * bash's pushd/popd (builtins/pushd.def) accept `-n' (operate on the stack
+ * without changing directory), `--', and a lone `+N'/`-N' stack index; the
+ * numeric form is checked explicitly because `+N' starts with '+' rather
+ * than an option dash.  Out-of-range N clamps to INT_MAX and is diagnosed
+ * later against the stack size; a word that is not an option ends option
+ * parsing for pushd (it is the directory operand) but is an error for popd.
+ * Returns 1 when popd sees an invalid word (*FIRST_ARG points at it so the
+ * caller can print its message), else 0.
+ *
+ * Resources: pure parser; argv is borrowed; outputs are caller stack ints. */
+static int dirs_parse_options(int argc, char* nullable* nonnull argv, int popd,
+                              int* nonnull no_cd, int* nonnull have_index,
+                              int* nonnull index, int* nonnull first_arg)
 {
-        int no_cd = 0, have_index = 0, index = 0;
         int i = 1;
+        *no_cd = 0;
+        *have_index = 0;
+        *index = 0;
         for (; i < argc; i++) {
                 const char* nonnull a = argv[i];
                 if (!strcmp(a, "-n")) {
-                        no_cd = 1;
+                        *no_cd = 1;
                 } else if (!strcmp(a, "--")) {
                         i++;
                         break;
@@ -4230,12 +4233,24 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         intmax_t iv = 0;
                         if (!sh_parse_int(a + 1, 10, 0, INT_MAX, &iv))
                                 iv = INT_MAX;
-                        have_index = 1;
-                        index = a[0] == '+' ? (int)iv : -(int)iv;
+                        *have_index = 1;
+                        *index = a[0] == '+' ? (int)iv : -(int)iv;
+                } else if (popd) {
+                        *first_arg = i;
+                        return 1;
                 } else {
                         break;
                 }
         }
+        *first_arg = i;
+        return 0;
+}
+
+int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
+{
+        int no_cd, have_index, index, i;
+        if (dirs_parse_options(argc, argv, 0, &no_cd, &have_index, &index, &i))
+                return 1;
         if (argc - i > 1) {
                 warnx_("pushd: too many arguments");
                 return 1;
@@ -4243,13 +4258,12 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         if (have_index) {
                 strvec l;
                 dirs_list(sh, &l);
-                long idx = index < 0 ? (long)l.len - 1 + index : index;
-                if (idx < 0 || (size_t)idx >= l.len) {
-                        warnx_("pushd: %d: directory stack index out of range", index);
+                size_t at = 0;
+                if (dirs_index_of(&l, index, "pushd", &at)) {
                         sv_free(&l);
                         return 1;
                 }
-                rotate_left(&l, (size_t)idx);
+                rotate_left(&l, at);
                 if (no_cd) {
                         /* bash: rotate the stack only, print nothing */
                         dirs_set_stack(sh, &l);
@@ -4299,41 +4313,24 @@ int bi_pushd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 int bi_popd(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        int no_cd = 0, have_index = 0, index = 0;
-        int i = 1;
-        for (; i < argc; i++) {
-                const char* nonnull a = argv[i];
-                if (!strcmp(a, "-n")) {
-                        no_cd = 1;
-                } else if (!strcmp(a, "--")) {
-                        i++;
-                        break;
-                } else if ((a[0] == '+' || a[0] == '-') &&
-                           isdigit((unsigned char)a[1])) {
-                        intmax_t iv = 0;
-                        if (!sh_parse_int(a + 1, 10, 0, INT_MAX, &iv))
-                                iv = INT_MAX;
-                        have_index = 1;
-                        index = a[0] == '+' ? (int)iv : -(int)iv;
-                } else {
-                        warnx_("popd: %s: invalid argument", a);
-                        return 1;
-                }
+        int no_cd, have_index, index, i;
+        if (dirs_parse_options(argc, argv, 1, &no_cd, &have_index, &index, &i)) {
+                warnx_("popd: %s: invalid argument", argv[i]);
+                return 1;
         }
+        (void)i;
         strvec l;
         dirs_list(sh, &l);
         if (have_index) {
-                long idx = index < 0 ? (long)l.len - 1 + index : index;
-                if (idx < 0 || (size_t)idx >= l.len) {
-                        warnx_("popd: %d: directory stack index out of range", index);
+                size_t at = 0;
+                if (dirs_index_of(&l, index, "popd", &at)) {
                         sv_free(&l);
                         return 1;
                 }
                 /* +0 removes the current directory and cds to the new top */
-                char* nullable cd_to = idx == 0 && l.len > 1 ? xstrdup(l.v[1]) : NULL;
-                free(l.v[idx]);
-                memmove(l.v + idx, l.v + idx + 1,
-                        (l.len - idx - 1) * sizeof(char*));
+                char* nullable cd_to = at == 0 && l.len > 1 ? xstrdup(l.v[1]) : NULL;
+                free(l.v[at]);
+                memmove(l.v + at, l.v + at + 1, (l.len - at - 1) * sizeof(char*));
                 l.len--;
                 if (cd_to) {
                         char* nullable args[2] = {(char*)"popd", cd_to};
@@ -4450,25 +4447,43 @@ int bi_disown(shell* nonnull sh, int argc, char* nullable* nonnull argv)
         return status;
 }
 
-int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
+/* Parse bg/fg options: only `--' is accepted.
+ *
+ * bash's bg/fg builtins (builtins/jobs.def) take job specs and reject every
+ * option letter through internal_getopt; `--' ends option parsing and is
+ * consumed.  Returns the index of the first operand, or -1 after printing
+ * the builtin's invalid-option diagnostic (WHO names the builtin, USAGE is
+ * the tail of the `usage:' line).
+ *
+ * Resources: pure reader over argv; no allocation. */
+static int jobcmd_options(int argc, char* nullable* nonnull argv, const char* nonnull who,
+                          const char* nonnull usage)
 {
-        if (!sh->sess.job_control) {
-                warnx_("bg: no job control");
-                return 1;
-        }
         int i = 1;
         for (; i < argc; i++) {
-                char* nonnull a = argv[i];
+                const char* nonnull a = argv[i];
                 if (a[0] != '-' || !a[1])
                         break;
                 if (!strcmp(a, "--")) {
                         i++;
                         break;
                 }
-                warnx_("bg: -%c: invalid option", a[1]);
-                fputs("bg: usage: bg [job_spec ...]\n", stderr);
-                return 2;
+                warnx_("%s: -%c: invalid option", who, a[1]);
+                fprintf(stderr, "%s: usage: %s\n", who, usage);
+                return -1;
         }
+        return i;
+}
+
+int bi_bg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
+{
+        if (!sh->sess.job_control) {
+                warnx_("bg: no job control");
+                return 1;
+        }
+        int i = jobcmd_options(argc, argv, "bg", "bg [job_spec ...]");
+        if (i < 0)
+                return 2;
         sh_job_poll(sh);
         int status = 0;
         int count = argc - i;
@@ -4507,19 +4522,9 @@ int bi_fg(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                 warnx_("fg: no job control");
                 return 1;
         }
-        int i = 1;
-        for (; i < argc; i++) {
-                char* nonnull a = argv[i];
-                if (a[0] != '-' || !a[1])
-                        break;
-                if (!strcmp(a, "--")) {
-                        i++;
-                        break;
-                }
-                warnx_("fg: -%c: invalid option", a[1]);
-                fputs("fg: usage: fg [job_spec]\n", stderr);
+        int i = jobcmd_options(argc, argv, "fg", "fg [job_spec]");
+        if (i < 0)
                 return 2;
-        }
         sh_job_poll(sh);
         const char* nullable spec = i < argc && strcmp(argv[i], "&") ? argv[i] : NULL;
         job* nullable j = spec ? sh_job_by_spec(sh, spec) : sh->js.current;
@@ -4660,6 +4665,19 @@ static const char* nullable help_find(const char* nonnull name)
         return NULL;
 }
 
+/* Print a help body with bash help's four-space indent, line by line. */
+static void help_print_body(const char* nonnull text)
+{
+        for (const char* nonnull p = text; *p;) {
+                const char* nullable e = strchr(p, '\n');
+                size_t len = e ? (size_t)(e - p) : strlen(p);
+                printf("    %.*s\n", (int)len, p);
+                if (!e)
+                        break;
+                p = e + 1;
+        }
+}
+
 static void help_print_topic(const char* nonnull name, int sflag, int dflag, int mflag)
 {
         const char* nullable doc = help_find(name);
@@ -4678,14 +4696,7 @@ static void help_print_topic(const char* nonnull name, int sflag, int dflag, int
                 printf("NAME\n    %s - %.*s\n\n", name, (int)ll, longdoc);
                 printf("SYNOPSIS\n    %.*s\n\n", (int)sl, doc);
                 printf("DESCRIPTION\n");
-                for (const char* nonnull p = longdoc; *p;) {
-                        const char* nullable e = strchr(p, '\n');
-                        size_t len = e ? (size_t)(e - p) : strlen(p);
-                        printf("    %.*s\n", (int)len, p);
-                        if (!e)
-                                break;
-                        p = e + 1;
-                }
+                help_print_body(longdoc);
                 printf("\nSEE ALSO\n    bash(1)\n\n");
                 printf("IMPLEMENTATION\n    evil shell\n");
                 return;
@@ -4693,14 +4704,7 @@ static void help_print_topic(const char* nonnull name, int sflag, int dflag, int
         printf("%s: %.*s\n", name, (int)sl, doc);
         if (sflag)
                 return;
-        for (const char* nonnull p = longdoc; *p;) {
-                const char* nullable e = strchr(p, '\n');
-                size_t len = e ? (size_t)(e - p) : strlen(p);
-                printf("    %.*s\n", (int)len, p);
-                if (!e)
-                        break;
-                p = e + 1;
-        }
+        help_print_body(longdoc);
 }
 
 int bi_help(shell* nonnull sh, int argc, char* nullable* nonnull argv)
