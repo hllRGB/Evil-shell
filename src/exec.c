@@ -5212,6 +5212,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                         /* parse-time extglob: a later shopt only affects
                          * input parsed afterwards (bash) */
                         parser_init_at(&q, a, text + pos, len - pos, line, sh->shopts.extglob, &subs);
+                        q.posix = sh->opts.posix;
                         parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                         q.nest_max = nest_limit(sh);
                         sh->ps.nest_max = q.nest_max;
@@ -5261,6 +5262,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 parser p;
                 sub_table subs = {0};
                 parser_init_at(&p, a, text, strlen(text), line_base, sh->shopts.extglob, &subs);
+                p.posix = sh->opts.posix;
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.nest_max = nest_limit(sh);
                 sh->ps.nest_max = p.nest_max;
@@ -5387,6 +5389,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         volatile size_t used_last = 0;
         if (setjmp(f.jb) == 0) {
                 parser_init_pi(&q, a, pi, *pos, *line, sh->shopts.extglob, &subs);
+                q.posix = sh->opts.posix;
                 parser_enable_alias(&q, sh->shopts.expand_aliases, sh_alias_lookup);
                 q.nest_max = nest_limit(sh);
                 sh->ps.nest_max = q.nest_max;
@@ -6770,6 +6773,7 @@ static int import_env_function(shell* nonnull sh, const char* nonnull fn,
         parser_init_at(&p, &a, text, strlen(text), 1, sh->shopts.extglob, &subs);
         parser_enable_alias(&p, 0, NULL);
         p.nest_max = sh->ps.nest_max;
+        p.posix = sh->opts.posix;
         p.braceexpand = sh->opts.braceexpand;
         p.shell_braceexpand = sh->opts.braceexpand;
         command* nullable c = parse_script(&p);

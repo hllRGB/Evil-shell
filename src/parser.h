@@ -268,6 +268,7 @@ typedef struct parser {
         int nest_max;                  /* EVIL_NEST_MAX, default 5000 */
         int subst_term;                /* close char of the enclosing $( )/${ ; } (0 = none) */
         int input_may_grow;            /* caller may supply more input at the end (interactive probe) */
+        int posix;                     /* posix mode: reserved words take precedence over aliases */
         token_mask lexer_mask;         /* tokens the caller accepts */
         token_mask term_mask;          /* tokens that end the current construct */
         sub_table* nullable subs;      /* shared, owned by the outermost parse */

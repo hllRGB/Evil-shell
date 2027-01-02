@@ -3473,6 +3473,16 @@ int bi_let(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 
 /* ================= alias ================= */
 
+/* bash valid_alias_name: everything except shell metacharacters, quote/$/`
+ * characters and '/' */
+static int alias_name_ok(const char* nonnull s)
+{
+        for (; *s; s++)
+                if (strchr(" \t\n;&()<>'\"\\$`/", *s))
+                        return 0;
+        return 1;
+}
+
 int bi_alias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
         (void)sh;
@@ -3506,6 +3516,12 @@ int bi_alias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 char* nonnull name = xstrndup(argv[i], (size_t)(eq - argv[i]));
+                if (!alias_name_ok(name)) {
+                        warnx_("`%s': invalid alias name", name);
+                        free(name);
+                        status = 1;
+                        continue;
+                }
                 alias_entry* nullable a;
                 for (a = g_aliases; a; a = a->next)
                         if (!strcmp(a->name, name))

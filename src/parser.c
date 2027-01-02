@@ -1054,9 +1054,15 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         lx->hd.strip = 0;
                         return tok; /* a heredoc delimiter is never a keyword */
                 }
-                if (lx->alias_check &&
-                    lx->alias_check(lx->owner, start, start + wlen, tok.quoted))
-                        continue; /* input rewritten: restart at the same spot */
+                if (lx->alias_check) {
+                        /* posix: reserved words win over aliases */
+                        parser* nullable o = lx->owner;
+                        int kw_first = o && o->posix && !tok.quoted &&
+                                       keyword_classify(tok.text, TOK_KEYWORDS) != TOK_NONE;
+                        if (!kw_first &&
+                            lx->alias_check(lx->owner, start, start + wlen, tok.quoted))
+                                continue; /* input rewritten: restart at the same spot */
+                }
                 if (!tok.quoted && (accept & TOK_KEYWORDS)) {
                         token_type kt = keyword_classify(tok.text, accept);
                         if (kt != TOK_NONE) {
@@ -4431,6 +4437,7 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         p->al.lookup = parent->al.lookup;
         p->lx.alias_check = parent->lx.alias_check;
         p->subst_term = parent->subst_term;
+        p->posix = parent->posix;
         parser_inherit_nest(p, parent);
         next_token(p);
 }

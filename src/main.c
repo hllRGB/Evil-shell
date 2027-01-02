@@ -88,6 +88,7 @@ static int repl(shell* nonnull sh)
                 parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopts.extglob, NULL);
                 p.no_error_output = 1; /* completeness probe */
                 p.input_may_grow = 1;  /* the REPL can read another line */
+                p.posix = sh->opts.posix;
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;
                 p.shell_braceexpand = sh->opts.braceexpand;
@@ -496,8 +497,10 @@ int main(int argc, char* nullable* nonnull argv)
         if (interactive) {
                 setopt_set_by_name(&sh, "history", 1);
                 setopt_set_by_name(&sh, "histexpand", 1);
-                sh.shopts.expand_aliases = 1;
         }
+        /* bash: posix non-interactive shells also expand aliases */
+        if (interactive || sh.opts.posix)
+                sh.shopts.expand_aliases = 1;
         if (!interactive) {
                 var_remove(sh.globals, "PS1");
                 var_remove(sh.globals, "PS2");
