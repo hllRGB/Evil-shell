@@ -3981,10 +3981,14 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                                 if (colon < 0) {
                                         sl->off = arena_strndup(p->a, arg, arglen);
                                         sl->len = NULL;
+                                        sl->ir_off = compile_word(p, sl->off, strlen(sl->off), WCF_ARITH);
+                                        sl->ir_len = NULL;
                                 } else {
                                         sl->off = arena_strndup(p->a, arg, (size_t)colon - ai);
                                         sl->len = arena_strndup(p->a, text + colon + 1,
                                                                 inner_len - (size_t)colon - 1);
+                                        sl->ir_off = compile_word(p, sl->off, strlen(sl->off), WCF_ARITH);
+                                        sl->ir_len = compile_word(p, sl->len, strlen(sl->len), WCF_ARITH);
                                 }
                                 part->u.param.u.slice = sl;
                         } else if (op[0] == '/') {

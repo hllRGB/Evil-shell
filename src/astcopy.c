@@ -96,6 +96,8 @@ static word_part* nullable copy_word_part(const word_part* nullable p)
                                 param_slice* nonnull s = xmalloc(sizeof(*s));
                                 s->off = xstrdup(src->u.slice->off);
                                 s->len = copy_str(src->u.slice->len);
+                                s->ir_off = copy_word(src->u.slice->ir_off);
+                                s->ir_len = copy_word(src->u.slice->ir_len);
                                 dst->u.slice = s;
                         }
                         break;
@@ -143,6 +145,8 @@ static void free_word_part(word_part* nullable p)
                         } else if (p->u.param.op == POP_SLICE) {
                                 free(p->u.param.u.slice->off);
                                 free(p->u.param.u.slice->len);
+                                free_word(p->u.param.u.slice->ir_off);
+                                free_word(p->u.param.u.slice->ir_len);
                                 free(p->u.param.u.slice);
                         }
                         break;

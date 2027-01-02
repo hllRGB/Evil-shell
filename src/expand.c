@@ -1771,10 +1771,15 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
 
         if (op == POP_SLICE) {
                 /* substring: offset[:length] */
-                const char* nonnull offtxt = pp->u.slice->off;
-                const char* nullable lentxt = pp->u.slice->len;
+                const param_slice* nonnull sl = pp->u.slice;
+                const char* nonnull offtxt = sl->off;
+                const char* nullable lentxt = sl->len;
                 int err = 0;
-                char* nullable offexp = expand_text_needs_pass(offtxt) ? expand_arith_string(sh, offtxt) : NULL;
+                char* nullable offexp = NULL;
+                if (sl->ir_off)
+                        offexp = expand_word_to_string_ir_ex(sh, sl->ir_off, 1);
+                else if (expand_text_needs_pass(offtxt))
+                        offexp = expand_arith_string(sh, offtxt);
                 intmax_t off = arith_eval(sh, offexp ? offexp : offtxt, &err);
                 free(offexp);
                 if (err)
@@ -1782,8 +1787,11 @@ static void apply_ops(expctx* nonnull e, pref* nonnull r, const param* nonnull p
                 intmax_t llen = -1;
                 int has_len = 0;
                 if (lentxt) {
-                        char* nullable lenexp =
-                            expand_text_needs_pass(lentxt) ? expand_arith_string(sh, lentxt) : NULL;
+                        char* nullable lenexp = NULL;
+                        if (sl->ir_len)
+                                lenexp = expand_word_to_string_ir_ex(sh, sl->ir_len, 1);
+                        else if (expand_text_needs_pass(lentxt))
+                                lenexp = expand_arith_string(sh, lentxt);
                         llen = arith_eval(sh, lenexp ? lenexp : lentxt, &err);
                         free(lenexp);
                         has_len = 1;

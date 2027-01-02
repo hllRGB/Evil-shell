@@ -63,6 +63,8 @@ typedef struct param_subst {
 typedef struct param_slice {
         char* nonnull off;
         char* nullable len;
+        struct word* nullable ir_off; /* parse-time arithmetic IR (WCF_ARITH) */
+        struct word* nullable ir_len;
 } param_slice;
 
 typedef struct param {
