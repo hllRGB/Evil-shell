@@ -2625,15 +2625,9 @@ static command* nonnull parse_command_impl(parser* nonnull p)
                 p->term_mask = 0;
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && !span_has(w, p->tok.end - p->tok.start, '=')) {
-                        /* bash accepts any WORD token as a function name */
-                        int ok = *w != '\0';
-                        for (const char* nonnull q = w; ok && *q; q++) {
-                                unsigned char ch = (unsigned char)*q;
-                                if (ch <= ' ' || ch == 0x7f ||
-                                    strchr("'\"\\$`;|&<>()[", ch))
-                                        ok = 0;
-                        }
-                        if (ok) {
+                        /* bash accepts any WORD token as a function name; the
+                         * identifier check happens when the function is defined */
+                        if (*w != '\0') {
                                 size_t fstart = p->tok.start;
                                 command* nonnull c = new_cmd(p, CMD_FUNCTION);
                                 c->u.func.name = arena_strdup(p->a, w);

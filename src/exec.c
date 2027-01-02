@@ -2255,9 +2255,32 @@ static void func_body_unref(func_body* nonnull fb)
 
 static unsigned next_func_id = 1;
 
+/* bash valid_function_word: default mode allows almost any unquoted word
+ * without `$' (or a process-substitution word); posix mode additionally
+ * requires a shell identifier. */
+static int func_name_ok(shell* nonnull sh, const char* nonnull name)
+{
+        if (!*name)
+                return 0;
+        if (sh->opts.posix)
+                return sh_is_valid_name(name);
+        if (strstr(name, "$") || strstr(name, "<(") || strstr(name, ">("))
+                return 0;
+        for (const char* nonnull p = name; *p; p++) {
+                unsigned char c = (unsigned char)*p;
+                if (c <= ' ' || c == 0x7f || strchr("'\"\\;|&<>()", c))
+                        return 0;
+        }
+        return 1;
+}
+
 static int define_function(shell* nonnull sh, const char* nonnull name, command* nonnull body, redirect* nullable redirs,
                            const char* nullable src_text, const char* nullable body_text, int line)
 {
+        if (!func_name_ok(sh, name)) {
+                warnx_("`%s': not a valid identifier", name);
+                return 1;
+        }
         func_entry* nullable f = sh_find_function(sh, name);
         if (f && (f->attrs & V_READONLY)) {
                 warnx_("%s: readonly function", name);
