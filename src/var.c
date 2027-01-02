@@ -3,6 +3,10 @@
 
 #include "exec.h"
 
+/* BASH_ALIASES special associative array <-> alias table */
+extern int g_alias_syncing;
+extern int sh_alias_define(const char* nonnull name, const char* nonnull val);
+
 #define SCOPE_BUCKETS 64
 #define VC_N 64
 
@@ -943,6 +947,10 @@ static void var_clear_scalar_storage(var* nonnull v)
 
 void var_assoc_set(var* nonnull v, const char* nonnull key, const char* nonnull val)
 {
+        if (!g_alias_syncing && !strcmp(v->name, "BASH_ALIASES")) {
+                if (sh_alias_define(key, val) != 0)
+                        return; /* invalid alias name: reject the assignment */
+        }
         v->assigned = 1;
         if (!(v->attrs & V_ASSOC)) {
                 /* convert to assoc: drop scalar/array contents */

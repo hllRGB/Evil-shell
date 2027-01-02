@@ -35,6 +35,9 @@ void sh_dirstack_sync(shell* nonnull sh);
 
 /* read-only alias table lookup for the parser */
 const char* nullable sh_alias_lookup(const char* nonnull name);
+/* BASH_ALIASES special associative array <-> alias table */
+void sh_alias_sync(shell* nonnull sh);
+int sh_alias_define(const char* nonnull name, const char* nonnull val);
 
 /* getopts internal state, saved around function calls with local OPTIND */
 getopts_state sh_getopts_save(const shell* nonnull sh);

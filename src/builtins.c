@@ -3483,9 +3483,47 @@ static int alias_name_ok(const char* nonnull s)
         return 1;
 }
 
+/* set while refreshing the BASH_ALIASES shadow array, so writes back from
+ * var_assoc_set do not recurse into the alias table */
+int g_alias_syncing;
+
+/* define (or overwrite) one alias after validating its name; 0 on success */
+int sh_alias_define(const char* nonnull name, const char* nonnull val)
+{
+        if (!alias_name_ok(name)) {
+                warnx_("`%s': invalid alias name", name);
+                return 1;
+        }
+        alias_entry* nullable a;
+        for (a = g_aliases; a; a = a->next)
+                if (!strcmp(a->name, name))
+                        break;
+        if (!a) {
+                a = xcalloc(1, sizeof(*a));
+                a->name = xstrdup(name);
+                a->next = g_aliases;
+                g_aliases = a;
+        }
+        free(a->value);
+        a->value = xstrdup(val);
+        return 0;
+}
+
+/* keep the BASH_ALIASES associative array in sync with the alias table */
+void sh_alias_sync(shell* nonnull sh)
+{
+        var* nonnull v = var_set(sh->scope, "BASH_ALIASES");
+        g_alias_syncing = 1;
+        var_assoc_clear(v);
+        v->attrs |= V_ASSOC;
+        v->assigned = 1; /* empty BASH_ALIASES prints as =() (bash) */
+        for (alias_entry* nullable a = g_aliases; a; a = a->next)
+                var_assoc_set(v, a->name, a->value);
+        g_alias_syncing = 0;
+}
+
 int bi_alias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        (void)sh;
         int argi = 1;
         if (argi < argc && (!strcmp(argv[argi], "--") || !strcmp(argv[argi], "-p")))
                 argi++;
@@ -3516,33 +3554,15 @@ int bi_alias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         continue;
                 }
                 char* nonnull name = xstrndup(argv[i], (size_t)(eq - argv[i]));
-                if (!alias_name_ok(name)) {
-                        warnx_("`%s': invalid alias name", name);
-                        free(name);
-                        status = 1;
-                        continue;
-                }
-                alias_entry* nullable a;
-                for (a = g_aliases; a; a = a->next)
-                        if (!strcmp(a->name, name))
-                                break;
-                if (!a) {
-                        a = xcalloc(1, sizeof(*a));
-                        a->name = name;
-                        a->next = g_aliases;
-                        g_aliases = a;
-                } else {
-                        free(name);
-                }
-                free(a->value);
-                a->value = xstrdup(eq + 1);
+                status |= sh_alias_define(name, eq + 1);
+                free(name);
         }
+        sh_alias_sync(sh);
         return status;
 }
 
 int bi_unalias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
 {
-        (void)sh;
         int argi = 1;
         if (argi < argc && !strcmp(argv[argi], "--"))
                 argi++;
@@ -3554,6 +3574,7 @@ int bi_unalias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         free(g_aliases);
                         g_aliases = n;
                 }
+                sh_alias_sync(sh);
                 return 0;
         }
         if (argi >= argc) {
@@ -3581,6 +3602,7 @@ int bi_unalias(shell* nonnull sh, int argc, char* nullable* nonnull argv)
                         status = 1;
                 }
         }
+        sh_alias_sync(sh);
         return status;
 }
 

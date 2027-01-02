@@ -905,6 +905,10 @@ static int decl_p_names(shell* nonnull sh, int argc, char* nullable* nonnull arg
 
 static int unset_element(shell* nonnull sh, var* nonnull v, const char* nonnull sub)
 {
+        /* BASH_ALIASES is a view of the alias table: bash ignores unset of
+         * its elements */
+        if (!strcmp(v->name, "BASH_ALIASES"))
+                return 0;
         if (!(v->attrs & V_ASSOC) && (!strcmp(sub, "@") || !strcmp(sub, "*"))) {
                 /* bash: unset a[@] empties the whole indexed array */
                 var_array_clear(v);

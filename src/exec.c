@@ -7033,6 +7033,8 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 var_array_set(v, 4, "evilshell");
                 var_array_set(v, 5, "x86_64-pc-linux-gnu");
         }
+        /* BASH_ALIASES: special associative view of the alias table */
+        sh_alias_sync(sh);
 }
 
 char* nonnull sh_command_to_text(const command* nullable c)
