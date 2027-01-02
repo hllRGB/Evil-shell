@@ -5165,6 +5165,9 @@ static command* nullable parse_one_catch(parser* nonnull q)
 {
         if (setjmp(q->jb) == 0)
                 return parse_one(q);
+        /* the longjmp skipped the depth guards of the aborted frames */
+        q->depth = 0;
+        q->word_depth = 0;
         return NULL;
 }
 

@@ -25,6 +25,37 @@
 
 static const char* nonnull lx_text(lexer* nonnull lx);
 
+static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t,
+                                const char* nonnull fmt, ...) PRINTF_FMT(3, 4);
+
+/* nesting budget (P6): every parse_xxx/lexer entry takes one level when it is
+ * entered and gives it back on every return (the cleanup attribute runs on
+ * normal returns; longjmp unwinds are repaired by the catch sites). */
+typedef struct nest_guard {
+        parser* nullable p;
+} nest_guard;
+
+static void nest_guard_done(nest_guard* nonnull g)
+{
+        if (g->p)
+                g->p->depth--;
+}
+
+static nest_guard nest_guard_enter(parser* nullable p)
+{
+        if (!p)
+                return (nest_guard){NULL};
+        if (p->depth >= p->nest_max) {
+                p->err.kind = PERR_NESTING;
+                perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", p->nest_max);
+        }
+        p->depth++;
+        return (nest_guard){p};
+}
+
+#define NEST_SCOPE(p) \
+        __attribute__((cleanup(nest_guard_done))) nest_guard nest_guard_ = nest_guard_enter(p)
+
 static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n);
 
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags);
@@ -543,6 +574,7 @@ static const char* nonnull p_text(parser* nonnull p)
 /* ask the input for more text; returns 1 if the slice grew */
 static int lexer_fetch(lexer* nonnull lx)
 {
+        NEST_SCOPE(lx->owner);
         parse_input* nonnull pi = lx->src;
         if (!pi->fetch)
                 return 0;
@@ -717,6 +749,7 @@ static void read_heredocs(lexer* nonnull lx)
 
 static char* nullable lexer_pop_heredoc(lexer* nonnull lx)
 {
+        NEST_SCOPE(lx->owner);
         if (lx->hd.taken >= lx->hd.bn)
                 return NULL;
         return lx->hd.bodies[lx->hd.taken++];
@@ -738,6 +771,7 @@ static token make_token(lexer* nonnull lx, token_type t, size_t start, size_t en
 
 static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask)
 {
+        NEST_SCOPE(lx->owner);
         token_mask accept = lexer_mask | term_mask;
         /* nothing was read yet: fetch before giving up */
         if (!lx->src->s) {
@@ -976,6 +1010,7 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
 
 static token lexer_next(lexer* nonnull lx, token_mask lexer_mask, token_mask term_mask)
 {
+        NEST_SCOPE(lx->owner);
         token t = lexer_next_impl(lx, lexer_mask, term_mask);
         lx->last_tok = t.type;
         return t;
@@ -1609,6 +1644,7 @@ static int is_redirect_tok(token_type t)
 
 static redirect* nonnull parse_redirect(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         int fd = -1;
         if (p->tok.type == TOK_IO_NUMBER) {
                 intmax_t fdv = 0;
@@ -1701,6 +1737,7 @@ static redirect* nonnull parse_redirect(parser* nonnull p)
 
 static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 {
+        NEST_SCOPE(p);
         redirect* nullable* nonnull tail = &c->redirs;
         int save_redir_list = p->al.redir_list;
         p->al.redir_list = 0; /* trailing redirects do not start a command */
@@ -1754,6 +1791,7 @@ static size_t dparen_end(parser* nonnull p, size_t i)
 
 static command* nonnull parse_arith_cmd(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         /* current tok is first '(', peek is second '(' adjacent */
         token t2 = peek_token(p);
         size_t start = t2.end;
@@ -1785,6 +1823,7 @@ static int null_list(const command* nullable c)
 
 static command* nonnull parse_subshell(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         advance(p); /* ( */
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
@@ -1814,6 +1853,7 @@ static command* nonnull parse_subshell(parser* nonnull p)
 
 static command* nonnull parse_group(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         term_open(p, TOK_RBRACE);
@@ -1835,6 +1875,7 @@ static command* nonnull parse_group(parser* nonnull p)
 
 static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
 {
+        NEST_SCOPE(p);
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         term_open(p, TOK_THEN);
@@ -1868,12 +1909,11 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
         if (term_is(p, "elif")) {
                 /* the redirects after the shared fi belong to the whole if,
                  * so only the outermost call takes them */
-                if (p->depth >= p->nest_max || p->depth >= 512) {
+                int lim = p->nest_max < 512 ? p->nest_max : 512;
+                if (p->depth >= lim) {
                         p->err.kind = PERR_NESTING;
-                        perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded",
-                                   p->nest_max < 512 ? p->nest_max : 512);
+                        perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", lim);
                 }
-                p->depth++;
                 if (p->tok.type == TOK_EOF) {
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
@@ -1882,7 +1922,6 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
                 } else {
                         c->u.if_cmd.else_part = parse_if_impl(p, 0, 0);
                 }
-                p->depth--;
                 if (top)
                         parse_trailing_redirects(p, c);
                 p->lexer_mask = save_lex;
@@ -1907,11 +1946,13 @@ static command* nonnull parse_if_impl(parser* nonnull p, int top, int after_kw)
 
 static command* nonnull parse_if(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         return parse_if_impl(p, 1, 0);
 }
 
 static command* nonnull parse_loop(parser* nonnull p, int until)
 {
+        NEST_SCOPE(p);
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         term_open(p, TOK_DO);
@@ -1943,6 +1984,7 @@ static command* nonnull parse_loop(parser* nonnull p, int until)
 
 static word_list* nullable parse_word_items(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         word_list *nullable head = NULL, *nullable *nonnull tail = &head;
         while (p->tok.type == TOK_WORD) {
                 append_braced_words(p, &tail, p->tok.text, p->tok.subs, p->tok.nsubs,
@@ -1954,6 +1996,7 @@ static word_list* nullable parse_word_items(parser* nonnull p)
 
 static command* nullable parse_loop_body(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         if (p->tok.type == TOK_SEMI)
                 advance(p);
         skip_newlines(p);
@@ -1989,6 +2032,7 @@ static command* nullable parse_loop_body(parser* nonnull p)
 
 static command* nonnull parse_for(parser* nonnull p, int is_select)
 {
+        NEST_SCOPE(p);
         /* the loop variable and the in-list are pure word positions */
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
@@ -2095,6 +2139,7 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
 
 static word_list* nullable parse_case_patterns(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         p->lexer_mask = TOK_WORD | TOK_LPAREN | TOK_PIPE | TOK_RPAREN | TOK_NEWLINE;
@@ -2136,6 +2181,7 @@ static word_list* nullable parse_case_patterns(parser* nonnull p)
 
 static command* nonnull parse_case(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         /* the subject is a pure word position */
         token_mask subj_lex = p->lexer_mask;
         token_mask subj_term = p->term_mask;
@@ -2219,9 +2265,12 @@ static void cond_report(parser* nonnull p, size_t start, size_t at)
 
 static command* nonnull parse_cond(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         /* current tok is COND_START; the cond sub-parser reads the raw
          * input directly and stops at the matching ]] */
         size_t start = p->tok.end;
+        int save_depth = p->depth;
+        int save_word_depth = p->word_depth;
         const char* nullable next = NULL;
         const char* nullable err = NULL;
         cond_node* nullable expr = NULL;
@@ -2252,6 +2301,8 @@ static command* nonnull parse_cond(parser* nonnull p)
                         jumped = 1;
                 }
                 if (jumped) {
+                        p->depth = save_depth;
+                        p->word_depth = save_word_depth;
                         if (p->err.severity != PSEV_INCOMPLETE)
                                 longjmp(*p->jb_cur, 1);
                         arena_restore(p->a, cp); /* before the fetch */
@@ -2313,6 +2364,7 @@ static char* nonnull capture_span(parser* nonnull p, size_t start, size_t end)
 
 static command* nonnull parse_function_keyword(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         size_t fstart = p->tok.start;
         token_mask name_lex = p->lexer_mask;
         token_mask name_term = p->term_mask;
@@ -2352,6 +2404,7 @@ static command* nonnull parse_function_keyword(parser* nonnull p)
 
 static command* nonnull parse_coproc(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         advance(p); /* coproc */
         skip_newlines(p);
         char* nullable name = NULL;
@@ -2372,6 +2425,7 @@ static command* nonnull parse_coproc(parser* nonnull p)
 
 static command* nonnull parse_time(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         advance(p); /* time */
         int posix = 0;
         int time_opt = 0;
@@ -2407,20 +2461,15 @@ static command* nonnull parse_time(parser* nonnull p)
 
 static command* nonnull parse_command(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         if (p->tok.type == TOK_LEX_ERROR)
                 perror_tok(p, &p->tok, "syntax error near unexpected end of file");
-        if (p->depth >= p->nest_max) {
-                p->err.kind = PERR_NESTING;
-                perror_tok(p, &p->tok, "maximum nesting level (%d) exceeded", p->nest_max);
-        }
-        p->depth++;
-        command* nonnull c = parse_command_impl(p);
-        p->depth--;
-        return c;
+        return parse_command_impl(p);
 }
 
 static command* nonnull parse_command_impl(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         switch (p->tok.type) {
         case TOK_EOF:
                 perror_tok(p, &p->tok, "unexpected end of file");
@@ -2531,6 +2580,7 @@ static command* nonnull parse_command_impl(parser* nonnull p)
 
 static command* nonnull parse_pipeline(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         int negate = 0, bangs = 0;
         while (p->tok.type == TOK_BANG) {
                 negate = !negate;
@@ -2588,6 +2638,7 @@ static command* nonnull parse_pipeline(parser* nonnull p)
 
 static command* nonnull parse_and_or(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         command* nonnull c = parse_pipeline(p);
         if (p->tok.type != TOK_AND_AND && p->tok.type != TOK_OR_OR)
                 return c; /* one command: no temporary arrays */
@@ -2616,6 +2667,7 @@ static command* nonnull parse_and_or(parser* nonnull p)
 
 static command* nullable parse_list_ex(parser* nonnull p, const stopset* nullable stop, int one_line)
 {
+        NEST_SCOPE(p);
         skip_newlines(p);
         if (at_stop(p, stop))
                 return NULL;
@@ -2690,6 +2742,7 @@ static command* nullable parse_list_ex(parser* nonnull p, const stopset* nullabl
 
 static command* nullable parse_list(parser* nonnull p, const stopset* nullable stop)
 {
+        NEST_SCOPE(p);
         return parse_list_ex(p, stop, 0);
 }
 
@@ -2776,6 +2829,7 @@ static void append_braced_words(parser* nonnull p, word_list * nullable * nonnul
 
 static elem* nonnull parse_array_assign(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         token_mask save_lex = p->lexer_mask;
         parse_error_kind save_kind = p->err.kind;
         p->err.kind = PERR_ARRAY_ASSIGN;
@@ -2844,6 +2898,7 @@ static int is_assign_builtin(const char* nonnull name)
 
 static command* nonnull parse_simple_command(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         /* termchar model: separators are not in lexer_mask, so the lexer
          * returns a boundary EOF spanning the terminator without consuming it */
         token_mask save_lex = p->lexer_mask;
@@ -3084,6 +3139,7 @@ int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t
  * incremental executor */
 command* nullable parse_one(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         command* nullable c = parse_list_ex(p, NULL, 1);
         /* the caller advances its own input by this many original bytes;
          * heredoc bodies were read past the current token */
@@ -3202,6 +3258,7 @@ static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
 static int parse_list_catch(parser* nonnull sp, const stopset* nullable ss,
                             command * nullable * nonnull out)
 {
+        NEST_SCOPE(sp);
         if (setjmp(sp->jb) == 0) {
                 *out = parse_list(sp, ss);
                 return 1;
@@ -3229,6 +3286,7 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
                               size_t inner_off, int script_mode, int funsub,
                               size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
 #if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
@@ -3292,6 +3350,7 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
 static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                          size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
         return parse_sub_ast_text(p, text, len, inner_off, script_mode, 0, close_out, ast_out);
 }
 
@@ -3299,6 +3358,7 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
 static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                                 size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
         return parse_sub_ast_text(p, text, len, inner_off, 0, 1, close_out, ast_out);
 }
 
@@ -3515,6 +3575,7 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
                                      int funsub, size_t* nonnull close_out,
                                      command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
 #if EVIL_ENABLE_DEBUG
         if (sub_debug())
                 sub_parse_n++;
@@ -3563,6 +3624,7 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
 static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
                               size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
         return parse_sub_ast_live_common(p, start, inner_off, 0, close_out, ast_out);
 }
 
@@ -3602,6 +3664,7 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
 static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
                                      size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
+        NEST_SCOPE(p);
         return parse_sub_ast_live_common(p, start, inner_off, 1, close_out, ast_out);
 }
 
@@ -4473,6 +4536,7 @@ word_list* nullable parser_parse_array_rhs(arena* nonnull a, const char* nonnull
 
 command* nullable parse_script(parser* nonnull p)
 {
+        NEST_SCOPE(p);
         if (setjmp(p->jb))
                 return NULL;
         command* nullable c = parse_list(p, NULL);
