@@ -27,6 +27,8 @@ static void check_nounset(expctx* nonnull e, const char* nonnull name, param_op 
                           pval* nonnull v, int at, int star);
 
 static void expand_parts(expctx* nonnull e, const word_part* nullable parts);
+static char* nonnull expand_word_to_string_ir_ex(shell* nonnull sh, const word* nullable w,
+                                                 int arith_protect);
 
 static void glob_field(shell* nonnull sh, arena* nullable a, xfield* nonnull f, strvec* nonnull out);
 
@@ -2354,16 +2356,20 @@ static void expand_param_part(expctx* nonnull e, const word_part* nonnull part)
 
 /* ================= dollar expansions ================= */
 
-static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_t len)
+static void expand_arith_part(expctx* nonnull e, const word_part* nonnull part)
 {
         shell* nonnull sh = e->sh;
-        char* nonnull raw = xstrndup(text, len);
         char* nonnull exp;
-        if (expand_text_needs_pass(raw)) {
-                exp = expand_arith_string(sh, raw);
-                free(raw);
+        if (part->u.arith.ir) {
+                exp = expand_word_to_string_ir_ex(sh, part->u.arith.ir, 1);
         } else {
-                exp = raw; /* nothing to expand: use as-is */
+                char* nonnull raw = xstrndup(part->u.arith.text, part->u.arith.len);
+                if (expand_text_needs_pass(raw)) {
+                        exp = expand_arith_string(sh, raw);
+                        free(raw);
+                } else {
+                        exp = raw; /* nothing to expand: use as-is */
+                }
         }
         int err = 0;
         intmax_t val = arith_eval(sh, exp, &err);
@@ -3242,7 +3248,7 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
                         expand_param_part(e, parts);
                         break;
                 case WE_ARITH:
-                        expand_arith_part(e, parts->u.arith.text, parts->u.arith.len);
+                        expand_arith_part(e, parts);
                         break;
                 case WE_CMDSUB: {
                         if (parts->nofork && e->sh->hooks.run_ast_capture) {

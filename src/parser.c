@@ -3747,6 +3747,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 word_part* nonnull part = cw_emit(c, WE_ARITH);
                 part->u.arith.len = (size_t)(close - s - 3);
                 part->u.arith.text = arena_strndup(p->a, s + 2, part->u.arith.len);
+                part->u.arith.ir = compile_word(p, s + 2, part->u.arith.len, WCF_ARITH);
                 return close;
         }
         if (n == '(') {
@@ -3760,6 +3761,7 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                         word_part* nonnull part = cw_emit(c, WE_ARITH);
                         part->u.arith.len = (size_t)(close - (s + 3));
                         part->u.arith.text = arena_strndup(p->a, s + 3, part->u.arith.len);
+                        part->u.arith.ir = compile_word(p, s + 3, part->u.arith.len, WCF_ARITH);
                         return close + 2;
                 }
                 size_t close = 0;

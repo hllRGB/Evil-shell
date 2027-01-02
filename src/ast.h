@@ -94,6 +94,7 @@ typedef struct word_part {
                 struct {
                         char* nonnull text; /* $((...)) inner text */
                         size_t len;
+                        struct word* nullable ir; /* parse-time word IR (WCF_ARITH) */
                 } arith;
                 struct {
                         struct command* nullable ast;

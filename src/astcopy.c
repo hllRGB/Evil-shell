@@ -102,6 +102,7 @@ static word_part* nullable copy_word_part(const word_part* nullable p)
                 }
                 case WE_ARITH:
                         d->u.arith.text = xstrndup(p->u.arith.text, p->u.arith.len);
+                        d->u.arith.ir = copy_word(p->u.arith.ir);
                         break;
                 case WE_CMDSUB:
                 case WE_BACKTICK:
@@ -147,6 +148,7 @@ static void free_word_part(word_part* nullable p)
                         break;
                 case WE_ARITH:
                         free(p->u.arith.text);
+                        free_word(p->u.arith.ir);
                         break;
                 case WE_CMDSUB:
                 case WE_BACKTICK:
