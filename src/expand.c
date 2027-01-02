@@ -144,6 +144,46 @@ static void xf_mark_quoted(xfields* nonnull x)
         x->v[x->len - 1].has_quoted = 1;
 }
 
+/* Q_ARITH protection set (design-intent P8 / bash expand_array_subscript):
+ * these eight characters in an expansion result get a backslash so they do
+ * not change arithmetic/subscript token boundaries. */
+#define Q_ARITH_SPECIAL "[]$`~\\'\""
+
+/* append an expansion result; under Q_ARITH copy any special char escaped */
+static void emit_res(expctx* nonnull e, const char* nullable s, int quoted)
+{
+        if (!s)
+                return;
+        if (!e->arith_protect) {
+                xf_puts(e->xf, s, quoted);
+                return;
+        }
+        strbuf b;
+        sb_init(&b);
+        for (const char* nonnull p = s; *p; p++) {
+                if (strchr(Q_ARITH_SPECIAL, *p))
+                        sb_putc(&b, '\\');
+                sb_putc(&b, *p);
+        }
+        xf_puts(e->xf, b.s ? b.s : "", quoted);
+        sb_free(&b);
+}
+
+/* escape one heap string with the Q_ARITH protection set (fast paths) */
+static char* nonnull q_arith_escape_dup(const char* nonnull s)
+{
+        if (!strpbrk(s, Q_ARITH_SPECIAL))
+                return xstrdup(s);
+        strbuf b;
+        sb_init(&b);
+        for (const char* nonnull p = s; *p; p++) {
+                if (strchr(Q_ARITH_SPECIAL, *p))
+                        sb_putc(&b, '\\');
+                sb_putc(&b, *p);
+        }
+        return sb_finish(&b);
+}
+
 static void xf_break(xfields* nonnull x)
 {
         xf_new_field(x);
@@ -1139,14 +1179,14 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
                         for (size_t i = 0; i < v->n; i++) {
                                 if (i > 0)
                                         xf_break(e->xf);
-                                xf_puts(e->xf, v->v[i], 0);
+                                emit_res(e, v->v[i], 0);
                         }
                         return;
                 }
                 /* join first, then let split_one() split the whole string */
                 char isep[2] = {ifs[0], 0};
                 char* nonnull j = join_vals(v->v, v->n, isep);
-                xf_puts(e->xf, j, 0);
+                emit_res(e, j, 0);
                 free(j);
                 return;
         }
@@ -1177,7 +1217,7 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
                                 xf_mark_quoted(e->xf);
                                 continue;
                         }
-                        xf_puts(e->xf, val, e->in_dq);
+                        emit_res(e, val, e->in_dq);
                         if (e->in_dq)
                                 xf_mark_quoted(e->xf);
                 }
@@ -1187,7 +1227,7 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
                 const char* nonnull ifs = shell_ifs(e->sh);
                 char isep[2] = {ifs[0], 0};
                 char* nonnull j = join_vals(v->v, v->n, isep);
-                xf_puts(e->xf, j, e->in_dq);
+                emit_res(e, j, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
                 free(j);
@@ -1195,7 +1235,7 @@ static void append_pval(expctx* nonnull e, pval* nonnull v, int at, int star)
         }
         if (v->n == 1) {
                 /* common scalar case: no join copy */
-                xf_puts(e->xf, v->v[0], e->in_dq);
+                emit_res(e, v->v[0], e->in_dq);
         } else {
                 char* nonnull j = join_vals(v->v, v->n, "");
                 xf_puts(e->xf, j, e->in_dq);
@@ -2249,7 +2289,7 @@ static int expand_ref(expctx* nonnull e, pref* nonnull r, pval* nonnull v,
                 intmax_t num = (*at || *star) ? (intmax_t)v->n
                                               : (intmax_t)str_char_len(v->n ? v->v[0] : "");
                 itoa_buf(lbuf, num);
-                xf_puts(e->xf, lbuf, e->in_dq);
+                emit_res(e, lbuf, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
                 pval_free(v);
@@ -2284,7 +2324,7 @@ static void expand_param_part(expctx* nonnull e, const word_part* nonnull part)
         const char* nullable sub = pp->has_sub ? name + strlen(name) + 1 : NULL;
         const char* nullable sval = NULL;
         if (plain_scalar_lookup(e->sh, part, &sval)) {
-                xf_puts(e->xf, sval, e->in_dq);
+                emit_res(e, sval, e->in_dq);
                 if (e->in_dq)
                         xf_mark_quoted(e->xf);
                 return;
@@ -2338,7 +2378,7 @@ static void expand_arith_part(expctx* nonnull e, const char* nonnull text, size_
         free(exp);
         char sbuf[24];
         itoa_buf(sbuf, val);
-        xf_puts(e->xf, sbuf, e->in_dq);
+        emit_res(e, sbuf, e->in_dq);
         if (e->in_dq)
                 xf_mark_quoted(e->xf);
 }
@@ -3122,7 +3162,7 @@ static void expand_tilde_part(expctx* nonnull e, const char* nonnull text)
         }
         free(user);
         if (home)
-                xf_puts(e->xf, home, 1);
+                emit_res(e, home, 1);
         else
                 xf_puts(e->xf, text, 0);
 }
@@ -3181,7 +3221,7 @@ static void expand_cmdsub_ast(expctx* nonnull e, command* nullable ast)
          * command substitution's status as $? (bash) */
         if (e->sh->lc.subst >= 0)
                 e->sh->lc.status = e->sh->lc.subst;
-        xf_puts(e->xf, res, e->in_dq);
+        emit_res(e, res, e->in_dq);
         if (e->in_dq)
                 xf_mark_quoted(e->xf);
         free(res);
@@ -3213,7 +3253,7 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
                                  * the funsub's status as $? (bash) */
                                 if (!parts->valsub && e->sh->lc.subst >= 0)
                                         e->sh->lc.status = e->sh->lc.subst;
-                                xf_puts(e->xf, res ? res : "", e->in_dq);
+                                emit_res(e, res ? res : "", e->in_dq);
                                 if (e->in_dq)
                                         xf_mark_quoted(e->xf);
                                 free(res);
@@ -3230,7 +3270,7 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
                                 char* nonnull content = read_file_strip_newlines(path, &status);
                                 e->sh->lc.subst = status;
                                 e->sh->lc.status = status;
-                                xf_puts(e->xf, content, e->in_dq);
+                                emit_res(e, content, e->in_dq);
                                 if (e->in_dq)
                                         xf_mark_quoted(e->xf);
                                 free(content);
@@ -3269,11 +3309,11 @@ static void expand_parts(expctx* nonnull e, const word_part* nullable parts)
                         char buf[64];
                         snprintf(buf, sizeof(buf), "/dev/fd/%d",
                                  parts->u.procsub.direction ? fds[1] : fds[0]);
-                        xf_puts(e->xf, buf, 1);
+                        emit_res(e, buf, 1);
                         break;
                 }
                 case WE_ANSI_C:
-                        xf_puts(e->xf, parts->u.ansi_c.text, 1);
+                        emit_res(e, parts->u.ansi_c.text, 1);
                         break;
                 case WE_TILDE:
                         expand_tilde_part(e, parts->u.tilde.text);
@@ -3671,7 +3711,8 @@ void expand_word_ir(shell* nonnull sh, const word* nullable w, int flags, strvec
         arena_restore(&sh->ec.xf_arena, cp);
 }
 
-char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w)
+static char* nonnull expand_word_to_string_ir_ex(shell* nonnull sh, const word* nullable w,
+                                                 int arith_protect)
 {
         if (!w)
                 return xstrdup("");
@@ -3700,18 +3741,28 @@ char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w
                                 r = join_vals(v.v, v.n, "");
                         }
                         pval_free(&v);
+                        if (arith_protect) {
+                                char* nonnull esc = q_arith_escape_dup(r);
+                                free(r);
+                                r = esc;
+                        }
                         return r;
                 }
         }
         arena_checkpoint cp = arena_save(&sh->ec.xf_arena);
         xfields xf;
         xfs_init(&xf, &sh->ec.xf_arena);
-        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0};
+        expctx e = {.sh = sh, .xf = &xf, .in_dq = 0, .depth = 0, .arith_protect = arith_protect};
         expand_parts(&e, w->parts);
         char* nonnull r = join_vals_all(&xf);
         xf_free(&xf);
         arena_restore(&sh->ec.xf_arena, cp);
         return r;
+}
+
+char* nonnull expand_word_to_string_ir(shell* nonnull sh, const word* nullable w)
+{
+        return expand_word_to_string_ir_ex(sh, w, 0);
 }
 
 char* nonnull expand_pattern(shell* nonnull sh, const char* nonnull text, unsigned char* nonnull* nonnull qmask)
@@ -3822,7 +3873,7 @@ static char* nonnull expand_runtime_word(shell* nonnull sh, const char* nonnull 
                 sh_expand_error(sh, 1, "bad substitution: %s", text);
                 return xstrdup("");
         }
-        char* nonnull r = expand_word_to_string_ir(sh, w);
+        char* nonnull r = expand_word_to_string_ir_ex(sh, w, (flags & WCF_ARITH) != 0);
         if (owned)
                 arena_destroy(&local);
         return r;

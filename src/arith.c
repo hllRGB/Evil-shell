@@ -559,6 +559,16 @@ static aval a_primary(ap* nonnull a)
                 } else {
                         sub[0] = 0;
                 }
+                /* Q_ARITH escapes special chars from expansions with a backslash */
+                if (has_sub) {
+                        char* d = sub;
+                        for (char* p = sub; *p; p++) {
+                                if (*p == '\\' && p[1] && strchr("[]$`~\\'\"", p[1]))
+                                        p++;
+                                *d++ = *p;
+                        }
+                        *d = 0;
+                }
                 const char* nonnull name_span = a->t.name;
                 size_t name_span_len = a->t.name_len;
                 const char* nullable sub_span = a->t.sub;

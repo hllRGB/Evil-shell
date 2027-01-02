@@ -74,6 +74,7 @@ typedef struct expctx {
         int oparg;     /* expanding a ${x:-word} operand: literals may split */
         int split;     /* command word will undergo field splitting */
         int case_word; /* expanding the word of a case statement */
+        int arith_protect; /* Q_ARITH: protect expansion results for arithmetic/subscripts */
 } expctx;
 
 typedef struct {
