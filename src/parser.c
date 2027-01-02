@@ -862,10 +862,12 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                 token_type tt = TOK_NONE;
                 size_t oplen = 0;
                 unsigned char oc = (unsigned char)c;
+                /* the longest operator is recognized regardless of the masks;
+                 * accepted ones are consumed, anything the caller does not
+                 * accept becomes a boundary token: EOF over its span, unconsumed
+                 * (the caller re-reads it with its own masks) */
                 if (!procsub)
                         for (size_t i = op_lo[oc]; i < op_lo[oc] + op_cnt[oc]; i++) {
-                                if ((accept & (token_mask)ops[i].t) == 0u)
-                                        continue;
                                 size_t n = strlen(ops[i].op);
                                 if (lx->pos + n > lx->len)
                                         continue;
@@ -877,11 +879,8 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                                 break;
                         }
                 if (matched) {
-                        /* a terminator the caller did not ask for: report EOF
-                         * without consuming it (the caller skips it) */
-                        if ((term_mask & (token_mask)tt) &&
-                            (lexer_mask & (token_mask)tt) == 0u && (term_mask & TOK_EOF))
-                                return make_token(lx, TOK_EOF, start, start);
+                        if ((lexer_mask & (token_mask)tt) == 0u)
+                                return make_token(lx, TOK_EOF, start, start + oplen);
                         lx->pos += oplen;
                         if (tt == TOK_DLESS || tt == TOK_DLESSDASH) {
                                 lx->hd.expect = 1;
@@ -915,13 +914,9 @@ static token lexer_next_impl(lexer* nonnull lx, token_mask lexer_mask, token_mas
                         return make_token(lx, TOK_LEX_ERROR, start, start + wlen);
                 }
                 if (wlen == 0) {
-                        if (lexer_mask & TOK_WORD) {
-                                /* empty WORD: *end is the terminator */
-                                token tok = make_token(lx, TOK_WORD, start, start);
-                                tok.text = arena_strndup(lx->a, "", 0);
-                                return tok;
-                        }
-                        /* stray byte we don't understand: consume it */
+                        /* operators and boundaries were reported above; a zero
+                         * length scan can only be a stray byte: consume it so the
+                         * lexer always makes progress */
                         lx->pos++;
                         continue;
                 }
@@ -1251,14 +1246,6 @@ static void resolve_heredocs(parser* nonnull p)
         }
         if (had)
                 p->read_ahead = p->lx.pos; /* bodies were read past the newline */
-}
-
-/* the lexer reported a terminator as EOF without consuming it: skip it
- * and read the next token */
-static void consume_terminator(parser* nonnull p, size_t len)
-{
-        p->lx.pos += len;
-        next_token(p);
 }
 
 static void advance(parser* nonnull p)
@@ -1814,8 +1801,8 @@ static command* nonnull parse_subshell(parser* nonnull p)
                            tok_name(&p->tok));
         if (p->tok.type == TOK_RPAREN) {
                 advance(p); /* the ) was already consumed */
-        } else if (p->tok.type == TOK_EOF && p->lx.pos < p->lx.len) {
-                consume_terminator(p, 1); /* ) */
+        } else if (p->tok.type == TOK_EOF && p->tok.end > p->tok.start) {
+                term_consume(p); /* boundary EOF spanning the ) */
         } else {
                 perror_tok(p, &p->tok, "expected `)' but got %s", tok_name(&p->tok));
         }
@@ -2806,21 +2793,20 @@ static elem* nonnull parse_array_assign(parser* nonnull p)
         advance(p); /* ( */
         word_list *nullable vals = NULL, *nullable *nonnull tail = &vals;
         while (p->tok.type != TOK_RPAREN) {
-                if (p->tok.type == TOK_EOF)
+                if (p->tok.type == TOK_EOF && p->tok.end == p->tok.start)
                         perror_tok(p, &p->tok, "unexpected end of file in array assignment");
                 if (p->tok.type == TOK_NEWLINE) {
                         advance(p);
                         continue;
                 }
-                if (p->tok.type != TOK_WORD)
-                        perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
-                if (p->tok.start == p->tok.end) {
-                        /* empty WORD: the lexer stopped at a terminator it was
-                         * not asked to consume; advancing would not move */
-                        char term = p->tok.end < p->lx.len ? p_text(p)[p->tok.end] : '\0';
+                if (p->tok.type == TOK_EOF && p->tok.end > p->tok.start) {
+                        /* boundary token this array assignment does not accept */
+                        char term = p->tok.start < p->lx.len ? p_text(p)[p->tok.start] : '\0';
                         perror_tok(p, &p->tok, "syntax error near unexpected token `%c'",
                                    term ? term : ' ');
                 }
+                if (p->tok.type != TOK_WORD)
+                        perror_tok(p, &p->tok, "unexpected %s in array assignment", tok_name(&p->tok));
                 append_braced_words(p, &tail, p->tok.text, p->tok.subs, p->tok.nsubs,
                                     WCF_PROCSUB | WCF_TILDE);
                 advance(p);
@@ -2858,8 +2844,8 @@ static int is_assign_builtin(const char* nonnull name)
 
 static command* nonnull parse_simple_command(parser* nonnull p)
 {
-        /* termchar model: separators are not accepted tokens, so the lexer
-         * returns an empty WORD whose *end is the terminator */
+        /* termchar model: separators are not in lexer_mask, so the lexer
+         * returns a boundary EOF spanning the terminator without consuming it */
         token_mask save_lex = p->lexer_mask;
         token_mask save_term = p->term_mask;
         p->lexer_mask = TOK_WORD | TOK_IO_NUMBER | TOK_NEWLINE | TOK_LPAREN |
@@ -2886,13 +2872,6 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                 }
                 if (p->tok.type == TOK_WORD) {
                         token cur = p->tok;
-                        if (cur.start == cur.end) {
-                                /* empty WORD: *end is the terminator */
-                                if (p_text(p)[cur.end] == '(')
-                                        perror_tok(p, &p->tok,
-                                                   "syntax error near unexpected token `('");
-                                break;
-                        }
                         token pk = peek_token(p);
                         size_t curlen = cur.end - cur.start; /* == strlen(cur.text) */
                         if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}' &&
@@ -3027,8 +3006,8 @@ static command* nonnull parse_simple_command(parser* nonnull p)
         p->lexer_mask = save_lex;
         p->term_mask = save_term;
         p->al.redir_list = save_redir_list;
-        if (p->tok.type == TOK_WORD && p->tok.start == p->tok.end)
-                next_token(p); /* re-read the terminator with the caller's masks */
+        if (p->tok.type == TOK_EOF && p->tok.end > p->tok.start)
+                parser_relex(p); /* re-read the boundary token with the caller's masks */
         if (!head && !c->redirs)
                 perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
         c->u.simple.elems = head;
@@ -3297,9 +3276,8 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
                 sub_table_rewind(p, table_n);
                 return res;
         }
-        int closed = funsub ? (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)
-                            : (sp.tok.type == TOK_RPAREN ||
-                               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len));
+        int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
+        int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
         if (!closed) {
                 int res = sub_parse_result(&sp);
                 arena_restore(p->a, cp);
@@ -3567,9 +3545,8 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
                 sub_table_rewind(p, table_n);
                 return res;
         }
-        int closed = funsub ? (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len)
-                            : (sp.tok.type == TOK_RPAREN ||
-                               (sp.tok.type == TOK_EOF && sp.lx.pos < sp.lx.len));
+        int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
+        int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
         if (!closed) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
