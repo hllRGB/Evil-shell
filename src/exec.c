@@ -5444,7 +5444,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
 #endif
                         input_sync(sh->ps.input);
                         sh->ps.current_line = *line;
-                        st = exec_list_resume(sh, c);
+                        st = sh->opts.noexec ? 0 : exec_list_resume(sh, c);
                         *ran = 1;
                         if (!parser_alias_pending(&q) || sh->xs.flow_kind != EXN_NONE) {
                                 count_unit_lines(&q, pi, *pos, used, line);

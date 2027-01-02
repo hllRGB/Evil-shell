@@ -3037,8 +3037,14 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                 }
                 if (p->tok.type == TOK_WORD) {
                         token cur = p->tok;
-                        token pk = peek_token(p);
                         size_t curlen = cur.end - cur.start; /* == strlen(cur.text) */
+                        /* lookahead is only needed for `{var}>' and `NAME=(';
+                         * both require the word to start with '{' or an
+                         * identifier char, so skip the extra lex on ordinary
+                         * words like `:' */
+                        unsigned char c0 = (unsigned char)cur.text[0];
+                        int pk_needed = c0 == '{' || isalpha(c0) || c0 == '_';
+                        token pk = pk_needed ? peek_token(p) : (token){0};
                         if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}' &&
                             pk.start == cur.end && is_redirect_tok(pk.type)) {
                                 /* {varname}> redirect: allocate an fd at runtime */
