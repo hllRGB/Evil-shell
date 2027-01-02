@@ -2616,9 +2616,13 @@ static command* nonnull parse_command_impl(parser* nonnull p)
                 }
                 if (bad)
                         perror_tok(p, &p->tok, "syntax error near unexpected %s", tok_name(&p->tok));
-                /* function definition: name ( ) */
+                /* function definition: name ( ): look ahead without keyword
+                 * classification and without the enclosing terminators, so a
+                 * keyword argument (`echo fi') is still a plain WORD */
                 token_mask save_lex = p->lexer_mask;
-                p->lexer_mask = TOK_WORD_POS; /* do not classify keywords here */
+                token_mask save_term = p->term_mask;
+                p->lexer_mask = TOK_WORD_POS;
+                p->term_mask = 0;
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && !span_has(w, p->tok.end - p->tok.start, '=')) {
                         /* bash accepts any WORD token as a function name */
@@ -2638,6 +2642,7 @@ static command* nonnull parse_command_impl(parser* nonnull p)
                                 if (p->tok.type != TOK_RPAREN)
                                         perror_tok(p, &p->tok, "unexpected %s after function name", tok_name(&p->tok));
                                 p->lexer_mask = save_lex;
+                                p->term_mask = save_term;
                                 advance(p);
                                 skip_newlines(p);
                                 size_t bstart = p->tok.start;
@@ -2652,6 +2657,7 @@ static command* nonnull parse_command_impl(parser* nonnull p)
                         }
                 }
                 p->lexer_mask = save_lex;
+                p->term_mask = save_term;
                 return parse_simple_command(p);
         }
         default:
