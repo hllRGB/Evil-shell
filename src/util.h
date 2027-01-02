@@ -66,6 +66,10 @@ const char* nonnull scan_skip_bt(const char* nonnull p, const char* nullable end
 const char* nonnull scan_skip_dollar(const char* nonnull p, const char* nullable end);
 const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable end,
                                     int open, int close);
+/* skip an array subscript: P starts just after '[', returns just past the
+ * matching ']' (or END). Quotes, escapes, backticks, $... and nested
+ * brackets are skipped with the shared primitives. */
+const char* nonnull scan_skip_subscript(const char* nonnull p, const char* nullable end);
 /* comments: '#' starts a comment inside ( ) groups (command substitutions) */
 const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end,
                                        int open, int close, int comments);

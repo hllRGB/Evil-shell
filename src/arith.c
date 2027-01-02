@@ -208,35 +208,15 @@ static void a_next(ap* nonnull a)
                 a->t.sub = NULL;
                 if (*a->p == '[') {
                         const char* nonnull start = a->p + 1;
-                        const char* nonnull q = start;
-                        int depth = 0;
-                        while (*q) {
-                                if (*q == '\\' && q[1]) {
-                                        q += 2;
-                                        continue;
-                                }
-                                if (*q == '\'' || *q == '"') {
-                                        char quote = *q++;
-                                        while (*q && *q != quote)
-                                                q++;
-                                        if (*q)
-                                                q++;
-                                        continue;
-                                }
-                                if (*q == '[')
-                                        depth++;
-                                else if (*q == ']') {
-                                        if (depth == 0)
-                                                break;
-                                        depth--;
-                                }
-                                q++;
-                        }
+                        const char* nonnull q = scan_skip_subscript(start, NULL);
                         a->t.sub = start;
-                        a->t.sub_len = (size_t)(q - start);
-                        if (*q == ']')
-                                q++;
-                        a->p = q;
+                        if (q > start && q[-1] == ']') {
+                                a->t.sub_len = (size_t)(q - 1 - start);
+                                a->p = q;
+                        } else {
+                                a->t.sub_len = (size_t)(q - start);
+                                a->p = q;
+                        }
                 }
                 a->t.type = AT_NAME;
                 return;

@@ -1622,36 +1622,8 @@ static const char* nullable assignment_eq(const char* nonnull s)
                 return NULL;
         while (isalnum((unsigned char)*s) || *s == '_')
                 s++;
-        if (*s == '[') {
-                int depth = 0;
-                while (*s) {
-                        if (*s == '\\' && s[1]) {
-                                s += 2;
-                                continue;
-                        }
-                        if (*s == '\'' || *s == '"') {
-                                char q = *s++;
-                                while (*s && *s != q) {
-                                        if (q == '"' && *s == '\\' && s[1])
-                                                s++;
-                                        s++;
-                                }
-                                if (*s)
-                                        s++;
-                                continue;
-                        }
-                        if (*s == '[')
-                                depth++;
-                        else if (*s == ']') {
-                                depth--;
-                                if (depth == 0) {
-                                        s++;
-                                        break;
-                                }
-                        }
-                        s++;
-                }
-        }
+        if (*s == '[')
+                s = scan_skip_subscript(s + 1, NULL);
         if (*s == '+')
                 s++;
         if (*s == '=')

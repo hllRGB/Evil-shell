@@ -436,33 +436,11 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                         if (!(isalnum((unsigned char)*t) || *t == '_'))
                                                 ident = 0;
                                 if (ident) {
-                                        const char* nonnull q = p + 1;
-                                        int depth = 1;
-                                        while (q < end && depth > 0) {
-                                                char d = *q;
-                                                if (d == '\\' && q + 1 < end) {
-                                                        q += 2;
-                                                        continue;
-                                                }
-                                                if (d == '\'') {
-                                                        q = scan_skip_sq(q, end);
-                                                        continue;
-                                                }
-                                                if (d == '"') {
-                                                        q = scan_skip_dq(q, end);
-                                                        continue;
-                                                }
-                                                if (d == '[')
-                                                        depth++;
-                                                else if (d == ']')
-                                                        depth--;
-                                                if (depth > 0)
-                                                        q++;
-                                        }
-                                        if (depth == 0 && q + 1 < end &&
-                                            (q[1] == '=' || (q[1] == '+' && q + 2 < end &&
-                                                             q[2] == '='))) {
-                                                p = q + 1;
+                                        const char* nonnull q = scan_skip_subscript(p + 1, end);
+                                        if (q > p + 1 && q[-1] == ']' && q < end &&
+                                            (q[0] == '=' || (q[0] == '+' && q + 1 < end &&
+                                                             q[1] == '='))) {
+                                                p = q;
                                                 continue;
                                         }
                                 }
@@ -2853,7 +2831,7 @@ static int is_array_assign_word(const char* nonnull text)
         while (isalnum((unsigned char)*q) || *q == '_')
                 q++;
         if (*q == '[') {
-                const char* nonnull e = scan_skip_group(q + 1, NULL, '[', ']');
+                const char* nonnull e = scan_skip_subscript(q + 1, NULL);
                 if (!(e > q + 1 && e[-1] == ']'))
                         return 0;
                 q = e;
@@ -2873,34 +2851,8 @@ static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n
         while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '_'))
                 i++;
         if (i < n && s[i] == '[') {
-                int depth = 0;
-                while (i < n) {
-                        if (s[i] == '\\' && i + 1 < n) {
-                                i += 2;
-                                continue;
-                        }
-                        if (s[i] == '\'' || s[i] == '"') {
-                                char q = s[i++];
-                                while (i < n && s[i] != q) {
-                                        if (q == '"' && s[i] == '\\' && i + 1 < n)
-                                                i++;
-                                        i++;
-                                }
-                                if (i < n)
-                                        i++;
-                                continue;
-                        }
-                        if (s[i] == '[') {
-                                depth++;
-                        } else if (s[i] == ']') {
-                                depth--;
-                                if (depth == 0) {
-                                        i++;
-                                        break;
-                                }
-                        }
-                        i++;
-                }
+                const char* nonnull e = scan_skip_subscript(s + i + 1, s + n);
+                i = (size_t)(e - s);
         }
         if (i < n && s[i] == '+')
                 i++;

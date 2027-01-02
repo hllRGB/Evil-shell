@@ -99,6 +99,49 @@ const char* nonnull scan_skip_group(const char* nonnull p, const char* nullable 
         return scan_skip_group_ex(p, end, open, close, open == '(');
 }
 
+const char* nonnull scan_skip_subscript(const char* nonnull p, const char* nullable end)
+{
+        end = to_end(p, end);
+        int depth = 1;
+        while (p < end) {
+                char c = *p;
+                if (c == '\\') {
+                        p += (p + 1 < end) ? 2 : 1;
+                        continue;
+                }
+                if (c == '\'') {
+                        p = scan_skip_sq(p, end);
+                        continue;
+                }
+                if (c == '"') {
+                        p = scan_skip_dq(p, end);
+                        continue;
+                }
+                if (c == '`') {
+                        p = scan_skip_bt(p, end);
+                        continue;
+                }
+                if (c == '$' && p + 1 < end) {
+                        p = scan_skip_dollar(p, end);
+                        continue;
+                }
+                if (c == '[') {
+                        depth++;
+                        p++;
+                        continue;
+                }
+                if (c == ']') {
+                        depth--;
+                        p++;
+                        if (depth == 0)
+                                return p;
+                        continue;
+                }
+                p++;
+        }
+        return end;
+}
+
 const char* nonnull scan_skip_group_ex(const char* nonnull p, const char* nullable end, int open, int close,
                                        int comments)
 {
