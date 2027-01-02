@@ -110,6 +110,30 @@ ssize_t input_getline_until(input_source * nullable * nonnull stack,
         }
 }
 
+ssize_t input_getchunk_until(input_source * nullable * nonnull stack,
+                             const input_source* nullable limit, strbuf* nonnull out)
+{
+        for (;;) {
+                input_source* nullable s = *stack;
+                if (!s || s == limit)
+                        return -1;
+                if (s->kind == INPUT_FD && s->u.fd.fd != 0 && s->u.fd.seekable) {
+                        /* private script fd: not synced back, invisible to
+                         * children, so hand the whole buffered block to the
+                         * parser in one append instead of one line at a time */
+                        if (s->u.fd.pos == s->u.fd.len && !fd_fill(s)) {
+                                input_pop(stack);
+                                continue;
+                        }
+                        size_t n = s->u.fd.len - s->u.fd.pos;
+                        sb_putn(out, s->u.fd.buf + s->u.fd.pos, n);
+                        s->u.fd.pos = s->u.fd.len;
+                        return (ssize_t)n;
+                }
+                return input_getline_until(stack, limit, out);
+        }
+}
+
 void input_sync(input_source* nullable stack)
 {
         for (input_source* nullable s = stack; s; s = s->next) {

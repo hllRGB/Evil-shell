@@ -42,6 +42,11 @@ void input_pop(input_source * nullable * nonnull stack);
  * With a non-NULL LIMIT, never reads from LIMIT or below it. */
 ssize_t input_getline_until(input_source * nullable * nonnull stack,
                             const input_source* nullable limit, strbuf* nonnull out);
+/* Append the next chunk to OUT. For a private seekable file source (fd != 0,
+ * invisible to child commands and never synced back) take the whole buffered
+ * block at once; otherwise fall back to one line. */
+ssize_t input_getchunk_until(input_source * nullable * nonnull stack,
+                             const input_source* nullable limit, strbuf* nonnull out);
 
 /* Give unconsumed buffered bytes back to every seekable fd source.
  * Call before running a command that may read the same fd. */

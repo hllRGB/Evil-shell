@@ -5318,7 +5318,7 @@ static int reader_fetch(parse_input* nonnull pi, void* nonnull ctx)
         for (;;) {
                 sb_free(&rc->chunk);
                 sb_init(&rc->chunk);
-                ssize_t n = input_getline_until(&rc->sh->ps.input, rc->limit, &rc->chunk);
+                ssize_t n = input_getchunk_until(&rc->sh->ps.input, rc->limit, &rc->chunk);
                 if (n < 0) {
                         rc->eof = 1;
                         return 0;
