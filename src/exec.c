@@ -5243,7 +5243,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                                     !parser_alias_pending(&q))
                                         break;
                         }
-                        free(subs.v); /* only needed while parsing/compiling */
+                        sub_table_destroy(&subs); /* only needed while parsing/compiling */
                         if (failed)
                                 break;
                         for (size_t k = pos; k < pos + used; k++)
@@ -5265,7 +5265,7 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
                 p.braceexpand = sh->opts.braceexpand;
                 p.shell_braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
-                free(subs.v);
+                sub_table_destroy(&subs);
 #if EVIL_ENABLE_DEBUG
                 if (c && sh->dbg.ast_dump) {
                         fflush(stdout);
@@ -5480,7 +5480,7 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         sh->xs.exn = f.prev;
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
-        free(subs.v);
+        sub_table_destroy(&subs);
         if (top)
                 arena_reset(&sh->ar.main);
         else
@@ -6783,7 +6783,7 @@ static int import_env_function(shell* nonnull sh, const char* nonnull fn,
                                 fe->attrs |= V_EXPORT;
                 }
         }
-        free(subs.v);
+        sub_table_destroy(&subs);
         arena_destroy(&a);
         free(text);
         return ok ? 0 : -1;

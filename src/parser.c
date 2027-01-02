@@ -56,6 +56,42 @@ static nest_guard nest_guard_enter(parser* nullable p)
 #define NEST_SCOPE(p) \
         __attribute__((cleanup(nest_guard_done))) nest_guard nest_guard_ = nest_guard_enter(p)
 
+/* a speculative-parse checkpoint: rollback the arena, the AST table and
+ * (optionally) the scope table (design-intent §8.1; execution-plan §2.5) */
+typedef struct parse_checkpoint {
+        arena_checkpoint arena;
+        size_t subs_n;
+        size_t scopes_n;
+} parse_checkpoint;
+
+static parse_checkpoint st_checkpoint(parser* nonnull p)
+{
+        return (parse_checkpoint){
+            .arena = arena_save(p->a),
+            .subs_n = p->subs ? p->subs->n : 0,
+            .scopes_n = p->subs ? p->subs->nscopes : 0,
+        };
+}
+
+/* keep_scopes: keep the ranges recorded since the checkpoint, dropping the
+ * AST pointers that lived in the rolled-back arena; otherwise drop them too */
+static void st_rewind(parser* nonnull p, parse_checkpoint cp, int keep_scopes)
+{
+        arena_restore(p->a, cp.arena);
+        sub_table* nullable st = p->subs;
+        if (!st)
+                return;
+        if (cp.subs_n <= st->n)
+                st->n = cp.subs_n;
+        if (!keep_scopes) {
+                if (cp.scopes_n <= st->nscopes)
+                        st->nscopes = cp.scopes_n;
+                return;
+        }
+        for (size_t i = cp.scopes_n; i < st->nscopes; i++)
+                st->scopes[i].ast = NULL;
+}
+
 static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n);
 
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags);
@@ -2275,8 +2311,7 @@ static command* nonnull parse_cond(parser* nonnull p)
         const char* nullable err = NULL;
         cond_node* nullable expr = NULL;
         for (;;) {
-                arena_checkpoint cp = arena_save(p->a);
-                size_t table_n = sub_table_mark(p);
+                parse_checkpoint cp = st_checkpoint(p);
                 p->err = (parse_error){0};
                 next = NULL;
                 err = NULL;
@@ -2305,8 +2340,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                         p->word_depth = save_word_depth;
                         if (p->err.severity != PSEV_INCOMPLETE)
                                 longjmp(*p->jb_cur, 1);
-                        arena_restore(p->a, cp); /* before the fetch */
-                        sub_table_rewind(p, table_n);
+                        st_rewind(p, cp, 0); /* before the fetch */
                         if (!lexer_fetch(&p->lx))
                                 longjmp(*p->jb_cur, 1);
                         continue;
@@ -2318,8 +2352,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                  * input may complete it */
                 if (at < p->lx.len)
                         cond_report(p, start, at);
-                arena_restore(p->a, cp); /* before the fetch */
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0); /* before the fetch */
                 if (!lexer_fetch(&p->lx))
                         cond_report(p, start, at);
         }
@@ -3207,6 +3240,13 @@ static void sub_table_rewind(parser* nonnull p, size_t n)
                 p->subs->n = n;
 }
 
+void sub_table_destroy(sub_table* nonnull st)
+{
+        free(st->v);
+        free(st->scopes);
+        memset(st, 0, sizeof(*st));
+}
+
 static size_t sub_table_add(parser* nonnull p, command* nullable ast)
 {
         sub_table* nonnull st = p->subs;
@@ -3291,8 +3331,7 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
         if (sub_debug())
                 sub_parse_n++;
 #endif
-        arena_checkpoint cp = arena_save(p->a);
-        size_t table_n = sub_table_mark(p);
+        parse_checkpoint cp = st_checkpoint(p);
         parser sp;
         parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
                        p->subs);
@@ -3306,8 +3345,7 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
         if (script_mode) {
                 ast = parse_script(&sp);
                 if (!ast && sp.err.msg[0]) {
-                        arena_restore(p->a, cp);
-                        sub_table_rewind(p, table_n);
+                        st_rewind(p, cp, 0);
                         return SUB_PARSE_ERROR;
                 }
                 *close_out = len;
@@ -3330,16 +3368,14 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
         }
         if (!parse_list_catch(&sp, funsub ? NULL : &ss, &ast)) {
                 int res = sub_parse_result(&sp);
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return res;
         }
         int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
         int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
         if (!closed) {
                 int res = sub_parse_result(&sp);
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
@@ -3371,8 +3407,7 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
                 return SUB_PARSE_ERROR;
         if (at[1] == '(' && at + 2 < end && at[2] == '(')
                 return SUB_PARSE_ERROR; /* caller handles arithmetic expansion */
-        arena_checkpoint cp = arena_save(p->a);
-        size_t table_n = sub_table_mark(p);
+        parse_checkpoint cp = st_checkpoint(p);
         size_t close = 0;
         command* nullable ast = NULL;
         int ok;
@@ -3385,8 +3420,7 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
         } else {
                 return SUB_PARSE_ERROR;
         }
-        arena_restore(p->a, cp);
-        sub_table_rewind(p, table_n);
+        st_rewind(p, cp, 0);
         if (ok == SUB_PARSE_OK) {
                 if (close >= (size_t)(end - at))
                         return SUB_PARSE_MORE;
@@ -3580,8 +3614,7 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
         if (sub_debug())
                 sub_parse_n++;
 #endif
-        arena_checkpoint cp = arena_save(p->a);
-        size_t table_n = sub_table_mark(p);
+        parse_checkpoint cp = st_checkpoint(p);
         parser sp;
         parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
         sp.no_error_output = 1;
@@ -3602,8 +3635,7 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
         if (!parse_list_catch(&sp, funsub ? NULL : &ss, &ast)) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return res;
         }
         int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
@@ -3611,8 +3643,7 @@ static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inn
         if (!closed) {
                 int res = sub_parse_result(&sp);
                 pi_sync(p);
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
@@ -3633,8 +3664,7 @@ static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
 static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
 {
         parser* nonnull p = owner;
-        arena_checkpoint cp = arena_save(p->a);
-        size_t table_n = sub_table_mark(p);
+        parse_checkpoint cp = st_checkpoint(p);
         size_t close = 0;
         command* nullable ast = NULL;
         /* no fetch inside the word scan: a refill could move the buffer
@@ -3644,13 +3674,12 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
         int ok = parse_sub_ast_live(p, start, 2, &close, &ast);
         p->lx.src->fetch = save_fetch;
         if (ok != SUB_PARSE_OK) {
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
         }
         if (!p->subs) {
                 /* no shared table: keep the throw-away behavior */
-                arena_restore(p->a, cp);
+                arena_restore(p->a, cp.arena);
                 return start + close + 1;
         }
         unsigned kind = p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2);
@@ -3671,8 +3700,7 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
 static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
 {
         parser* nonnull p = owner;
-        arena_checkpoint cp = arena_save(p->a);
-        size_t table_n = sub_table_mark(p);
+        parse_checkpoint cp = st_checkpoint(p);
         size_t close = 0;
         command* nullable ast = NULL;
         size_t inner = (start + 2 < p->lx.len && p_text(p)[start + 2] == '|') ? 3 : 2;
@@ -3683,12 +3711,11 @@ static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
         int ok = parse_sub_ast_funsub_live(p, start, inner, &close, &ast);
         p->lx.src->fetch = save_fetch;
         if (ok != SUB_PARSE_OK) {
-                arena_restore(p->a, cp);
-                sub_table_rewind(p, table_n);
+                st_rewind(p, cp, 0);
                 return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
         }
         if (!p->subs) {
-                arena_restore(p->a, cp);
+                arena_restore(p->a, cp.arena);
                 return start + close + 1;
         }
         size_t index = sub_table_add(p, ast);
@@ -4499,7 +4526,7 @@ word* nullable parser_compile_string_word(arena* nonnull a, const char* nonnull 
         p.have_peek = 0;
         *ok = 0;
         word* nullable w = compile_word_catch(&p, text, len, flags, ok);
-        free(subs.v); /* only needed while compiling */
+        sub_table_destroy(&subs); /* only needed while compiling */
         if (!*ok)
                 arena_restore(a, cp);
         return w;
@@ -4519,7 +4546,7 @@ word_list* nullable parser_parse_array_rhs(arena* nonnull a, const char* nonnull
         parser_init_at(&p, a, buf, plen, 1, extglob, &subs);
         p.no_error_output = 1;
         command* nullable c = parse_script(&p);
-        free(subs.v);
+        sub_table_destroy(&subs);
         int good = c && c->type == CMD_SIMPLE && !c->redirs && c->u.simple.elems &&
                    !c->u.simple.elems->next && c->u.simple.elems->type == ELEM_ARRAY &&
                    c->u.simple.elems->u.arr.name && !strcmp(c->u.simple.elems->u.arr.name, "x") &&

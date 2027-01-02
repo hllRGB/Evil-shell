@@ -168,10 +168,24 @@ typedef struct lexer {
 /* ASTs of nested substitutions parsed while scanning word boundaries.
  * Owned by the outermost parse and shared with all nested parsers; the
  * token refs index into it so each substitution is parsed exactly once. */
+/* a cached substitution region in the current input buffer: kept across a
+ * speculative rollback (ast is cleared then) so later scans can skip the
+ * structure without reparsing (design-intent §8.1 / execution-plan §2.5) */
+typedef struct sub_scope {
+        size_t start, end; /* flat offsets in the input buffer */
+        unsigned kind;     /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
+        command* nullable ast;
+} sub_scope;
+
 typedef struct sub_table {
         command * nullable * nullable v;
         size_t n, cap;
+        sub_scope* nullable scopes;
+        size_t nscopes, scopes_cap;
 } sub_table;
+
+/* free the heap tables inside a sub_table (callers own the struct) */
+void sub_table_destroy(sub_table* nonnull st);
 
 /* stable classification of a parse failure */
 typedef enum {
