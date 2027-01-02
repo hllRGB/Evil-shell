@@ -115,6 +115,10 @@ static void parser_inherit_nest(parser* nonnull p, const parser* nonnull parent)
 
 static word* nonnull compile_word(parser* nonnull p, const char* nonnull text, size_t len, int flags);
 
+/* scan a nested substitution starting at P's current word (defined after the
+ * nested-parse core; the lexer calls it directly, no hook indirection) */
+static size_t scan_word_subst(lexer* nonnull lx, size_t start, int funsub);
+
 /* ---------- forward decls ---------- */
 
 /* nested substitution parser results: MORE means more input may help */
@@ -473,7 +477,7 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                 if ((c == '<' || c == '>') && p + 1 < end && p[1] == '(') {
                         /* process substitution: let the parser find the real end */
                         size_t start = (size_t)(p - lx_text(lx));
-                        size_t r = lx->scan_cmdsub ? lx->scan_cmdsub(lx->owner, start) : 0;
+                        size_t r = scan_word_subst(lx, start, 0);
                         if (r == SIZE_MAX)
                                 return end; /* need more input: caller refills */
                         if (r > start && r <= lx->len) {
@@ -514,9 +518,9 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                 }
                                 if (*t == '$' && t + 1 < end) {
                                         if (t[1] == '{' && t + 2 < end &&
-                                            funsub_char((unsigned char)t[2]) && lx->scan_funsub) {
+                                            funsub_char((unsigned char)t[2])) {
                                                 size_t start = (size_t)(t - lx_text(lx));
-                                                size_t r = lx->scan_funsub(lx->owner, start);
+                                                size_t r = scan_word_subst(lx, start, 1);
                                                 if (r == SIZE_MAX)
                                                         return end; /* need more input */
                                                 if (r > start && r <= lx->len) {
@@ -525,10 +529,9 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                                 }
                                         }
                                         if (t[1] == '(') {
-                                                if (!(t + 2 < end && t[2] == '(') &&
-                                                    lx->scan_cmdsub) {
+                                                if (!(t + 2 < end && t[2] == '(')) {
                                                         size_t start = (size_t)(t - lx_text(lx));
-                                                        size_t r = lx->scan_cmdsub(lx->owner, start);
+                                                        size_t r = scan_word_subst(lx, start, 0);
                                                         if (r == SIZE_MAX)
                                                                 return end; /* need more input */
                                                         if (r > start && r <= lx->len) {
@@ -558,10 +561,9 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                 lx->error = 1;
                         p = q;
                 } else if (c == '$') {
-                        if (p + 2 < end && p[1] == '{' && funsub_char((unsigned char)p[2]) &&
-                            lx->scan_funsub) {
+                        if (p + 2 < end && p[1] == '{' && funsub_char((unsigned char)p[2])) {
                                 size_t start = (size_t)(p - lx_text(lx));
-                                size_t r = lx->scan_funsub(lx->owner, start);
+                                size_t r = scan_word_subst(lx, start, 1);
                                 if (r == SIZE_MAX)
                                         return end; /* need more input */
                                 if (r > start && r <= lx->len) {
@@ -569,10 +571,9 @@ static const char* nonnull scan_word_end(lexer* nonnull lx, const char* nonnull 
                                         continue;
                                 }
                         }
-                        if (p + 1 < end && p[1] == '(' && !(p + 2 < end && p[2] == '(') &&
-                            lx->scan_cmdsub) {
+                        if (p + 1 < end && p[1] == '(' && !(p + 2 < end && p[2] == '(')) {
                                 size_t start = (size_t)(p - lx_text(lx));
-                                size_t r = lx->scan_cmdsub(lx->owner, start);
+                                size_t r = scan_word_subst(lx, start, 0);
                                 if (r == SIZE_MAX)
                                         return end; /* need more input */
                                 if (r > start && r <= lx->len) {
@@ -3684,18 +3685,21 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
         return scan_dparen_body(p, start, end, 0, close_out);
 }
 
-static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
-                              size_t* nonnull close_out, command * nullable * nonnull ast_out)
+/* Lexer-side direct call: parse the nested substitution at P's current word
+ * as soon as the scanner reaches it (the word is scanned once; no separate
+ * boundary pre-scan hook). The AST is committed to the shared table and the
+ * region to the scope cache, and a sub_ref is attached to the word token.
+ * Returns the offset just past the closing delimiter, SIZE_MAX when more
+ * input may complete it, or 0 when the region is not a valid substitution. */
+static size_t scan_word_subst(lexer* nonnull lx, size_t start, int funsub)
 {
-        NEST_SCOPE(p);
-        return parse_sub_ast_region(p, NULL, 0, start, inner_off, 0, 0, close_out, ast_out);
-}
-
-/* lexer hook: parse a $(...) once to find its real end. The AST is committed
- * to the shared table and referenced by the word token being scanned. */
-static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
-{
+        parser* nullable owner = lx->owner;
+        if (!owner)
+                return 0;
         parser* nonnull p = owner;
+        size_t inner = 2;
+        if (funsub && start + 2 < p->lx.len && p_text(p)[start + 2] == '|')
+                inner = 3;
         parse_checkpoint cp = st_checkpoint(p);
         size_t close = 0;
         command* nullable ast = NULL;
@@ -3703,7 +3707,7 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
          * under the scanner's pointers. the outer scan retries instead. */
         int (*nullable save_fetch)(parse_input* nonnull, void* nonnull) = p->lx.src->fetch;
         p->lx.src->fetch = NULL;
-        int ok = parse_sub_ast_live(p, start, 2, &close, &ast);
+        int ok = parse_sub_ast_region(p, NULL, 0, start, inner, 0, funsub, &close, &ast);
         p->lx.src->fetch = save_fetch;
         if (ok != SUB_PARSE_OK) {
                 st_rewind(p, cp, 0);
@@ -3711,52 +3715,15 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
         }
         if (!p->subs) {
                 /* no shared table: keep the throw-away behavior */
-                arena_restore(p->a, cp.arena);
+                st_rewind(p, cp, 0);
                 return start + close + 1;
         }
-        unsigned kind = p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2);
+        unsigned kind = funsub ? 3 : (p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2));
         size_t index = sub_table_add(p, ast);
         sub_scope_add(p, p->lx.src->id, p->lx.start + start, p->lx.start + start + close + 1,
                       kind, ast);
         size_t wstart = p->lx.pos;
         sub_ref_push(p, start - wstart, start + close + 1 - wstart, kind, index);
-        return start + close + 1;
-}
-
-/* lexer hook: same for the ${ command; } form */
-static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inner_off,
-                                     size_t* nonnull close_out, command * nullable * nonnull ast_out)
-{
-        NEST_SCOPE(p);
-        return parse_sub_ast_region(p, NULL, 0, start, inner_off, 0, 1, close_out, ast_out);
-}
-
-static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
-{
-        parser* nonnull p = owner;
-        parse_checkpoint cp = st_checkpoint(p);
-        size_t close = 0;
-        command* nullable ast = NULL;
-        size_t inner = (start + 2 < p->lx.len && p_text(p)[start + 2] == '|') ? 3 : 2;
-        /* no fetch inside the word scan: a refill could move the buffer
-         * under the scanner's pointers. the outer scan retries instead. */
-        int (*nullable save_fetch)(parse_input* nonnull, void* nonnull) = p->lx.src->fetch;
-        p->lx.src->fetch = NULL;
-        int ok = parse_sub_ast_funsub_live(p, start, inner, &close, &ast);
-        p->lx.src->fetch = save_fetch;
-        if (ok != SUB_PARSE_OK) {
-                st_rewind(p, cp, 0);
-                return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
-        }
-        if (!p->subs) {
-                arena_restore(p->a, cp.arena);
-                return start + close + 1;
-        }
-        size_t index = sub_table_add(p, ast);
-        sub_scope_add(p, p->lx.src->id, p->lx.start + start, p->lx.start + start + close + 1,
-                      3, ast);
-        size_t wstart = p->lx.pos;
-        sub_ref_push(p, start - wstart, start + close + 1 - wstart, 3, index);
         return start + close + 1;
 }
 
@@ -4468,8 +4435,6 @@ static void parser_init_common(parser* nonnull p, arena* nonnull a, int base_lin
         p->lx.line = base_line > 1 ? base_line : 1; /* line numbers inherit from the caller */
         p->lx.extglob = extglob;
         p->lx.owner = p;
-        p->lx.scan_cmdsub = parser_scan_cmdsub;
-        p->lx.scan_funsub = parser_scan_funsub;
 }
 
 /* nested parser on P's live input, starting at START */

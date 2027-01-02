@@ -153,11 +153,7 @@ typedef struct lexer {
         token_type last_tok; /* previous token in the stream (0 = none) */
         int error;           /* unterminated construct in the last word */
 
-        /* optional parser hook: returns the absolute offset just past the
-         * matching `)' of a `$(` at `start', or 0 when it cannot tell. */
         struct parser* nullable owner;
-        size_t (*nullable scan_cmdsub)(struct parser* nullable owner, size_t start);
-        size_t (*nullable scan_funsub)(struct parser* nullable owner, size_t start);
         /* returns 1 when the word was alias-expanded: the lexer restarts
          * at the (rewritten) current position */
         int (*nullable alias_check)(struct parser* nullable owner, size_t start, size_t end,
