@@ -828,9 +828,18 @@ nodiscard char* nonnull ansi_c_decode(const char* nonnull p, const char* nonnull
                                         q++;
                                         any = 1;
                                 }
-                                if (any && q < end && *q == '}') {
-                                        /* bash keeps only the low byte */
+                                if (any) {
+                                        /* bash needs no closing brace: it
+                                         * consumes the hex run and keeps the
+                                         * low byte; a '}' is eaten if present */
+                                        if (q < end && *q == '}')
+                                                q++;
                                         sb_putc(&b, (int)(v & 0xFF));
+                                        p = q;
+                                        continue;
+                                }
+                                if (q < end && *q == '}') {
+                                        /* \x{} produces nothing (bash) */
                                         p = q + 1;
                                         continue;
                                 }
