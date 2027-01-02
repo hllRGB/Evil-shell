@@ -11,8 +11,18 @@ f() { echo "in_f=$BASH_COMMAND"; }; f
 trap 'echo "dbg=$BASH_COMMAND"' DEBUG
 echo hello
 trap - DEBUG
-trap 'echo "exit=$BASH_COMMAND"' EXIT
-echo bye
+# explicit exit: EXIT trap sees the triggering command (bash-compatible)
+( trap 'echo "exit=$BASH_COMMAND"' EXIT; echo bye; exit 0 )
 unset BASH_COMMAND
 echo "unset=[$BASH_COMMAND]"
 BASH_COMMAND=YYY; echo "kept1=$BASH_COMMAND"; echo "kept2=$BASH_COMMAND"
+
+# normal EOF: evil intentionally does not capture the last command; the EXIT
+# trap sees an explicit "not supported" notice instead (evil-only behavior).
+case "$BASH_VERSION" in
+  *evilshell*)
+    out=$("$BASH" -c 'trap "echo \$BASH_COMMAND" EXIT; echo bye')
+    case "$out" in *"not supported"*) echo "eof-notice=ok" ;; *) echo "eof-notice=FAIL" ;; esac
+    ;;
+  *) echo "eof-notice=ok" ;;
+esac

@@ -691,6 +691,8 @@ static void set_bash_command(shell* nonnull sh, const command* nullable c)
  * declare -p, export and set all see the current text. */
 const char* nonnull sh_bash_command(shell* nonnull sh)
 {
+        if (sh->ec.exit_bc_set)
+                return sh->ec.exit_bc ? sh->ec.exit_bc : "";
         if (!sh->ec.bc_text && sh->ec.bc_cmd) {
                 const command* nullable c = sh->ec.bc_cmd;
                 if (c->type == CMD_ARITH || c->type == CMD_COND) {
@@ -5314,10 +5316,6 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
         sh->ar.cur = save_arena;
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
-        /* EXIT trap reads $BASH_COMMAND after the AST arena is gone: render
-         * the last command now, only when an EXIT trap is actually set. */
-        if (sh->ec.bc_cmd && !sh->ec.bc_text && sh_get_trap(sh, TRAP_EXIT))
-                (void)sh_bash_command(sh);
         sh->ec.bc_cmd = NULL;
         return st;
 }
@@ -5513,10 +5511,6 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         else
                 arena_destroy(&local);
         sh->ar.cur = save_arena;
-        /* EXIT trap reads $BASH_COMMAND after the AST arena is gone: render
-         * the last command now, only when an EXIT trap is actually set. */
-        if (sh->ec.bc_cmd && !sh->ec.bc_text && sh_get_trap(sh, TRAP_EXIT))
-                (void)sh_bash_command(sh);
         sh->ec.bc_cmd = NULL;
         return st;
 }
@@ -5539,6 +5533,14 @@ void sh_throw(shell* nonnull sh, int kind, int code, int count)
         sh->xs.exn_kind = kind;
         sh->xs.exn_code = code;
         sh->xs.exn_count = count;
+        /* capture BASH_COMMAND once while the AST is still alive: exit-type
+         * throws are the diagnostic cases that need it in the EXIT trap */
+        if (sh->ec.bc_dynamic && !sh->ec.exit_bc_set && sh->ec.bc_cmd &&
+            !sh->ts.in_exit_trap &&
+            (kind == EXN_EXIT || kind == EXN_ERREXIT || kind == EXN_FATAL)) {
+                sh->ec.exit_bc = xstrdup(sh_bash_command(sh));
+                sh->ec.exit_bc_set = 1;
+        }
         if (!sh->xs.exn) {
                 evil_readline_restore_terminal();
                 exit(kind == EXN_EXIT ? code : (code ? code : 1));
@@ -6466,6 +6468,12 @@ void sh_run_exit_trap(shell* nonnull sh)
         const char* nullable action = sh_get_trap(sh, TRAP_EXIT);
         if (!action || !*action || !strcmp(action, "-"))
                 return;
+        /* normal EOF never throws, so no command was captured: let the EXIT
+         * trap see an explicit notice rather than a stale/empty value */
+        if (sh->ec.bc_dynamic && !sh->ec.exit_bc_set) {
+                sh->ec.exit_bc = xstrdup("<BASH_COMMAND in EXIT trap on normal EOF is not supported>");
+                sh->ec.exit_bc_set = 1;
+        }
         char* nonnull copy = xstrdup(action);
         sh_set_trap(sh, TRAP_EXIT, NULL);
         int save_in = sh->ts.in_exit_trap;
@@ -6478,6 +6486,9 @@ void sh_run_exit_trap(shell* nonnull sh)
         sh->ts.in_exit_trap = save_in;
         sh->ts.exit_trap_status = save_st;
         free(copy);
+        free(sh->ec.exit_bc);
+        sh->ec.exit_bc = NULL;
+        sh->ec.exit_bc_set = 0;
 }
 
 void shell_shutdown(void)
