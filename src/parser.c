@@ -126,6 +126,9 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
                          size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out);
 static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, size_t len, size_t inner_off,
                                 size_t* nonnull close_out, command * nullable * nonnull ast_out);
+static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, size_t text_len,
+                                size_t live_start, size_t inner_off, int script_mode, int funsub,
+                                size_t* nonnull close_out, command* nullable* nonnull ast_out);
 static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const char* nonnull end,
                             const char* nullable* nonnull after);
 static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
@@ -3267,6 +3270,21 @@ static size_t sub_table_add(parser* nonnull p, command* nullable ast)
         return st->n++;
 }
 
+/* find a cached substitution region by buffer/range/kind */
+static size_t sub_scope_find(parser* nonnull p, unsigned src_id, size_t start, size_t end,
+                             unsigned kind)
+{
+        sub_table* nullable st = p->subs;
+        if (!st)
+                return SIZE_MAX;
+        for (size_t i = 0; i < st->nscopes; i++) {
+                const sub_scope* nonnull sc = &st->scopes[i];
+                if (sc->src_id == src_id && sc->start == start && sc->end == end && sc->kind == kind)
+                        return i;
+        }
+        return SIZE_MAX;
+}
+
 /* record a cached substitution region (deduplicated by buffer/range/kind);
  * a later parse of the same region fills AST back into the existing entry */
 static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, size_t end,
@@ -3275,13 +3293,11 @@ static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, si
         sub_table* nullable st = p->subs;
         if (!st)
                 return SIZE_MAX;
-        for (size_t i = 0; i < st->nscopes; i++) {
-                sub_scope* nonnull sc = &st->scopes[i];
-                if (sc->src_id == src_id && sc->start == start && sc->end == end && sc->kind == kind) {
-                        if (ast)
-                                sc->ast = ast;
-                        return i;
-                }
+        size_t i = sub_scope_find(p, src_id, start, end, kind);
+        if (i != SIZE_MAX) {
+                if (ast)
+                        st->scopes[i].ast = ast;
+                return i;
         }
         if (st->nscopes == st->scopes_cap) {
                 st->scopes_cap = st->scopes_cap ? st->scopes_cap * 2 : 16;
@@ -3340,24 +3356,16 @@ static int parse_list_catch(parser* nonnull sp, const stopset* nullable ss,
 }
 
 /* Parse a nested shell fragment ($(...), <(...), ${ cmd; }, `...`) with the
- * real parser in a fresh speculative sub-parser.  On failure the arena is
- * rewound to the checkpoint so the caller can fall back to raw text.
- *
- * bash parses command/process substitutions and ${ cmd; } bodies with the
- * same grammar (parse.y: parse_comsub); SCRIPT_MODE parses a whole script
- * (heredoc body / $(...) command text with no closing delimiter check),
- * FUNSUB selects the ${ ...; } form whose terminator is `}' and which
- * enables the lexer's funsub brace tracking (parse_comsub sets
- * PST_FUNSUB).  The nested parser starts at TEXT+INNER_OFF, inherits brace
- * expansion and alias settings, and runs silently (no error output).
- *
- * Resources: nested parser SP lives on the stack; its AST and strings live
- * in P's arena (rolled back on failure via arena_restore and
- * sub_table_rewind; on success the caller commits them).  *AST_OUT is
- * borrowed from that arena; *CLOSE_OUT is an offset into TEXT. */
-static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_t len,
-                              size_t inner_off, int script_mode, int funsub,
-                              size_t* nonnull close_out, command * nullable * nonnull ast_out)
+ * real parser in a fresh speculative sub-parser.  One entry for both input
+ * kinds: TEXT (a self-contained buffer; SCRIPT_MODE parses a whole script
+ * with no closing-delimiter check) or TEXT==NULL (a live slice of P's
+ * fetchable input starting at LIVE_START).  FUNSUB selects ${ ...; }.
+ * On failure the arena, the AST table and the scope table are rewound to the
+ * checkpoint; *CLOSE_OUT is the closing delimiter offset (relative to TEXT,
+ * or to P's slice when live); *AST_OUT is arena-borrowed. */
+static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, size_t text_len,
+                                size_t live_start, size_t inner_off, int script_mode, int funsub,
+                                size_t* nonnull close_out, command* nullable* nonnull ast_out)
 {
         NEST_SCOPE(p);
 #if EVIL_ENABLE_DEBUG
@@ -3366,13 +3374,20 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
 #endif
         parse_checkpoint cp = st_checkpoint(p);
         parser sp;
-        parser_init_at(&sp, p->a, text + inner_off, len - inner_off, 1, p->lx.extglob,
-                       p->subs);
-        parser_inherit_nest(&sp, p);
-        sp.no_error_output = 1;
-        sp.braceexpand = p->shell_braceexpand;
-        sp.shell_braceexpand = p->shell_braceexpand;
-        parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
+        if (text) {
+                parser_init_at(&sp, p->a, text + inner_off, text_len - inner_off, 1, p->lx.extglob,
+                               p->subs);
+                parser_inherit_nest(&sp, p);
+                sp.no_error_output = 1;
+                sp.braceexpand = p->shell_braceexpand;
+                sp.shell_braceexpand = p->shell_braceexpand;
+                parser_enable_alias(&sp, p->al.enabled, p->al.lookup);
+        } else {
+                parser_init_sub(&sp, p, live_start + inner_off, p->lx.extglob);
+                sp.no_error_output = 1;
+                sp.braceexpand = p->shell_braceexpand;
+                sp.shell_braceexpand = p->shell_braceexpand;
+        }
         command* nullable ast = NULL;
 
         if (script_mode) {
@@ -3381,7 +3396,7 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
                         st_rewind(p, cp, 0);
                         return SUB_PARSE_ERROR;
                 }
-                *close_out = len;
+                *close_out = text_len;
                 *ast_out = ast;
                 return SUB_PARSE_OK;
         }
@@ -3401,6 +3416,8 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
         }
         if (!parse_list_catch(&sp, funsub ? NULL : &ss, &ast)) {
                 int res = sub_parse_result(&sp);
+                if (!text)
+                        pi_sync(p);
                 st_rewind(p, cp, 0);
                 return res;
         }
@@ -3408,11 +3425,15 @@ static int parse_sub_ast_text(parser* nonnull p, const char* nonnull text, size_
         int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
         if (!closed) {
                 int res = sub_parse_result(&sp);
+                if (!text)
+                        pi_sync(p);
                 st_rewind(p, cp, 0);
                 return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
         *ast_out = ast;
+        if (!text)
+                pi_sync(p);
         return SUB_PARSE_OK;
 }
 
@@ -3420,7 +3441,7 @@ static int parse_sub_ast(parser* nonnull p, const char* nonnull text, size_t len
                          size_t* nonnull close_out, int script_mode, command * nullable * nonnull ast_out)
 {
         NEST_SCOPE(p);
-        return parse_sub_ast_text(p, text, len, inner_off, script_mode, 0, close_out, ast_out);
+        return parse_sub_ast_region(p, text, len, 0, inner_off, script_mode, 0, close_out, ast_out);
 }
 
 /* parse a ${ command; } funsub body; stops at the closing } */
@@ -3428,7 +3449,7 @@ static int parse_sub_ast_funsub(parser* nonnull p, const char* nonnull text, siz
                                 size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         NEST_SCOPE(p);
-        return parse_sub_ast_text(p, text, len, inner_off, 0, 1, close_out, ast_out);
+        return parse_sub_ast_region(p, text, len, 0, inner_off, 0, 1, close_out, ast_out);
 }
 
 /* Speculatively find the end of a $(...) or ${ ...; } substitution using the
@@ -3624,72 +3645,11 @@ static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const c
         return scan_dparen_body(p, start, end, 0, close_out);
 }
 
-/* Live-input variant of parse_sub_ast for the boundary scan: the nested
- * parser shares P's buffer, so a refill inside it is visible to P too.
- *
- * $(...) stops at `)' and ${ cmd; } (funsub) at `}'; bash's comsub parser
- * (parse.y: parse_comsub) runs the same command parser in both cases, with
- * funsub mode changing brace handling and the terminator.  The nested
- * parser starts at START+INNER_OFF, inherits brace-expansion settings, and
- * on failure rewinds P's arena and sub table to the entry checkpoints
- * before returning SUB_PARSE_ERROR/MORE.  FUNSUB=1 selects ${ ...; }.
- *
- * Resources: SP is stack-local; its allocations belong to P->a and are
- * rolled back on failure; on success AST is committed to the shared table
- * and *CLOSE_OUT is the original-buffer offset of the closing delimiter.
- * No driver-heap allocation. */
-static int parse_sub_ast_live_common(parser* nonnull p, size_t start, size_t inner_off,
-                                     int funsub, size_t* nonnull close_out,
-                                     command * nullable * nonnull ast_out)
-{
-        NEST_SCOPE(p);
-#if EVIL_ENABLE_DEBUG
-        if (sub_debug())
-                sub_parse_n++;
-#endif
-        parse_checkpoint cp = st_checkpoint(p);
-        parser sp;
-        parser_init_sub(&sp, p, start + inner_off, p->lx.extglob);
-        sp.no_error_output = 1;
-        sp.braceexpand = p->shell_braceexpand;
-        sp.shell_braceexpand = p->shell_braceexpand;
-        stopset ss = TOK_RPAREN;
-        if (funsub) {
-                sp.lx.funsub_mode = 1;
-                sp.lexer_mask &= ~(token_mask)TOK_RBRACE;
-                sp.term_mask = TOK_RBRACE | TOK_EOF;
-                /* the first token was read before the masks were set */
-                parser_relex(&sp);
-        } else {
-                sp.lexer_mask &= ~(token_mask)TOK_RPAREN;
-                sp.term_mask = TOK_RPAREN | TOK_EOF;
-        }
-        command* nullable ast = NULL;
-        if (!parse_list_catch(&sp, funsub ? NULL : &ss, &ast)) {
-                int res = sub_parse_result(&sp);
-                pi_sync(p);
-                st_rewind(p, cp, 0);
-                return res;
-        }
-        int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
-        int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
-        if (!closed) {
-                int res = sub_parse_result(&sp);
-                pi_sync(p);
-                st_rewind(p, cp, 0);
-                return res;
-        }
-        *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
-        *ast_out = ast;
-        pi_sync(p);
-        return SUB_PARSE_OK;
-}
-
 static int parse_sub_ast_live(parser* nonnull p, size_t start, size_t inner_off,
                               size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         NEST_SCOPE(p);
-        return parse_sub_ast_live_common(p, start, inner_off, 0, close_out, ast_out);
+        return parse_sub_ast_region(p, NULL, 0, start, inner_off, 0, 0, close_out, ast_out);
 }
 
 /* lexer hook: parse a $(...) once to find its real end. The AST is committed
@@ -3729,7 +3689,7 @@ static int parse_sub_ast_funsub_live(parser* nonnull p, size_t start, size_t inn
                                      size_t* nonnull close_out, command * nullable * nonnull ast_out)
 {
         NEST_SCOPE(p);
-        return parse_sub_ast_live_common(p, start, inner_off, 1, close_out, ast_out);
+        return parse_sub_ast_region(p, NULL, 0, start, inner_off, 0, 1, close_out, ast_out);
 }
 
 static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
