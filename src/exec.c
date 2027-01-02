@@ -1948,21 +1948,8 @@ static int apply_assign(shell* nonnull sh, assign_item* nonnull ai, var_scope* n
                 v->attrs &= ~(V_INTEGER | V_UPPER | V_LOWER | V_CAPCASE);
 
         int ret = sh_store_assignment(sh, v, eff_sub, ai->name, append, val);
-        if (!ret) {
-                if (sh->opts.allexport && v)
-                        v->attrs |= V_EXPORT; /* set -a */
-                if (!strcmp(ai->name, "RANDOM"))
-                        sh_random_seed(sh, strtoll(v->value ? v->value : "", NULL, 10));
-                if (!strcmp(ai->name, "SECONDS"))
-                        sh->start_time = time(NULL) - (time_t)strtoll(v->value ? v->value : "", NULL, 10);
-                if (!strcmp(ai->name, "DIRSTACK"))
-                        sh_dirstack_from_array(sh);
-                if (!strcmp(ai->name, "BASH_ARGV0")) {
-                        /* assigning it changes $0 (bash) */
-                        free(sh->cf.argv0);
-                        sh->cf.argv0 = xstrdup(v->value ? v->value : "");
-                }
-        }
+        if (!ret && sh->opts.allexport && v)
+                v->attrs |= V_EXPORT; /* set -a */
         free(val);
         free(final_name);
         free(rsub);
@@ -5150,13 +5137,16 @@ static pid_t spawn_subshell(shell* nonnull sh, command* nonnull ast, int in_fd, 
 /* EVIL_NEST_MAX: nesting limit shared by the parser and the executor */
 static int nest_limit(shell* nonnull sh)
 {
+        return sh->nest_max_cfg;
+}
+
+void sh_nest_max_recompute(shell* nonnull sh)
+{
         const char* nullable v = var_get_str(sh->scope, "EVIL_NEST_MAX");
-        if (!v || !*v)
-                return 5000;
         intmax_t n = 0;
-        if (!sh_parse_int(v, 10, 1, 1000000, &n))
-                return 5000;
-        return (int)n;
+        sh->nest_max_cfg = (v && *v && sh_parse_int(v, 10, 1, 1000000, &n))
+                               ? (int)n
+                               : 5000;
 }
 
 static int exec_onecmd(shell* nonnull sh, command* nullable c)
@@ -5595,6 +5585,40 @@ void sh_random_seed(shell* nonnull sh, intmax_t seed)
 {
         sh->rand_state = (unsigned int)seed;
         sh->last_random = 0;
+}
+
+/* dispatch the hook installed on V at var_create time.  Called whenever a
+ * value is written through sh_element_set, so no name comparison is needed. */
+void sh_var_hook(shell* nonnull sh, var* nonnull v)
+{
+        switch (v->hook) {
+        case VH_RANDOM:
+                sh_random_seed(sh, strtoll(v->value ? v->value : "", NULL, 10));
+                break;
+        case VH_SECONDS:
+                sh->start_time = time(NULL) - (time_t)strtoll(v->value ? v->value : "", NULL, 10);
+                break;
+        case VH_DIRSTACK:
+                sh_dirstack_from_array(sh);
+                break;
+        case VH_BASH_ARGV0:
+                free(sh->cf.argv0);
+                sh->cf.argv0 = xstrdup(v->value ? v->value : "");
+                break;
+        case VH_LOCALE:
+                sh_locale_var_changed(sh, v->name);
+                break;
+        case VH_NEST_MAX: {
+                intmax_t n = 0;
+                sh->nest_max_cfg = (v->value && *v->value &&
+                                    sh_parse_int(v->value, 10, 1, 1000000, &n))
+                                       ? (int)n
+                                       : 5000;
+                break;
+        }
+        default:
+                break;
+        }
 }
 
 void sh_locale_var_changed(shell* nonnull sh, const char* nonnull name)
@@ -6160,8 +6184,8 @@ int sh_element_set(shell* nonnull sh, var* nonnull v, int has_idx, const char* n
                 free(v->value);
                 v->value = xstrdup(val);
         }
-        if (v->name[0] == 'L')
-                sh_locale_var_changed(sh, v->name);
+        if (v->hook)
+                sh_var_hook(sh, v);
         return 0;
 }
 
@@ -6825,6 +6849,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
         for (size_t i = 0; i < sizeof(child_sigs) / sizeof(child_sigs[0]); i++)
                 if (sigaction(child_sigs[i], NULL, &old_sa) == 0 && old_sa.sa_handler != SIG_DFL)
                         sig_dirty_set(&sh->ts, child_sigs[i], 1);
+        sh->nest_max_cfg = 5000; /* EVIL_NEST_MAX default */
         sh->proc.pid = getpid();
         sh->proc.pgid = getpgrp();
         sh->proc.tty = 0;
@@ -6883,6 +6908,8 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 free(v->value);
                 v->value = xstrdup(eq + 1);
                 v->attrs |= V_EXPORT;
+                if (v->hook)
+                        sh_var_hook(sh, v);
                 free(name);
         }
         sh_locale_var_changed(sh, "LANG");

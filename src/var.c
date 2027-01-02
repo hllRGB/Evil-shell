@@ -6,6 +6,8 @@
 /* BASH_ALIASES special associative array <-> alias table */
 extern int g_alias_syncing;
 extern int sh_alias_define(const char* nonnull name, const char* nonnull val);
+/* EVIL_NEST_MAX cached int: recompute when its binding disappears */
+void sh_nest_max_recompute(shell* nonnull sh);
 
 #define SCOPE_BUCKETS 64
 #define VC_N 64
@@ -585,12 +587,15 @@ void scope_free(var_scope* nullable s)
         vc_gen++;   /* cached vars in this scope may disappear */
         var_bump(); /* bindings in this scope disappear */
         int locale_touched = 0;
+        int nest_max_touched = 0;
         for (size_t i = 0; i < s->nbuckets; i++) {
                 var* nullable v = s->buckets[i];
                 while (v) {
                         var* nullable next = v->next;
                         if (v->name[0] == 'L')
                                 locale_touched = 1;
+                        if (v->hook == VH_NEST_MAX)
+                                nest_max_touched = 1;
                         var_free(v);
                         v = next;
                 }
@@ -599,6 +604,11 @@ void scope_free(var_scope* nullable s)
         free(s);
         if (locale_touched)
                 locale_var_touched("LANG");
+        if (nest_max_touched) {
+                shell* nullable sh = sh_current();
+                if (sh)
+                        sh_nest_max_recompute(sh);
+        }
 }
 
 var* nullable var_find_local_raw(var_scope* nullable s, const char* nonnull name)
@@ -686,6 +696,21 @@ var* nullable var_find_local(var_scope* nullable s, const char* nonnull name)
         return var_deref(s, var_find_local_raw(s, name));
 }
 
+/* classify special variables once at creation; first char prunes the common
+ * case before any strcmp */
+static unsigned char var_hook_of(const char* nonnull name)
+{
+        switch (name[0]) {
+        case 'B': return !strcmp(name, "BASH_ARGV0") ? VH_BASH_ARGV0 : VH_NONE;
+        case 'D': return !strcmp(name, "DIRSTACK") ? VH_DIRSTACK : VH_NONE;
+        case 'E': return !strcmp(name, "EVIL_NEST_MAX") ? VH_NEST_MAX : VH_NONE;
+        case 'L': return (!strcmp(name, "LANG") || !strncmp(name, "LC_", 3)) ? VH_LOCALE : VH_NONE;
+        case 'R': return !strcmp(name, "RANDOM") ? VH_RANDOM : VH_NONE;
+        case 'S': return !strcmp(name, "SECONDS") ? VH_SECONDS : VH_NONE;
+        default: return VH_NONE;
+        }
+}
+
 var* nonnull var_create(var_scope* nonnull s, const char* nonnull name)
 {
         unsigned long hh = hash_str(name);
@@ -698,6 +723,7 @@ var* nonnull var_create(var_scope* nonnull s, const char* nonnull name)
         v = xcalloc(1, sizeof(*v));
         v->name = xstrdup(name);
         v->hash = hh;
+        v->hook = var_hook_of(name);
         v->id = ++var_id_counter;
         v->next = s->buckets[h];
         s->buckets[h] = v;
@@ -762,7 +788,13 @@ void var_remove(var_scope* nullable s, const char* nonnull name)
                         var_bump();
                         /* name may point into v->name (unset of a nameref) */
                         locale_var_touched(name);
+                        int nest_max = (v->hook == VH_NEST_MAX);
                         var_free(v);
+                        if (nest_max) {
+                                shell* nullable sh = sh_current();
+                                if (sh)
+                                        sh_nest_max_recompute(sh);
+                        }
                         return;
                 }
                 pp = &(*pp)->next;
@@ -1046,4 +1078,9 @@ void var_clear(var* nonnull v)
         v->assoc = NULL;
         v->assoc_cap = 0;
         locale_var_touched(v->name);
+        if (v->hook == VH_NEST_MAX) {
+                shell* nullable sh = sh_current();
+                if (sh)
+                        sh_nest_max_recompute(sh);
+        }
 }

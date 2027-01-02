@@ -32,6 +32,10 @@ void sh_run_exit_trap(shell* nonnull sh);
 void sh_sync_special_var(shell* nonnull sh, var* nonnull v);
 /* reapply locale after a locale-related shell variable changes */
 void sh_locale_var_changed(shell* nonnull sh, const char* nonnull name);
+/* dispatch a special-variable change hook stored in var.hook */
+void sh_var_hook(shell* nonnull sh, var* nonnull v);
+/* recompute the cached EVIL_NEST_MAX after its binding is removed */
+void sh_nest_max_recompute(shell* nonnull sh);
 /* bash-compatible RANDOM generator (Park-Miller + xor fold) */
 int sh_random_next(shell* nonnull sh);
 void sh_random_seed(shell* nonnull sh, intmax_t seed);

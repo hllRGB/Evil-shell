@@ -399,6 +399,7 @@ typedef struct shell {
         unsigned int rand_state;
         int last_random;
         time_t start_time;
+        int nest_max_cfg; /* cached EVIL_NEST_MAX; updated by the var hook */
 
         /* hooks into exec.c (avoid header cycles) */
         exec_hooks hooks;

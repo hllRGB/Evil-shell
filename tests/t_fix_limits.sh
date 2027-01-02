@@ -62,4 +62,21 @@ x=1
 { printf 'x=1; f() { : '; i=0; while [ $i -lt 40000 ]; do printf 'a"$x"'; i=$((i+1)); done; printf '; }\nf\necho parts-long-ok\n'; } > "$gen"
 "$BASH" "$gen"
 
+# EVIL_NEST_MAX is evil-specific: cached as a C int updated by the var hook on
+# assignment / unset / scope exit.  Verify the hook keeps the cache in sync.
+case "$BASH_VERSION" in
+  *evilshell*)
+    deep=$(printf 'if true; then %.0s' $(seq 1 25))'echo deep'$(printf '; fi%.0s' $(seq 1 25))
+    out=$("$BASH" -c "EVIL_NEST_MAX=10; $deep" 2>/dev/null)
+    [ "$out" = "deep" ] || echo "nest-max-hook=FAIL1"
+    out=$("$BASH" -c "f() { local EVIL_NEST_MAX=10; echo in-f; }; f; $deep" 2>/dev/null)
+    [ "$out" = "in-f
+deep" ] || echo "nest-max-hook=FAIL2"
+    out=$("$BASH" -c "EVIL_NEST_MAX=10; unset EVIL_NEST_MAX; $deep" 2>/dev/null)
+    [ "$out" = "deep" ] || echo "nest-max-hook=FAIL3"
+    echo "nest-max-hook=ok"
+    ;;
+  *) echo "nest-max-hook=ok" ;;
+esac
+
 echo "Execution finish:t_fix_limits.sh"

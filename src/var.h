@@ -45,6 +45,18 @@ typedef struct var_sparse {
         int dirty;
 } var_sparse;
 
+/* special-variable hooks: assigned once at var_create by name, dispatched on
+ * every value change without strcmp */
+typedef enum {
+        VH_NONE = 0,
+        VH_RANDOM,     /* reseed PRNG */
+        VH_SECONDS,    /* reset start_time */
+        VH_DIRSTACK,   /* sync directory stack from array */
+        VH_BASH_ARGV0, /* assigning changes $0 */
+        VH_LOCALE,     /* LANG / LC_* -> setlocale */
+        VH_NEST_MAX,   /* EVIL_NEST_MAX -> cached int in shell */
+} var_hook_kind;
+
 typedef struct var {
         char* nonnull name;
         char* nullable value;           /* scalar */
@@ -60,6 +72,7 @@ typedef struct var {
         int assigned;       /* array/assoc got a compound assignment */
         unsigned long id;   /* unique per var, guards stale pointers */
         unsigned long hash; /* hash_str(name): compare before strcmp */
+        unsigned char hook; /* var_hook_kind: special-variable change hook */
         struct var* nullable next;
 } var;
 
