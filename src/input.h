@@ -43,8 +43,9 @@ void input_pop(input_source * nullable * nonnull stack);
 ssize_t input_getline_until(input_source * nullable * nonnull stack,
                             const input_source* nullable limit, strbuf* nonnull out);
 /* Append the next chunk to OUT. For a private seekable file source (fd != 0,
- * invisible to child commands and never synced back) take the whole buffered
- * block at once; otherwise fall back to one line. */
+ * invisible to child commands and never synced back) bulk-read whole lines at
+ * once, ending on a newline so the parser's slice never splits a construct;
+ * otherwise fall back to one line. */
 ssize_t input_getchunk_until(input_source * nullable * nonnull stack,
                              const input_source* nullable limit, strbuf* nonnull out);
 
