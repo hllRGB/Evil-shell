@@ -122,6 +122,7 @@ typedef struct parse_input {
         int (*nullable fetch)(struct parse_input* nonnull pi, void* nonnull ctx);
         void* nullable ctx;
         unsigned id; /* buffer identity for cached scope ranges (0 = unset) */
+        int eof;     /* fetch reported no more input (fixed buffers start exhausted) */
 } parse_input;
 
 /* heredoc collection state: pending delimiters and the bodies read for them */
@@ -133,7 +134,6 @@ typedef struct heredoc_state {
         size_t taken;   /* bodies handed to the parser */
         int expect;     /* the next word is a heredoc delimiter */
         int strip;      /* <<- */
-        int incomplete; /* a body hit end of input: more may come */
 } heredoc_state;
 
 typedef struct lexer {
@@ -270,6 +270,8 @@ typedef struct parser {
         int depth;                     /* current compound nesting */
         int word_depth;                /* nested word compilation depth */
         int nest_max;                  /* EVIL_NEST_MAX, default 5000 */
+        int subst_term;                /* close char of the enclosing $( )/${ ; } (0 = none) */
+        int input_may_grow;            /* caller may supply more input at the end (interactive probe) */
         token_mask lexer_mask;         /* tokens the caller accepts */
         token_mask term_mask;          /* tokens that end the current construct */
         sub_table* nullable subs;      /* shared, owned by the outermost parse */

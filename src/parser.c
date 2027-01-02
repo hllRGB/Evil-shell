@@ -626,8 +626,10 @@ static int lexer_fetch(lexer* nonnull lx)
         if (!pi->fetch)
                 return 0;
         size_t before = pi->len;
-        if (!pi->fetch(pi, pi->ctx) || pi->len == before)
+        if (!pi->fetch(pi, pi->ctx) || pi->len == before) {
+                pi->eof = 1; /* the source itself reported the end */
                 return 0;
+        }
         lx->len = pi->len - lx->start;
         /* cached sub-parse entries are offset-keyed, so growth is harmless */
         return 1;
@@ -705,8 +707,13 @@ static char* nonnull quote_remove(arena* nonnull a, const char* nonnull raw)
                                 p++;
                 } else if (*p == '\\') {
                         p++;
-                        if (*p)
-                                sb_putc(&b, *p++);
+                        if (!*p)
+                                break;
+                        if (*p == '\n') { /* backslash-newline: line continuation */
+                                p++;
+                                continue;
+                        }
+                        sb_putc(&b, *p++);
                 } else {
                         sb_putc(&b, *p++);
                 }
@@ -716,15 +723,30 @@ static char* nonnull quote_remove(arena* nonnull a, const char* nonnull raw)
         return r;
 }
 
-static void read_heredocs(lexer* nonnull lx)
+typedef enum {
+        HD_EXACT = 0,      /* body ended on a line that is exactly the delimiter */
+        HD_COMSUB_EDGE = 1,/* ... or on a delimiter-prefix line carrying the enclosing terminator */
+        HD_EOF = 2,        /* input ended before the delimiter (warning, still succeeds) */
+} heredoc_stop;
+
+/* Collect the pending heredoc bodies. The scan is linear: it ends on the
+ * first line that is exactly the delimiter, or (inside $( )/${ ...; }) on a
+ * line that starts with the delimiter and later carries the enclosing
+ * terminator (`EOF)` / `EOF )` / `<<\)` + `))`). In the edge case the
+ * delimiter is consumed and the cursor is left right after it, so the
+ * enclosing parser sees the terminator itself (no ungets, no warning). */
+static heredoc_stop read_heredocs(lexer* nonnull lx)
 {
-        int incomplete = 0;
+        heredoc_stop result = HD_EXACT;
+        parser* nullable owner = lx->owner;
+        char edge = owner ? (char)owner->subst_term : 0;
         while (lx->hd.n > 0) {
                 heredoc_spec* nonnull sp = &lx->hd.specs[0];
                 strbuf b;
                 sb_init(&b);
                 size_t dlen = strlen(sp->delim);
                 int found = 0;
+                heredoc_stop kind = HD_EOF;
                 for (;;) {
                         if (lx->pos >= lx->len) {
                                 if (lexer_fetch(lx))
@@ -753,6 +775,17 @@ static void read_heredocs(lexer* nonnull lx)
                         if (cmplen == dlen && memcmp(cmp, sp->delim, dlen) == 0) {
                                 lx->pos += linelen + (has_nl ? 1 : 0);
                                 found = 1;
+                                kind = HD_EXACT;
+                                break;
+                        }
+                        if (edge && cmplen > dlen && memcmp(cmp, sp->delim, dlen) == 0 &&
+                            memchr(cmp + dlen, edge, cmplen - dlen) != NULL) {
+                                /* bash backwards-compat rule: the delimiter is
+                                 * consumed, the rest of the line (starting with the
+                                 * terminator or blanks before it) stays for the lexer */
+                                lx->pos += (size_t)(cmp - ls) + dlen;
+                                found = 1;
+                                kind = HD_COMSUB_EDGE;
                                 break;
                         }
                         /* the body is the line with <<- leading tabs
@@ -767,31 +800,35 @@ static void read_heredocs(lexer* nonnull lx)
                                 break;
                 }
                 if (!found) {
-                        incomplete = 1;
+                        kind = HD_EOF;
                         /* bash warns but keeps the partial body. Count the
                          * EOF line locally: update_line() would rewind here */
-                        parser* nullable p = lx->owner;
-                        if (p && !p->no_error_output) {
-                                int eof_line = lx->line;
-                                for (size_t i = lx->line_pos; i < lx->pos; i++)
-                                        if (lx_text(lx)[i] == '\n')
-                                                eof_line++;
-                                warnx_at_(eof_line,
-                                          "warning: here-document at line %d delimited by "
-                                          "end-of-file (wanted `%s')",
-                                          sp->line, sp->delim);
+                        if (owner) {
+                                if (owner->input_may_grow)
+                                        owner->err.severity = PSEV_INCOMPLETE;
+                                if (!owner->no_error_output) {
+                                        int eof_line = lx->line;
+                                        for (size_t i = lx->line_pos; i < lx->pos; i++)
+                                                if (lx_text(lx)[i] == '\n')
+                                                        eof_line++;
+                                        warnx_at_(eof_line,
+                                                  "warning: here-document at line %d delimited by "
+                                                  "end-of-file (wanted `%s')",
+                                                  sp->line, sp->delim);
+                                }
                         }
                 }
+                if (kind == HD_EOF)
+                        result = HD_EOF;
+                else if (kind == HD_COMSUB_EDGE && result != HD_EOF)
+                        result = HD_COMSUB_EDGE;
                 char* nonnull body = arena_strdup(lx->a, b.s ? b.s : "");
                 sb_free(&b);
                 hd_body_push(lx, body);
                 memmove(lx->hd.specs, lx->hd.specs + 1, (lx->hd.n - 1) * sizeof(*lx->hd.specs));
                 lx->hd.n--;
         }
-        /* sticky for this parser: a later read with an empty queue must not
-         * clear it (the completeness check looks after the whole parse) */
-        if (incomplete)
-                lx->hd.incomplete = 1;
+        return result;
 }
 
 static char* nullable lexer_pop_heredoc(lexer* nonnull lx)
@@ -1197,6 +1234,7 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->local_src.cap = nlen;
         p->local_src.a = p->a;
         p->local_src.id = input_new_id();
+        p->local_src.eof = p->lx.src->eof;
         /* keep the reader hooked: an inserted compound command may only be
          * finished by input units after the alias text (`for ... do` here,
          * body and `done` on later lines). The fetch appends to whichever
@@ -1284,7 +1322,8 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         parser hp;
         parser_init_common(&hp, p->a, 1, p->lx.extglob, p->subs);
         parser_inherit_nest(&hp, p);
-        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a, .id = input_new_id()};
+        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a,
+                                     .id = input_new_id(), .eof = 1};
         hp.lx.src = &hp.local_src;
         hp.lx.start = 0;
         hp.lx.len = blen;
@@ -3324,14 +3363,13 @@ static void sub_ref_push(parser* nonnull p, size_t start, size_t end, unsigned k
             (sub_ref){.start = start, .end = end, .index = index, .kind = kind};
 }
 
-static int sub_parse_result(const parser* nonnull sp)
+/* More input can only fix a region that stopped at the end of its current
+ * input, and only when the input source itself has not reported EOF. */
+static int sub_parse_result(const parser* nonnull sp, int can_grow)
 {
-        if (sp->lx.hd.incomplete || sp->err.severity == PSEV_INCOMPLETE)
-                return SUB_PARSE_MORE;
-        /* stopped at physical end with no error: the closing terminator is
-         * simply not in the buffer yet */
-        if (sp->tok.type == TOK_EOF && sp->lx.pos >= sp->lx.len && !sp->err.msg[0])
-                return SUB_PARSE_MORE;
+        if (sp->tok.type == TOK_EOF && sp->tok.end == sp->tok.start &&
+            sp->lx.pos >= sp->lx.len)
+                return can_grow ? SUB_PARSE_MORE : SUB_PARSE_ERROR;
         return SUB_PARSE_ERROR;
 }
 
@@ -3388,6 +3426,7 @@ static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, si
                 sp.braceexpand = p->shell_braceexpand;
                 sp.shell_braceexpand = p->shell_braceexpand;
         }
+        sp.subst_term = script_mode ? 0 : (funsub ? '}' : ')');
         command* nullable ast = NULL;
 
         if (script_mode) {
@@ -3415,7 +3454,7 @@ static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, si
                  * stop set still has to accept a leading ')' */
         }
         if (!parse_list_catch(&sp, funsub ? NULL : &ss, &ast)) {
-                int res = sub_parse_result(&sp);
+                int res = sub_parse_result(&sp, p->lx.src && !p->lx.src->eof);
                 if (!text)
                         pi_sync(p);
                 st_rewind(p, cp, 0);
@@ -3424,7 +3463,7 @@ static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, si
         int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
         int closed = funsub ? boundary : (sp.tok.type == TOK_RPAREN || boundary);
         if (!closed) {
-                int res = sub_parse_result(&sp);
+                int res = sub_parse_result(&sp, p->lx.src && !p->lx.src->eof);
                 if (!text)
                         pi_sync(p);
                 st_rewind(p, cp, 0);
@@ -4445,6 +4484,7 @@ static void parser_init_sub(parser* nonnull p, parser* nonnull parent, size_t st
         p->al.enabled = parent->al.enabled;
         p->al.lookup = parent->al.lookup;
         p->lx.alias_check = parent->lx.alias_check;
+        p->subst_term = parent->subst_term;
         parser_inherit_nest(p, parent);
         next_token(p);
 }
@@ -4464,7 +4504,8 @@ void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull inp
                     int extglob, sub_table* nullable subs)
 {
         parser_init_common(p, a, base_line, extglob, subs);
-        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a, .id = input_new_id()};
+        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a,
+                                     .id = input_new_id(), .eof = 1};
         p->lx.src = &p->local_src;
         p->lx.start = 0;
         p->lx.len = len;
@@ -4477,6 +4518,8 @@ void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull sr
         parser_init_common(p, a, base_line, extglob, subs);
         if (!src->id)
                 src->id = input_new_id();
+        if (!src->fetch)
+                src->eof = 1;
         p->lx.src = src;
         p->lx.start = start;
         p->lx.len = src->len - start;
