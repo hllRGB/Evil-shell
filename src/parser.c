@@ -3301,6 +3301,20 @@ static size_t sub_scope_find(parser* nonnull p, unsigned src_id, size_t start, s
         return SIZE_MAX;
 }
 
+/* find a cached substitution region by its start and kind (end is stored) */
+static size_t sub_scope_find_start(parser* nonnull p, unsigned src_id, size_t start, unsigned kind)
+{
+        sub_table* nullable st = p->subs;
+        if (!st)
+                return SIZE_MAX;
+        for (size_t i = 0; i < st->nscopes; i++) {
+                const sub_scope* nonnull sc = &st->scopes[i];
+                if (sc->src_id == src_id && sc->start == start && sc->kind == kind)
+                        return i;
+        }
+        return SIZE_MAX;
+}
+
 /* record a cached substitution region (deduplicated by buffer/range/kind);
  * a later parse of the same region fills AST back into the existing entry */
 static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, size_t end,
@@ -3685,6 +3699,22 @@ static size_t scan_word_subst(lexer* nonnull lx, size_t start, int funsub)
         size_t inner = 2;
         if (funsub && start + 2 < p->lx.len && p_text(p)[start + 2] == '|')
                 inner = 3;
+        unsigned kind = funsub ? 3 : (p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2));
+        if (p->subs) {
+                size_t si = sub_scope_find_start(p, p->lx.src->id, p->lx.start + start, kind);
+                if (si != SIZE_MAX) {
+                        const sub_scope* nonnull sc = &p->subs->scopes[si];
+                        if (sc->ast && sc->end > p->lx.start + start &&
+                            sc->end <= p->lx.start + p->lx.len) {
+                                /* cached from an earlier scan of this buffer */
+                                size_t rlen = sc->end - (p->lx.start + start);
+                                size_t index = sub_table_add(p, sc->ast);
+                                size_t wstart = p->lx.pos;
+                                sub_ref_push(p, start - wstart, start + rlen - wstart, kind, index);
+                                return start + rlen;
+                        }
+                }
+        }
         parse_checkpoint cp = st_checkpoint(p);
         size_t close = 0;
         command* nullable ast = NULL;
@@ -3703,7 +3733,6 @@ static size_t scan_word_subst(lexer* nonnull lx, size_t start, int funsub)
                 st_rewind(p, cp, 0);
                 return start + close + 1;
         }
-        unsigned kind = funsub ? 3 : (p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2));
         size_t index = sub_table_add(p, ast);
         sub_scope_add(p, p->lx.src->id, p->lx.start + start, p->lx.start + start + close + 1,
                       kind, ast);
