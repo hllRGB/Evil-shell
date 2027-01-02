@@ -137,6 +137,8 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
                             const char* nullable* nonnull after);
 static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
                            const char* nullable* nonnull close_out);
+static int scan_arith_core(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                           int in_dq, int split_semi, const char* nullable* nonnull out);
 
 static command* nullable parse_list(parser* nonnull p, const stopset* nullable stop);
 
@@ -1861,40 +1863,48 @@ static void parse_trailing_redirects(parser* nonnull p, command* nonnull c)
 
 /* ---------- arithmetic / conditional raw scans ---------- */
 
-/* find index of the closing `))` for an arithmetic context starting at i */
-static size_t dparen_end(parser* nonnull p, size_t i)
-{
-        for (;;) {
-                const char* nonnull in = p_text(p);
-                const char* nullable close = NULL;
-                int r = scan_dparen_end(p, in + i, in + p->lx.len, &close);
-                if (r == SUB_PARSE_OK)
-                        return (size_t)(close - in);
-                if (r != SUB_PARSE_MORE)
-                        return SIZE_MAX;
-                if (!lexer_fetch(&p->lx))
-                        return SIZE_MAX;
-        }
-}
-
-static command* nonnull parse_arith_cmd(parser* nonnull p)
+/* Command-position (( ): the collector scans from just after the second `(`
+ * to the matching top-level `)`. Two adjacent closing parens make it an
+ * arithmetic command; otherwise the inner `)` is not followed by `)` and the
+ * caller falls back to a nested subshell (cursor untouched). */
+static command* nullable parse_arith_cmd(parser* nonnull p)
 {
         NEST_SCOPE(p);
         /* current tok is first '(', peek is second '(' adjacent */
         token t2 = peek_token(p);
         size_t start = t2.end;
-        size_t end = dparen_end(p, start);
-        if (end == SIZE_MAX) {
-                p->err.kind = PERR_ARITH;
-                perror_tok(p, &p->tok, "unterminated arithmetic command");
+        for (;;) {
+                const char* nonnull in = p_text(p);
+                const char* nullable out = NULL;
+                int r = scan_arith_core(p, in + start, in + p->lx.len, 0, 0, &out);
+                if (r == SUB_PARSE_MORE) {
+                        if (!lexer_fetch(&p->lx)) {
+                                p->err.kind = PERR_ARITH;
+                                perror_tok(p, &p->tok, "unterminated arithmetic command");
+                        }
+                        continue;
+                }
+                if (r != SUB_PARSE_OK) {
+                        p->err.kind = PERR_ARITH;
+                        perror_tok(p, &p->tok, "unterminated arithmetic command");
+                }
+                size_t close = (size_t)(out - in);
+                if (close + 1 >= p->lx.len) {
+                        if (lexer_fetch(&p->lx))
+                                continue;
+                        p->err.kind = PERR_ARITH;
+                        perror_tok(p, &p->tok, "unterminated arithmetic command");
+                }
+                if (p_text(p)[close + 1] != ')')
+                        return NULL; /* not arithmetic: nested subshell */
+                command* nonnull c = new_cmd(p, CMD_ARITH);
+                c->u.arith.text = arena_strndup(p->a, p_text(p) + start, close - start);
+                p->have_peek = 0;
+                p->lx.pos = close + 2;
+                next_token(p);
+                parse_trailing_redirects(p, c);
+                return c;
         }
-        command* nonnull c = new_cmd(p, CMD_ARITH);
-        c->u.arith.text = arena_strndup(p->a, p_text(p) + start, end - start);
-        p->have_peek = 0;
-        p->lx.pos = end + 2;
-        next_token(p);
-        parse_trailing_redirects(p, c);
-        return c;
 }
 
 /* ---------- compound commands ---------- */
@@ -2130,64 +2140,64 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
         if (!is_select && p->tok.type == TOK_LPAREN) {
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && t2.start == p->tok.end) {
-                        size_t start = t2.end;
-                        size_t end = dparen_end(p, start);
-                        if (end == SIZE_MAX) {
-                                p->err.kind = PERR_ARITH;
-                                perror_tok(p, &p->tok, "unterminated arithmetic for");
-                        }
-                        char* nonnull text = arena_strndup(p->a, p_text(p) + start, end - start);
-                        p->have_peek = 0;
-                        p->lx.pos = end + 2;
-                        next_token(p);
-                        /* bash requires exactly three fields: init; cond; step */
-                        char* const text_end = text + strlen(text);
-                        char* nonnull parts[3] = {text, text_end, text_end};
-                        int nsemi = 0;
-                        int depth = 0;
-                        for (char* nonnull q = text; q < text_end;) {
-                                char ch = *q;
-                                const char* nullable skip = NULL;
-                                if (ch == '\\')
-                                        skip = q + ((q + 1 < text_end) ? 2 : 1);
-                                else if (ch == '\'')
-                                        skip = scan_skip_sq(q, text_end);
-                                else if (ch == '"')
-                                        skip = scan_skip_dq(q, text_end);
-                                else if (ch == '`')
-                                        skip = scan_skip_bt(q, text_end);
-                                else if (ch == '$' && q + 1 < text_end) {
-                                        const char* nullable after = NULL;
-                                        int sr = scan_shell_subst(p, q, text_end, &after);
-                                        if (sr == SUB_PARSE_OK)
-                                                skip = after;
-                                        else if (q[1] == '(' || q[1] == '{')
-                                                skip = scan_skip_dollar(q, text_end);
-                                }
-                                if (skip) {
-                                        q = (char*)skip;
-                                        continue;
-                                }
-                                if (ch == '(')
-                                        depth++;
-                                else if (ch == ')' && depth > 0)
-                                        depth--;
-                                else if (ch == ';' && depth == 0) {
-                                        nsemi++;
-                                        if (nsemi <= 2) {
-                                                *q = '\0';
-                                                parts[nsemi] = q + 1;
+                        /* for (( ARITH ; ARITH ; ARITH )): the collector stops at
+                         * a top-level `;` or `)`, the syntax consumes them */
+                        size_t pos = t2.end;
+                        char* nonnull parts[3] = {NULL, NULL, NULL};
+                        for (int i = 0; i < 3; i++) {
+                                for (;;) {
+                                        const char* nonnull in = p_text(p);
+                                        const char* nullable stop = NULL;
+                                        int r = scan_arith_core(p, in + pos, in + p->lx.len, 0, 1,
+                                                               &stop);
+                                        if (r == SUB_PARSE_MORE) {
+                                                if (lexer_fetch(&p->lx))
+                                                        continue;
+                                                p->err.kind = PERR_ARITH;
+                                                perror_tok(p, &p->tok,
+                                                           "unterminated arithmetic for");
                                         }
+                                        if (r != SUB_PARSE_OK) {
+                                                p->err.kind = PERR_ARITH;
+                                                perror_tok(p, &p->tok,
+                                                           "syntax error: arithmetic expression required");
+                                        }
+                                        size_t at = (size_t)(stop - in);
+                                        if (i < 2) {
+                                                if (p_text(p)[at] != ';') {
+                                                        p->err.kind = PERR_ARITH;
+                                                        perror_tok(p, &p->tok,
+                                                                   "syntax error: arithmetic expression required");
+                                                }
+                                                parts[i] = arena_strndup(p->a, p_text(p) + pos,
+                                                                         at - pos);
+                                                pos = at + 1;
+                                                break;
+                                        }
+                                        if (p_text(p)[at] == ';') {
+                                                p->err.kind = PERR_ARITH;
+                                                perror_tok(p, &p->tok,
+                                                           "syntax error: `;' unexpected");
+                                        }
+                                        if (at + 1 >= p->lx.len) {
+                                                if (lexer_fetch(&p->lx))
+                                                        continue;
+                                                p->err.kind = PERR_ARITH;
+                                                perror_tok(p, &p->tok,
+                                                           "unterminated arithmetic for");
+                                        }
+                                        if (p_text(p)[at + 1] != ')') {
+                                                p->err.kind = PERR_ARITH;
+                                                perror_tok(p, &p->tok, "syntax error near `)'");
+                                        }
+                                        parts[2] = arena_strndup(p->a, p_text(p) + pos, at - pos);
+                                        pos = at + 2;
+                                        break;
                                 }
-                                q++;
                         }
-                        if (nsemi != 2) {
-                                p->err.kind = PERR_ARITH;
-                                perror_tok(p, &p->tok, nsemi < 2
-                                                           ? "syntax error: arithmetic expression required"
-                                                           : "syntax error: `;' unexpected");
-                        }
-                        /* parts[0..2] are init, cond, step (fields may be empty) */
+                        p->have_peek = 0;
+                        p->lx.pos = pos;
+                        next_token(p);
                         p->lexer_mask = save_lex;
                         p->term_mask = save_term;
                         command* nullable body = parse_loop_body(p);
@@ -2561,10 +2571,11 @@ static command* nonnull parse_command_impl(parser* nonnull p)
         case TOK_LPAREN: {
                 token t2 = peek_token(p);
                 if (t2.type == TOK_LPAREN && t2.start == p->tok.end) {
-                        /* only arithmetic if a matching `))` exists; bash
-                         * otherwise falls back to nested subshells */
-                        if (dparen_end(p, t2.end) != SIZE_MAX)
-                                return parse_arith_cmd(p);
+                        /* arithmetic only when the matching `)` is followed by
+                         * another `)`; otherwise fall back to a nested subshell */
+                        command* nullable ac = parse_arith_cmd(p);
+                        if (ac)
+                                return ac;
                 }
                 return parse_subshell(p);
         }
@@ -3543,8 +3554,8 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
  * and retries) or SUB_PARSE_ERROR.  *OUT aliases P's input buffer and is
  * valid only until the next refill/subparse.  Resources: no allocation,
  * pure reader over the parser's buffer. */
-static int scan_dparen_body(parser* nonnull p, const char* nonnull start, const char* nonnull end,
-                            int in_dq, const char* nullable* nonnull out)
+static int scan_arith_core(parser* nonnull p, const char* nonnull start, const char* nonnull end,
+                           int in_dq, int split_semi, const char* nullable* nonnull out)
 {
         int depth = 0;
         const char* nonnull q = start;
@@ -3560,7 +3571,7 @@ static int scan_dparen_body(parser* nonnull p, const char* nonnull start, const 
                                 return SUB_PARSE_OK;
                         }
                         const char* nullable a = NULL;
-                        int r = scan_dparen_body(p, q + 1, end, 1, &a);
+                        int r = scan_arith_core(p, q + 1, end, 1, split_semi, &a);
                         if (r != SUB_PARSE_OK)
                                 return r;
                         q = a;
@@ -3659,15 +3670,14 @@ static int scan_dparen_body(parser* nonnull p, const char* nonnull start, const 
                         q++;
                         continue;
                 }
+                if (!in_dq && c == ';' && split_semi && depth == 0) {
+                        *out = q;
+                        return SUB_PARSE_OK;
+                }
                 if (!in_dq && c == ')') {
                         if (depth == 0) {
-                                if (q + 1 < end && q[1] == ')') {
-                                        *out = q;
-                                        return SUB_PARSE_OK;
-                                }
-                                if (q + 1 >= end)
-                                        return SUB_PARSE_MORE;
-                                return SUB_PARSE_ERROR;
+                                *out = q;
+                                return SUB_PARSE_OK;
                         }
                         depth--;
                         q++;
@@ -3682,7 +3692,17 @@ static int scan_dparen_body(parser* nonnull p, const char* nonnull start, const 
 static int scan_dparen_end(parser* nonnull p, const char* nonnull start, const char* nonnull end,
                            const char* nullable* nonnull close_out)
 {
-        return scan_dparen_body(p, start, end, 0, close_out);
+        const char* nullable out = NULL;
+        int r = scan_arith_core(p, start, end, 0, 0, &out);
+        if (r != SUB_PARSE_OK)
+                return r;
+        if (out + 1 < end && out[1] == ')') {
+                *close_out = out;
+                return SUB_PARSE_OK;
+        }
+        if (out + 1 >= end)
+                return SUB_PARSE_MORE;
+        return SUB_PARSE_ERROR;
 }
 
 /* Lexer-side direct call: parse the nested substitution at P's current word
