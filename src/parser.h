@@ -200,14 +200,8 @@ typedef enum {
         PERR_ARRAY_ASSIGN,     /* malformed compound array assignment */
 } parse_error_kind;
 
-typedef enum {
-        PSEV_ERROR = 1,
-        PSEV_INCOMPLETE = 2, /* more input could fix it (interactive) */
-} parse_error_severity;
-
 typedef struct parse_error {
         parse_error_kind kind;
-        parse_error_severity severity;
         size_t start, end; /* byte range in the parser input */
         int line, column;
         char msg[512];
@@ -267,7 +261,7 @@ typedef struct parser {
         int word_depth;                /* nested word compilation depth */
         int nest_max;                  /* EVIL_NEST_MAX, default 5000 */
         int subst_term;                /* close char of the enclosing $( )/${ ; } (0 = none) */
-        int input_may_grow;            /* caller may supply more input at the end (interactive probe) */
+        int need_more;                 /* parser hit end of available input mid-construct */
         int posix;                     /* posix mode: reserved words take precedence over aliases */
         token_mask lexer_mask;         /* tokens the caller accepts */
         token_mask term_mask;          /* tokens that end the current construct */
@@ -284,6 +278,10 @@ typedef struct parser {
 
 /* append N bytes to the shared input (fetch callbacks use this) */
 int parse_input_append(parse_input* nonnull pi, const char* nonnull data, size_t n);
+/* P7: whether more input could complete the parse — the parser only records
+ * that it stopped at the end of available input (NEED_MORE), and the fetch
+ * layer decides via parse_input.eof whether more can actually arrive. */
+int parser_needs_more(const parser* nonnull p);
 /* enable alias expansion (the lookup is a read-only view of the table);
  * re-reads the first token, which was lexed before this call */
 void parser_enable_alias(parser* nonnull p, int expand,

@@ -806,8 +806,7 @@ static heredoc_stop read_heredocs(lexer* nonnull lx)
                         /* bash warns but keeps the partial body. Count the
                          * EOF line locally: update_line() would rewind here */
                         if (owner) {
-                                if (owner->input_may_grow)
-                                        owner->err.severity = PSEV_INCOMPLETE;
+                                owner->need_more = 1; /* heredoc hit end of input */
                                 if (!owner->no_error_output) {
                                         int eof_line = lx->line;
                                         for (size_t i = lx->line_pos; i < lx->pos; i++)
@@ -1502,6 +1501,13 @@ static const char* nonnull tok_name(const token* nonnull t)
         return "token";
 }
 
+int parser_needs_more(const parser* nonnull p)
+{
+        /* P7: fetch decides whether more input is possible (eof==0); the
+         * parser only notes that it stopped at the end of available input */
+        return p->need_more && p->lx.src && !p->lx.src->eof;
+}
+
 static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t, const char* nonnull fmt, ...)
 {
         va_list ap;
@@ -1512,8 +1518,10 @@ static NORETURN void perror_tok(parser* nonnull p, const token* nonnull t, const
         parse_error* nonnull e = &p->err;
         if (e->kind == PERR_NONE)
                 e->kind = PERR_SYNTAX;
-        e->severity = (t->type == TOK_EOF || t->type == TOK_LEX_ERROR) ? PSEV_INCOMPLETE
-                                                                       : PSEV_ERROR;
+        /* hitting EOF / a lex error while reading means more input could
+         * complete this construct; fetch decides if any can arrive */
+        if (t->type == TOK_EOF || t->type == TOK_LEX_ERROR)
+                p->need_more = 1;
         e->start = t->start;
         e->end = t->end;
         e->line = t->line;
@@ -2412,7 +2420,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                 if (jumped) {
                         p->depth = save_depth;
                         p->word_depth = save_word_depth;
-                        if (p->err.severity != PSEV_INCOMPLETE)
+                        if (!parser_needs_more(p))
                                 longjmp(*p->jb_cur, 1);
                         st_rewind(p, cp, 1); /* before the fetch; keep ranges */
                         if (!lexer_fetch(&p->lx))

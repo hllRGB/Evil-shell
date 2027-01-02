@@ -87,13 +87,13 @@ static int repl(shell* nonnull sh)
                 parser p;
                 parser_init_at(&p, &a, pending.s, pending.len, 1, sh->shopts.extglob, NULL);
                 p.no_error_output = 1; /* completeness probe */
-                p.input_may_grow = 1;  /* the REPL can read another line */
+                p.local_src.eof = 0;   /* fetch side: the REPL can read another line */
                 p.posix = sh->opts.posix;
                 parser_enable_alias(&p, sh->shopts.expand_aliases, sh_alias_lookup);
                 p.braceexpand = sh->opts.braceexpand;
                 p.shell_braceexpand = sh->opts.braceexpand;
                 command* nullable c = parse_script(&p);
-                int incomplete = p.err.severity == PSEV_INCOMPLETE;
+                int incomplete = parser_needs_more(&p);
                 arena_destroy(&a);
                 if (incomplete)
                         continue;
