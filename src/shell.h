@@ -182,6 +182,8 @@ typedef struct exec_ctx {
         int procsub_n;
         int procsub_cap;
         const command* nullable bc_cmd; /* cached BASH_COMMAND source node */
+        char* nullable bc_text;         /* cached rendered BASH_COMMAND text */
+        int bc_dynamic;                 /* BASH_COMMAND dynamic (until unset) */
         int pipe_amp;                   /* |&: dup 2>&1 after command redirections */
         int debug_pre_trap;             /* parent already ran DEBUG for this child */
         int debug_pre_status;

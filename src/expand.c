@@ -801,6 +801,10 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                         pval_push(&r, sh->cf.argv0 ? sh->cf.argv0 : "evil");
                         return r;
                 }
+                if (!strcmp(name, "BASH_COMMAND") && sh->ec.bc_dynamic) {
+                        pval_push(&r, sh_bash_command(sh));
+                        return r;
+                }
                 var* nullable v = var_find(sh->scope, name);
                 if (!v) {
                         if (!strcmp(name, "LINENO")) {
@@ -841,6 +845,7 @@ static pval get_named(shell* nonnull sh, const char* nonnull name, const char* n
                 free(rsub);
                 return r;
         }
+        sh_bash_command_sync(sh, v);
         const char* nullable usub = rsub ? rsub : sub;
 
         /* a nameref target may itself carry @ or * */
@@ -1275,7 +1280,7 @@ static int plain_scalar_lookup(shell* nonnull sh, const word_part* nonnull part,
                 if (!strcmp(name, "LINENO") || !strcmp(name, "BASHOPTS") || !strcmp(name, "SHELLOPTS") ||
                     !strcmp(name, "RANDOM") || !strcmp(name, "SECONDS") || !strcmp(name, "BASH_ARGC") ||
                     !strcmp(name, "BASH_ARGV") || !strcmp(name, "SRANDOM") || !strcmp(name, "EPOCHREALTIME") ||
-                    !strcmp(name, "BASH_ARGV0"))
+                    !strcmp(name, "BASH_ARGV0") || !strcmp(name, "BASH_COMMAND"))
                         return 0;
         }
         var* nullable v = var_find_raw(sh->scope, name);

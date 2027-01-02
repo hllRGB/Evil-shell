@@ -55,6 +55,7 @@ typedef enum {
         VH_BASH_ARGV0, /* assigning changes $0 */
         VH_LOCALE,     /* LANG / LC_* -> setlocale */
         VH_NEST_MAX,   /* EVIL_NEST_MAX -> cached int in shell */
+        VH_BASH_COMMAND, /* unsetting stops BASH_COMMAND auto-refresh */
 } var_hook_kind;
 
 typedef struct var {

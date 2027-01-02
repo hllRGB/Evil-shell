@@ -673,29 +673,50 @@ static char* nonnull command_to_text(const command* nullable c)
         return sb_finish(&b);
 }
 
-/* update BASH_COMMAND before a command runs; cache by AST node */
+/* update BASH_COMMAND before a command runs: only record the AST pointer;
+ * rendering is deferred to sh_bash_command() on first read (cached by AST) */
 static void set_bash_command(shell* nonnull sh, const command* nullable c)
 {
         /* inside a trap action bash keeps the triggering command */
-        if (!c || sh->ec.bc_cmd == c || sh->ts.in_trap || sh->ts.in_err_trap ||
-            sh->ts.in_exit_trap)
+        if (!sh->ec.bc_dynamic || !c || sh->ec.bc_cmd == c || sh->ts.in_trap ||
+            sh->ts.in_err_trap || sh->ts.in_exit_trap)
                 return;
         sh->ec.bc_cmd = c;
-        char* nonnull txt;
-        if (c->type == CMD_ARITH || c->type == CMD_COND) {
-                strbuf b;
-                sb_init(&b);
-                int cond = c->type == CMD_COND;
-                sb_puts(&b, cond ? "[[" : "((");
-                sb_puts(&b, cond ? c->u.cond.text : c->u.arith.text);
-                sb_puts(&b, cond ? "]]" : "))");
-                txt = sb_finish(&b);
-        } else {
-                txt = command_to_text(c);
+        free(sh->ec.bc_text);
+        sh->ec.bc_text = NULL;
+}
+
+/* lazily render $BASH_COMMAND from sh->ec.bc_cmd, cached by AST node.
+ * Called on read paths; also syncs the BASH_COMMAND var so operators,
+ * declare -p, export and set all see the current text. */
+const char* nonnull sh_bash_command(shell* nonnull sh)
+{
+        if (!sh->ec.bc_text && sh->ec.bc_cmd) {
+                const command* nullable c = sh->ec.bc_cmd;
+                if (c->type == CMD_ARITH || c->type == CMD_COND) {
+                        strbuf b;
+                        sb_init(&b);
+                        int cond = c->type == CMD_COND;
+                        sb_puts(&b, cond ? "[[" : "((");
+                        sb_puts(&b, cond ? c->u.cond.text : c->u.arith.text);
+                        sb_puts(&b, cond ? "]]" : "))");
+                        sh->ec.bc_text = sb_finish(&b);
+                } else {
+                        sh->ec.bc_text = command_to_text(c);
+                }
         }
-        var* nonnull v = var_set(sh->scope, "BASH_COMMAND");
+        return sh->ec.bc_text ? sh->ec.bc_text : "";
+}
+
+void sh_bash_command_sync(shell* nonnull sh, var* nonnull v)
+{
+        if (v->hook != VH_BASH_COMMAND || !sh->ec.bc_dynamic)
+                return;
+        const char* nonnull txt = sh_bash_command(sh);
+        if (v->value && !strcmp(v->value, txt))
+                return;
         free(v->value);
-        v->value = txt;
+        v->value = xstrdup(txt);
 }
 
 static void sig_dirty_set(trap_state* nonnull ts, int sig, int dirty)
@@ -5293,6 +5314,10 @@ static int exec_text_core_arena(shell* nonnull sh, const char* nullable text, ar
         sh->ar.cur = save_arena;
         sh->xs.resume_top = save_resume;
         sh->xs.resume_abort = save_abort;
+        /* EXIT trap reads $BASH_COMMAND after the AST arena is gone: render
+         * the last command now, only when an EXIT trap is actually set. */
+        if (sh->ec.bc_cmd && !sh->ec.bc_text && sh_get_trap(sh, TRAP_EXIT))
+                (void)sh_bash_command(sh);
         sh->ec.bc_cmd = NULL;
         return st;
 }
@@ -5488,6 +5513,10 @@ static int reader_unit(shell* nonnull sh, parse_input* nonnull pi, size_t* nonnu
         else
                 arena_destroy(&local);
         sh->ar.cur = save_arena;
+        /* EXIT trap reads $BASH_COMMAND after the AST arena is gone: render
+         * the last command now, only when an EXIT trap is actually set. */
+        if (sh->ec.bc_cmd && !sh->ec.bc_text && sh_get_trap(sh, TRAP_EXIT))
+                (void)sh_bash_command(sh);
         sh->ec.bc_cmd = NULL;
         return st;
 }
@@ -5679,6 +5708,9 @@ void sh_sync_special_var(shell* nonnull sh, var* nonnull v)
         } else if (!strcmp(v->name, "SECONDS")) {
                 snprintf(buf, sizeof(buf), "%jd", (intmax_t)(time(NULL) - sh->start_time));
                 src = buf;
+        } else if (v->hook == VH_BASH_COMMAND && sh->ec.bc_dynamic) {
+                sh_bash_command_sync(sh, v);
+                return;
         }
         if (src) {
                 free(v->value);
@@ -6850,6 +6882,7 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 if (sigaction(child_sigs[i], NULL, &old_sa) == 0 && old_sa.sa_handler != SIG_DFL)
                         sig_dirty_set(&sh->ts, child_sigs[i], 1);
         sh->nest_max_cfg = 5000; /* EVIL_NEST_MAX default */
+        sh->ec.bc_dynamic = 1;   /* BASH_COMMAND dynamic until unset */
         sh->proc.pid = getpid();
         sh->proc.pgid = getpgrp();
         sh->proc.tty = 0;
@@ -7066,6 +7099,11 @@ void shell_init(shell* nonnull sh, char* nullable* nonnull envp)
                 var_array_set(v, 3, "1");
                 var_array_set(v, 4, "evilshell");
                 var_array_set(v, 5, "x86_64-pc-linux-gnu");
+        }
+        /* BASH_COMMAND: dynamic var, rendered lazily on read */
+        {
+                var* nonnull v = var_create(sh->globals, "BASH_COMMAND");
+                v->value = xstrdup("");
         }
         /* BASH_ALIASES: special associative view of the alias table */
         sh_alias_sync(sh);

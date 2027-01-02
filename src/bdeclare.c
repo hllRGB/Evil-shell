@@ -836,6 +836,9 @@ static int decl_names(shell* nonnull sh, int argc, char* nullable* nonnull argv,
                 if (o->print_mode) {
                         sh_sync_special_var(sh, v);
                         print_decl(v, readonly_mode && sh->opts.posix);
+                } else if (export_mode && v) {
+                        /* export BASH_COMMAND fixes its current text for children */
+                        sh_sync_special_var(sh, v);
                 }
         }
         return status;
@@ -947,6 +950,9 @@ static void unset_entry(shell* nonnull sh, const char* nonnull name, int mode_n)
                 var* nullable vv = var_find_local_raw(s, name);
                 if (!vv)
                         continue;
+                /* bash's dynamic BASH_COMMAND stops refreshing once unset */
+                if (!strcmp(name, "BASH_COMMAND"))
+                        sh->ec.bc_dynamic = 0;
                 /* bash keeps the binding (as unset) for the current
                  * function's locals; for outer scopes it removes it unless
                  * localvar_unset is enabled */

@@ -701,7 +701,12 @@ var* nullable var_find_local(var_scope* nullable s, const char* nonnull name)
 static unsigned char var_hook_of(const char* nonnull name)
 {
         switch (name[0]) {
-        case 'B': return !strcmp(name, "BASH_ARGV0") ? VH_BASH_ARGV0 : VH_NONE;
+        case 'B':
+                if (!strcmp(name, "BASH_ARGV0"))
+                        return VH_BASH_ARGV0;
+                if (!strcmp(name, "BASH_COMMAND"))
+                        return VH_BASH_COMMAND;
+                return VH_NONE;
         case 'D': return !strcmp(name, "DIRSTACK") ? VH_DIRSTACK : VH_NONE;
         case 'E': return !strcmp(name, "EVIL_NEST_MAX") ? VH_NEST_MAX : VH_NONE;
         case 'L': return (!strcmp(name, "LANG") || !strncmp(name, "LC_", 3)) ? VH_LOCALE : VH_NONE;

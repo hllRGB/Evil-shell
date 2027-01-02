@@ -30,6 +30,10 @@ int sh_source(shell* nonnull sh, const char* nonnull path, int argc,
 void sh_run_exit_trap(shell* nonnull sh);
 /* refresh a dynamic special variable's display value (RANDOM, SECONDS) */
 void sh_sync_special_var(shell* nonnull sh, var* nonnull v);
+/* lazily render $BASH_COMMAND from the current AST (cached by AST node) */
+const char* nonnull sh_bash_command(shell* nonnull sh);
+/* sync a BASH_COMMAND var's value from the current AST before it is read */
+void sh_bash_command_sync(shell* nonnull sh, var* nonnull v);
 /* reapply locale after a locale-related shell variable changes */
 void sh_locale_var_changed(shell* nonnull sh, const char* nonnull name);
 /* dispatch a special-variable change hook stored in var.hook */
