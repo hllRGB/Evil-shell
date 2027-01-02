@@ -280,6 +280,9 @@ struct command {
                         char* nullable arith_init;
                         char* nullable arith_cond;
                         char* nullable arith_step;
+                        struct word* nullable arith_ir_init; /* parse-time IR (WCF_ARITH) */
+                        struct word* nullable arith_ir_cond;
+                        struct word* nullable arith_ir_step;
                         command* nullable body;
                 } for_cmd;
                 struct {

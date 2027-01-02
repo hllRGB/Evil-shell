@@ -3498,7 +3498,8 @@ static void select_print_menu(shell* nonnull sh, strvec* nonnull words)
 }
 
 /* evaluate one C-style for header expression */
-static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line, int* nonnull err)
+static intmax_t for_arith(shell* nonnull sh, const word* nullable ir, const char* nonnull text,
+                          int line, int* nonnull err)
 {
         (void)line; /* bash's own $LINENO here is quirky; do not pin it */
         arena* nullable scratch = sh_scratch_arena(sh);
@@ -3507,7 +3508,10 @@ static intmax_t for_arith(shell* nonnull sh, const char* nonnull text, int line,
                 scratch_cp = arena_save(scratch);
         char* nullable tmp = NULL;
         const char* nonnull src = text;
-        if (expand_text_needs_pass(text)) {
+        if (ir) {
+                tmp = expand_arith_word(sh, ir);
+                src = tmp;
+        } else if (expand_text_needs_pass(text)) {
                 tmp = expand_arith_string(sh, text);
                 src = tmp;
         }
@@ -3573,14 +3577,14 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                 int err = 0;
                 int for_line = sh->ps.current_line;
                 if (c->u.for_cmd.arith_init && *c->u.for_cmd.arith_init)
-                        for_arith(sh, c->u.for_cmd.arith_init, for_line, &err);
+                        for_arith(sh, c->u.for_cmd.arith_ir_init, c->u.for_cmd.arith_init, for_line, &err);
                 if (err)
                         return 1;
                 for (;;) {
                         if (c->u.for_cmd.arith_cond) {
                                 int err2 = 0;
                                 intmax_t cv =
-                                    for_arith(sh, c->u.for_cmd.arith_cond, for_line, &err2);
+                                    for_arith(sh, c->u.for_cmd.arith_ir_cond, c->u.for_cmd.arith_cond, for_line, &err2);
                                 if (err2) {
                                         st = 1;
                                         break;
@@ -3597,7 +3601,7 @@ static int exec_for(shell* nonnull sh, command* nonnull c)
                         }
                         if (c->u.for_cmd.arith_step && *c->u.for_cmd.arith_step) {
                                 err = 0;
-                                for_arith(sh, c->u.for_cmd.arith_step, for_line, &err);
+                                for_arith(sh, c->u.for_cmd.arith_ir_step, c->u.for_cmd.arith_step, for_line, &err);
                                 if (err) {
                                         st = 1;
                                         break;

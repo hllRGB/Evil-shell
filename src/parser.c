@@ -2174,6 +2174,9 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
                                         break;
                                 }
                         }
+                        word* nonnull ir_init = compile_word(p, parts[0], strlen(parts[0]), WCF_ARITH);
+                        word* nonnull ir_cond = compile_word(p, parts[1], strlen(parts[1]), WCF_ARITH);
+                        word* nonnull ir_step = compile_word(p, parts[2], strlen(parts[2]), WCF_ARITH);
                         p->have_peek = 0;
                         p->lx.pos = pos;
                         next_token(p);
@@ -2185,6 +2188,9 @@ static command* nonnull parse_for(parser* nonnull p, int is_select)
                         c->u.for_cmd.arith_init = parts[0];
                         c->u.for_cmd.arith_cond = parts[1];
                         c->u.for_cmd.arith_step = parts[2];
+                        c->u.for_cmd.arith_ir_init = ir_init;
+                        c->u.for_cmd.arith_ir_cond = ir_cond;
+                        c->u.for_cmd.arith_ir_step = ir_step;
                         c->u.for_cmd.body = body;
                         parse_trailing_redirects(p, c);
                         return c;

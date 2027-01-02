@@ -447,6 +447,9 @@ static command* nullable copy_command(const command* nullable c)
                 d->u.for_cmd.arith_init = copy_str(c->u.for_cmd.arith_init);
                 d->u.for_cmd.arith_cond = copy_str(c->u.for_cmd.arith_cond);
                 d->u.for_cmd.arith_step = copy_str(c->u.for_cmd.arith_step);
+                d->u.for_cmd.arith_ir_init = copy_word(c->u.for_cmd.arith_ir_init);
+                d->u.for_cmd.arith_ir_cond = copy_word(c->u.for_cmd.arith_ir_cond);
+                d->u.for_cmd.arith_ir_step = copy_word(c->u.for_cmd.arith_ir_step);
                 d->u.for_cmd.body = copy_command(c->u.for_cmd.body);
                 break;
         case CMD_CASE:
@@ -530,6 +533,9 @@ static void free_command(command* nullable c)
                 free(c->u.for_cmd.arith_init);
                 free(c->u.for_cmd.arith_cond);
                 free(c->u.for_cmd.arith_step);
+                free_word(c->u.for_cmd.arith_ir_init);
+                free_word(c->u.for_cmd.arith_ir_cond);
+                free_word(c->u.for_cmd.arith_ir_step);
                 free_command(c->u.for_cmd.body);
                 break;
         case CMD_CASE:
