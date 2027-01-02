@@ -228,6 +228,8 @@ typedef struct case_clause {
         struct case_clause* nullable next;
 } case_clause;
 
+typedef struct word word;
+
 typedef struct command command;
 
 struct command {
@@ -296,6 +298,7 @@ struct command {
                          * (depth-limited). only a pure-literal body could be
                          * folded at parse time */
                         char* nonnull text;
+                        struct word* nullable ir; /* parse-time word IR (WCF_ARITH) */
                 } arith;
                 struct {
                         char* nonnull text;       /* raw text (fallback / display) */

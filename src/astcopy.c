@@ -459,6 +459,7 @@ static command* nullable copy_command(const command* nullable c)
                 break;
         case CMD_ARITH:
                 d->u.arith.text = xstrdup(c->u.arith.text);
+                d->u.arith.ir = copy_word(c->u.arith.ir);
                 break;
         case CMD_COND:
                 d->u.cond.text = xstrdup(c->u.cond.text);
@@ -541,6 +542,7 @@ static void free_command(command* nullable c)
                 break;
         case CMD_ARITH:
                 free(c->u.arith.text);
+                free_word(c->u.arith.ir);
                 break;
         case CMD_COND:
                 free(c->u.cond.text);

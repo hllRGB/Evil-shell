@@ -4323,7 +4323,10 @@ static int exec_arith_cmd(shell* nonnull sh, command* nonnull c)
                 return 1;
         char* nullable exp_owned = NULL;
         const char* nonnull exp = c->u.arith.text;
-        if (expand_text_needs_pass(exp)) {
+        if (c->u.arith.ir) {
+                exp_owned = expand_arith_word(sh, c->u.arith.ir);
+                exp = exp_owned;
+        } else if (expand_text_needs_pass(exp)) {
                 exp_owned = expand_arith_string(sh, exp);
                 exp = exp_owned;
         }

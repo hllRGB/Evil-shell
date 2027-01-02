@@ -20,6 +20,8 @@ char* nonnull expand_pattern_word(shell* nonnull sh, const word* nullable w,
 char* nonnull expand_assignment_value(shell* nonnull sh, const char* nonnull rhs);
 char* nonnull expand_to_string(shell* nonnull sh, const char* nonnull text);
 char* nonnull expand_arith_string(shell* nonnull sh, const char* nonnull text);
+/* expand a parse-time arithmetic word IR with Q_ARITH protection */
+char* nonnull expand_arith_word(shell* nonnull sh, const struct word* nullable w);
 
 /* does TEXT need the word-expansion pass before being used as arithmetic?
  * a plain expression can go straight to arith_eval. */

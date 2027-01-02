@@ -3902,6 +3902,11 @@ char* nonnull expand_arith_string(shell* nonnull sh, const char* nonnull text)
         return expand_runtime_word(sh, text, WCF_ARITH);
 }
 
+char* nonnull expand_arith_word(shell* nonnull sh, const struct word* nullable w)
+{
+        return expand_word_to_string_ir_ex(sh, w, 1);
+}
+
 int expand_text_needs_pass(const char* nonnull text)
 {
         for (; *text; text++)

@@ -1877,6 +1877,7 @@ static command* nullable parse_arith_cmd(parser* nonnull p)
                         return NULL; /* not arithmetic: nested subshell */
                 command* nonnull c = new_cmd(p, CMD_ARITH);
                 c->u.arith.text = arena_strndup(p->a, p_text(p) + start, close - start);
+                c->u.arith.ir = compile_word(p, p_text(p) + start, close - start, WCF_ARITH);
                 p->have_peek = 0;
                 p->lx.pos = close + 2;
                 next_token(p);
