@@ -121,6 +121,7 @@ typedef struct parse_input {
         arena* nullable a; /* allocate growth here; NULL = xrealloc */
         int (*nullable fetch)(struct parse_input* nonnull pi, void* nonnull ctx);
         void* nullable ctx;
+        unsigned id; /* buffer identity for cached scope ranges (0 = unset) */
 } parse_input;
 
 /* heredoc collection state: pending delimiters and the bodies read for them */
@@ -172,7 +173,8 @@ typedef struct lexer {
  * speculative rollback (ast is cleared then) so later scans can skip the
  * structure without reparsing (design-intent §8.1 / execution-plan §2.5) */
 typedef struct sub_scope {
-        size_t start, end; /* flat offsets in the input buffer */
+        unsigned src_id;   /* parse_input.id of the buffer the range is in */
+        size_t start, end; /* offsets in that buffer */
         unsigned kind;     /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
         command* nullable ast;
 } sub_scope;

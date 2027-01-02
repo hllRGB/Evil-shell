@@ -56,6 +56,14 @@ static nest_guard nest_guard_enter(parser* nullable p)
 #define NEST_SCOPE(p) \
         __attribute__((cleanup(nest_guard_done))) nest_guard nest_guard_ = nest_guard_enter(p)
 
+/* buffer identities for cached scope ranges: a new id whenever the parser
+ * starts on a fresh buffer or alias_splice rewrites one */
+static unsigned next_input_id;
+static unsigned input_new_id(void)
+{
+        return ++next_input_id;
+}
+
 /* a speculative-parse checkpoint: rollback the arena, the AST table and
  * (optionally) the scope table (design-intent §8.1; execution-plan §2.5) */
 typedef struct parse_checkpoint {
@@ -1185,6 +1193,7 @@ static void alias_splice(parser* nonnull p, size_t start, size_t end, const char
         p->local_src.len = nlen;
         p->local_src.cap = nlen;
         p->local_src.a = p->a;
+        p->local_src.id = input_new_id();
         /* keep the reader hooked: an inserted compound command may only be
          * finished by input units after the alias text (`for ... do` here,
          * body and `done` on later lines). The fetch appends to whichever
@@ -1272,7 +1281,7 @@ static word* nullable compile_heredoc_body(parser* nonnull p, const char* nonnul
         parser hp;
         parser_init_common(&hp, p->a, 1, p->lx.extglob, p->subs);
         parser_inherit_nest(&hp, p);
-        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a};
+        hp.local_src = (parse_input){.s = (char*)body, .len = blen, .cap = blen, .a = p->a, .id = input_new_id()};
         hp.lx.src = &hp.local_src;
         hp.lx.start = 0;
         hp.lx.len = blen;
@@ -3258,6 +3267,30 @@ static size_t sub_table_add(parser* nonnull p, command* nullable ast)
         return st->n++;
 }
 
+/* record a cached substitution region (deduplicated by buffer/range/kind);
+ * a later parse of the same region fills AST back into the existing entry */
+static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, size_t end,
+                            unsigned kind, command* nullable ast)
+{
+        sub_table* nullable st = p->subs;
+        if (!st)
+                return SIZE_MAX;
+        for (size_t i = 0; i < st->nscopes; i++) {
+                sub_scope* nonnull sc = &st->scopes[i];
+                if (sc->src_id == src_id && sc->start == start && sc->end == end && sc->kind == kind) {
+                        if (ast)
+                                sc->ast = ast;
+                        return i;
+                }
+        }
+        if (st->nscopes == st->scopes_cap) {
+                st->scopes_cap = st->scopes_cap ? st->scopes_cap * 2 : 16;
+                st->scopes = xrealloc(st->scopes, st->scopes_cap * sizeof(*st->scopes));
+        }
+        st->scopes[st->nscopes] = (sub_scope){src_id, start, end, kind, ast};
+        return st->nscopes++;
+}
+
 /* refs of one token: appended while its word is scanned. Growth never moves
  * earlier entries (old chunks stay alive in the arena), so a saved token's
  * slice remains valid. */
@@ -3684,6 +3717,8 @@ static size_t parser_scan_cmdsub(parser* nonnull owner, size_t start)
         }
         unsigned kind = p_text(p)[start] == '$' ? 0 : (p_text(p)[start] == '<' ? 1 : 2);
         size_t index = sub_table_add(p, ast);
+        sub_scope_add(p, p->lx.src->id, p->lx.start + start, p->lx.start + start + close + 1,
+                      kind, ast);
         size_t wstart = p->lx.pos;
         sub_ref_push(p, start - wstart, start + close + 1 - wstart, kind, index);
         return start + close + 1;
@@ -3719,6 +3754,8 @@ static size_t parser_scan_funsub(parser* nonnull owner, size_t start)
                 return start + close + 1;
         }
         size_t index = sub_table_add(p, ast);
+        sub_scope_add(p, p->lx.src->id, p->lx.start + start, p->lx.start + start + close + 1,
+                      3, ast);
         size_t wstart = p->lx.pos;
         sub_ref_push(p, start - wstart, start + close + 1 - wstart, 3, index);
         return start + close + 1;
@@ -4467,7 +4504,7 @@ void parser_init_at(parser* nonnull p, arena* nonnull a, const char* nonnull inp
                     int extglob, sub_table* nullable subs)
 {
         parser_init_common(p, a, base_line, extglob, subs);
-        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a};
+        p->local_src = (parse_input){.s = (char*)input, .len = len, .cap = len, .a = a, .id = input_new_id()};
         p->lx.src = &p->local_src;
         p->lx.start = 0;
         p->lx.len = len;
@@ -4478,6 +4515,8 @@ void parser_init_pi(parser* nonnull p, arena* nonnull a, parse_input* nonnull sr
                     size_t start, int base_line, int extglob, sub_table* nullable subs)
 {
         parser_init_common(p, a, base_line, extglob, subs);
+        if (!src->id)
+                src->id = input_new_id();
         p->lx.src = src;
         p->lx.start = start;
         p->lx.len = src->len - start;
