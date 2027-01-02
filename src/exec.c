@@ -2230,10 +2230,14 @@ static void free_array_items(array_item* nullable a)
         }
 }
 
-static func_body* nonnull func_body_new(command* nonnull cmd, redirect* nullable redirs)
+static func_body* nonnull func_body_new(const char* nonnull name, const char* nullable source,
+                                        int line, command* nonnull cmd, redirect* nullable redirs)
 {
         func_body* nonnull fb = xmalloc(sizeof(*fb));
-        fb->refs = 1;
+        fb->refs = 1; /* owned by the hash table until replaced/unset */
+        fb->name = xstrdup(name);
+        fb->source = source ? xstrdup(source) : NULL;
+        fb->line = line;
         fb->cmd = astcopy_command(cmd);
         fb->redirs = astcopy_redirects(redirs);
         return fb;
@@ -2247,6 +2251,8 @@ static void func_body_ref(func_body* nonnull fb)
 static void func_body_unref(func_body* nonnull fb)
 {
         if (--fb->refs == 0) {
+                free(fb->name);
+                free(fb->source);
                 astfree_command(fb->cmd);
                 astfree_redirects(fb->redirs);
                 free(fb);
@@ -2286,7 +2292,10 @@ static int define_function(shell* nonnull sh, const char* nonnull name, command*
                 warnx_("%s: readonly function", name);
                 return 1;
         }
-        func_body* nonnull nb = func_body_new(body, redirs);
+        const char* nullable src = var_get_str(sh->scope, "BASH_SOURCE");
+        if (!src || !*src)
+                src = sh->cf.argv0; /* -c functions come from $0 (bash) */
+        func_body* nonnull nb = func_body_new(name, src ? src : "", line, body, redirs);
         if (!f) {
                 f = xcalloc(1, sizeof(*f));
                 f->id = next_func_id++;
@@ -2306,9 +2315,6 @@ static int define_function(shell* nonnull sh, const char* nonnull name, command*
         free(f->body_text);
         f->body_text = body_text ? xstrdup(body_text) : NULL;
         free(f->source);
-        const char* nullable src = var_get_str(sh->scope, "BASH_SOURCE");
-        if (!src || !*src)
-                src = sh->cf.argv0; /* -c functions come from $0 (bash) */
         f->source = xstrdup(src ? src : "");
         return 0;
 }
@@ -2535,7 +2541,8 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
         sh->function_scope = fnscope;
         sh->cf.func_depth++;
         sh->nest.loop = 0;
-        sh->cf.funcname = fn->name;
+        /* funcname borrows from fb, held by this call until leave */
+        sh->cf.funcname = fb->name;
 
         int pmark = procsub_mark(sh);
         redir_save fsv = {0};
@@ -2563,8 +2570,8 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                         save_stack_push(&fsv);
                         fsaved = 1;
                 }
-                ssv = arr_push(sh, "BASH_SOURCE", fn->source ? fn->source : "");
-                fnsv = arr_push(sh, "FUNCNAME", fn->name);
+                ssv = arr_push(sh, "BASH_SOURCE", fb->source ? fb->source : "");
+                fnsv = arr_push(sh, "FUNCNAME", fb->name);
                 char lbuf[32];
                 snprintf(lbuf, sizeof(lbuf), "%d", sh->ps.current_line);
                 lsv = arr_push(sh, "BASH_LINENO", lbuf);
@@ -2582,7 +2589,7 @@ static int exec_function_call(shell* nonnull sh, func_entry* nonnull fn, int arg
                 }
                 int entry_skip = 0;
                 if (sh->ts.ntrap_entries) {
-                        int dbgst = run_debug_trap(sh, fn->line > 0 ? fn->line : sh->ps.current_line);
+                        int dbgst = run_debug_trap(sh, fb->line > 0 ? fb->line : sh->ps.current_line);
                         if (sh->xs.flow_kind != EXN_NONE) {
                                 entry_skip = 1;
                                 st = sh->xs.flow_code;

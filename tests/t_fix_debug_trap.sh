@@ -66,4 +66,16 @@ mkdir -p "$TMP/xt"
 echo "== DEBUG trap xtrace nesting =="
 "$BASH" "$TMP/xtrace.sh" "$TMP/xt"
 
+echo "== DEBUG trap with unset/redefine of running function =="
+cat > "$TMP/dbg_unset.sh" <<'EOF'
+trap 'echo dbg' DEBUG
+f() { unset -f f; echo inside; }
+f
+echo after
+g() { g() { echo redefined; }; echo old; }
+g
+g
+EOF
+"$BASH" "$TMP/dbg_unset.sh" 2>&1 | grep -v '^bash:'
+
 echo "Execution finish:t_fix_debug_trap.sh"

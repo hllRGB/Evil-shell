@@ -28,9 +28,14 @@ typedef struct exn_frame {
         int in_err_trap;
 } exn_frame;
 
-/* immutable function AST; the table entry and active calls share it */
+/* immutable function definition held by both the hash table entry and every
+ * active call: name, source and line travel with the AST so that unset -f or
+ * redefinition of a running function cannot invalidate the executing frame */
 typedef struct func_body {
         unsigned refs;
+        char* nonnull name;
+        char* nullable source; /* file where the function was defined */
+        int line;              /* definition line */
         command* nonnull cmd;
         redirect* nullable redirs;
 } func_body;
