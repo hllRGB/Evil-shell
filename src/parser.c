@@ -64,6 +64,12 @@ static unsigned input_new_id(void)
         return ++next_input_id;
 }
 
+#if EVIL_ENABLE_DEBUG
+/* §8.1 range cache diagnostics (EVIL_DEBUG_SUB) */
+static unsigned long sub_scope_kept_n; /* ranges kept across a failed rollback */
+static unsigned long sub_scope_hit_n;  /* rescan/refill hits on a cached range */
+#endif
+
 /* a speculative-parse checkpoint: rollback the arena, the AST table and
  * (optionally) the scope table (design-intent §8.1; execution-plan §2.5) */
 typedef struct parse_checkpoint {
@@ -81,8 +87,11 @@ static parse_checkpoint st_checkpoint(parser* nonnull p)
         };
 }
 
-/* keep_scopes: keep the ranges recorded since the checkpoint, dropping the
- * AST pointers that lived in the rolled-back arena; otherwise drop them too */
+/* keep_scopes: §8.1 "failed probe keeps ranges, drops ASTs". The scopes
+ * table is heap-allocated so its entries survive arena_restore; keep only
+ * ranges still inside the surviving input buffer (an arena-backed fetch may
+ * have been rolled back) and clear their AST pointers (which lived in the
+ * rolled-back arena). Otherwise truncate the table back to the checkpoint. */
 static void st_rewind(parser* nonnull p, parse_checkpoint cp, int keep_scopes)
 {
         arena_restore(p->a, cp.arena);
@@ -96,6 +105,18 @@ static void st_rewind(parser* nonnull p, parse_checkpoint cp, int keep_scopes)
                         st->nscopes = cp.scopes_n;
                 return;
         }
+        size_t limit = p->lx.src ? p->lx.src->len : 0;
+        unsigned src_id = p->lx.src ? p->lx.src->id : 0;
+        size_t out = cp.scopes_n;
+        for (size_t i = cp.scopes_n; i < st->nscopes; i++) {
+                const sub_scope* nonnull sc = &st->scopes[i];
+                if (sc->src_id == src_id && sc->end <= limit)
+                        st->scopes[out++] = *sc; /* out <= i: in-place compaction */
+        }
+        st->nscopes = out;
+#if EVIL_ENABLE_DEBUG
+        sub_scope_kept_n += out - cp.scopes_n;
+#endif
         for (size_t i = cp.scopes_n; i < st->nscopes; i++)
                 st->scopes[i].ast = NULL;
 }
@@ -2393,7 +2414,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                         p->word_depth = save_word_depth;
                         if (p->err.severity != PSEV_INCOMPLETE)
                                 longjmp(*p->jb_cur, 1);
-                        st_rewind(p, cp, 0); /* before the fetch */
+                        st_rewind(p, cp, 1); /* before the fetch; keep ranges */
                         if (!lexer_fetch(&p->lx))
                                 longjmp(*p->jb_cur, 1);
                         continue;
@@ -2405,7 +2426,7 @@ static command* nonnull parse_cond(parser* nonnull p)
                  * input may complete it */
                 if (at < p->lx.len)
                         cond_report(p, start, at);
-                st_rewind(p, cp, 0); /* before the fetch */
+                st_rewind(p, cp, 1); /* before the fetch; keep ranges */
                 if (!lexer_fetch(&p->lx))
                         cond_report(p, start, at);
         }
@@ -3226,7 +3247,8 @@ static unsigned long sub_parse_n;
 
 static void sub_report(void)
 {
-        fprintf(stderr, "EVIL_DEBUG_SUB: parse=%lu\n", sub_parse_n);
+        fprintf(stderr, "EVIL_DEBUG_SUB: parse=%lu kept=%lu hit=%lu\n",
+                sub_parse_n, sub_scope_kept_n, sub_scope_hit_n);
 }
 
 static int sub_debug(void)
@@ -3325,8 +3347,14 @@ static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, si
                 return SIZE_MAX;
         size_t i = sub_scope_find(p, src_id, start, end, kind);
         if (i != SIZE_MAX) {
-                if (ast)
+                if (ast) {
+                        if (!st->scopes[i].ast) {
+#if EVIL_ENABLE_DEBUG
+                                sub_scope_hit_n++; /* rescan refilled a kept range */
+#endif
+                        }
                         st->scopes[i].ast = ast;
+                }
                 return i;
         }
         if (st->nscopes == st->scopes_cap) {
@@ -3448,7 +3476,7 @@ static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, si
                 int res = sub_parse_result(&sp, p->lx.src && !p->lx.src->eof);
                 if (!text)
                         pi_sync(p);
-                st_rewind(p, cp, 0);
+                st_rewind(p, cp, 1);
                 return res;
         }
         int boundary = sp.tok.type == TOK_EOF && sp.tok.end > sp.tok.start;
@@ -3457,7 +3485,7 @@ static int parse_sub_ast_region(parser* nonnull p, const char* nullable text, si
                 int res = sub_parse_result(&sp, p->lx.src && !p->lx.src->eof);
                 if (!text)
                         pi_sync(p);
-                st_rewind(p, cp, 0);
+                st_rewind(p, cp, 1);
                 return res;
         }
         *close_out = inner_off + alias_original_offset(&sp, sp.tok.start);
@@ -3504,7 +3532,7 @@ static int scan_shell_subst(parser* nonnull p, const char* nonnull at, const cha
         } else {
                 return SUB_PARSE_ERROR;
         }
-        st_rewind(p, cp, 0);
+        st_rewind(p, cp, 1);
         if (ok == SUB_PARSE_OK) {
                 if (close >= (size_t)(end - at))
                         return SUB_PARSE_MORE;
@@ -3725,7 +3753,7 @@ static size_t scan_word_subst(lexer* nonnull lx, size_t start, int funsub)
         int ok = parse_sub_ast_region(p, NULL, 0, start, inner, 0, funsub, &close, &ast);
         p->lx.src->fetch = save_fetch;
         if (ok != SUB_PARSE_OK) {
-                st_rewind(p, cp, 0);
+                st_rewind(p, cp, 1); /* failed probe: keep ranges for rescan */
                 return ok == SUB_PARSE_MORE ? SIZE_MAX : 0;
         }
         if (!p->subs) {
