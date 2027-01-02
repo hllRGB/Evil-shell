@@ -29,4 +29,20 @@ case "$BASH_VERSION" in
     ;;
 esac
 
+# A function body with nested command substitutions and array assignments:
+# exercises scope-cache fill/rollback/refill across function definitions
+# (the shape that triggered a dangling AST under ASan when loading ble.sh).
+cat > "$TMPDIR/fn_scope.sh" <<'EOF'
+f() {
+  local opts=$(printf '%s' "$(printf 'hello')")
+  local -a arr=([0]="$opts" [1]="$(printf 'world')")
+  echo "${arr[0]} ${arr[1]}"
+}
+f
+unset -f f
+f() { echo redefined; }
+f
+EOF
+"$BASH" "$TMPDIR/fn_scope.sh"
+
 echo "Execution finish:t_scope_cache.sh"

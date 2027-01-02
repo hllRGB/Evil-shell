@@ -173,6 +173,7 @@ typedef struct sub_scope {
         size_t start, end; /* offsets in that buffer */
         unsigned kind;     /* 0 cmdsub, 1 procsub in, 2 procsub out, 3 funsub */
         command* nullable ast;
+        arena_checkpoint ast_at; /* arena watermark when ast was last filled */
 } sub_scope;
 
 typedef struct sub_table {

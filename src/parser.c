@@ -87,11 +87,25 @@ static parse_checkpoint st_checkpoint(parser* nonnull p)
         };
 }
 
+/* Is watermark W at or after the arena checkpoint CP (i.e. was W's
+ * allocation discarded by arena_restore(a, CP))?  The arena's block chain is
+ * monotonic between resets, so a later block is reachable from cp.blk->next;
+ * within the same block, compare the top pointers. */
+static int arena_at_or_after(arena_checkpoint cp, arena_checkpoint w)
+{
+        if (w.blk == cp.blk)
+                return w.ptr >= cp.ptr;
+        for (STBLOCK_T* nullable b = cp.blk->next; b; b = b->next)
+                if (b == w.blk)
+                        return 1;
+        return 0;
+}
+
 /* keep_scopes: §8.1 "failed probe keeps ranges, drops ASTs". The scopes
  * table is heap-allocated so its entries survive arena_restore; keep only
  * ranges still inside the surviving input buffer (an arena-backed fetch may
- * have been rolled back) and clear their AST pointers (which lived in the
- * rolled-back arena). Otherwise truncate the table back to the checkpoint. */
+ * have been rolled back) and clear the AST pointers of entries whose fill
+ * watermark falls in the rolled-back arena. Otherwise truncate the table. */
 static void st_rewind(parser* nonnull p, parse_checkpoint cp, int keep_scopes)
 {
         arena_restore(p->a, cp.arena);
@@ -117,8 +131,14 @@ static void st_rewind(parser* nonnull p, parse_checkpoint cp, int keep_scopes)
 #if EVIL_ENABLE_DEBUG
         sub_scope_kept_n += out - cp.scopes_n;
 #endif
-        for (size_t i = cp.scopes_n; i < st->nscopes; i++)
-                st->scopes[i].ast = NULL;
+        /* Precisely invalidate only ASTs allocated in the rolled-back arena:
+         * a refill of an old entry (i < cp.scopes_n) after the checkpoint has
+         * a watermark >= cp.arena and must be dropped too. */
+        for (size_t i = 0; i < st->nscopes; i++) {
+                sub_scope* nonnull sc = &st->scopes[i];
+                if (sc->ast && arena_at_or_after(cp.arena, sc->ast_at))
+                        sc->ast = NULL;
+        }
 }
 
 static const char* nullable word_assignment_eq_n(const char* nonnull s, size_t n);
@@ -3362,6 +3382,7 @@ static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, si
 #endif
                         }
                         st->scopes[i].ast = ast;
+                        st->scopes[i].ast_at = arena_save(p->a);
                 }
                 return i;
         }
@@ -3369,7 +3390,7 @@ static size_t sub_scope_add(parser* nonnull p, unsigned src_id, size_t start, si
                 st->scopes_cap = st->scopes_cap ? st->scopes_cap * 2 : 16;
                 st->scopes = xrealloc(st->scopes, st->scopes_cap * sizeof(*st->scopes));
         }
-        st->scopes[st->nscopes] = (sub_scope){src_id, start, end, kind, ast};
+        st->scopes[st->nscopes] = (sub_scope){src_id, start, end, kind, ast, arena_save(p->a)};
         return st->nscopes++;
 }
 
