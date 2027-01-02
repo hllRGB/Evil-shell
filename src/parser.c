@@ -3038,33 +3038,44 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                 if (p->tok.type == TOK_WORD) {
                         token cur = p->tok;
                         size_t curlen = cur.end - cur.start; /* == strlen(cur.text) */
-                        /* lookahead is only needed for `{var}>' and `NAME=(';
-                         * both require the word to start with '{' or an
-                         * identifier char, so skip the extra lex on ordinary
-                         * words like `:' */
-                        unsigned char c0 = (unsigned char)cur.text[0];
-                        int pk_needed = c0 == '{' || isalpha(c0) || c0 == '_';
-                        token pk = pk_needed ? peek_token(p) : (token){0};
-                        if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}' &&
-                            pk.start == cur.end && is_redirect_tok(pk.type)) {
-                                /* {varname}> redirect: allocate an fd at runtime */
-                                advance(p);
-                                redirect* nonnull r = parse_redirect(p);
-                                r->fd_var = arena_strndup(p->a, cur.text + 1, curlen - 2);
-                                *rtail = r;
-                                rtail = &r->next;
-                                continue;
+                        /* `{var}>' needs a peeked token to classify the
+                         * redirect operator, but only '{'-leading words can
+                         * match it */
+                        if (curlen > 2 && cur.text[0] == '{' && cur.text[curlen - 1] == '}') {
+                                token pk = peek_token(p);
+                                if (pk.start == cur.end && is_redirect_tok(pk.type)) {
+                                        /* {varname}> redirect: allocate an fd */
+                                        advance(p);
+                                        redirect* nonnull r = parse_redirect(p);
+                                        r->fd_var = arena_strndup(p->a, cur.text + 1, curlen - 2);
+                                        *rtail = r;
+                                        rtail = &r->next;
+                                        continue;
+                                }
                         }
-                        if (pk.type == TOK_LPAREN && pk.start == cur.end &&
-                            is_array_assign_word(cur.text) &&
+                        /* NAME=(...): scan_word_end stops at '(' (a meta
+                         * char), so the WORD's end already points at that '('
+                         * -- test that byte directly instead of lexing a
+                         * throwaway peek token.  If the slice ends at NAME=,
+                         * fetch/peek to see whether '(' follows. */
+                        int compound = 0;
+                        if (is_array_assign_word(cur.text) &&
                             (!have_cmd || is_assign_builtin(cmdtext) ||
                              is_assign_arg_builtin(cmdtext))) {
+                                if (cur.end < p->lx.len)
+                                        compound = p_text(p)[cur.end] == '(';
+                                else if (p->lx.src->fetch) {
+                                        token pk = peek_token(p);
+                                        compound = pk.type == TOK_LPAREN && pk.start == cur.end;
+                                }
+                        }
+                        if (compound) {
                                 const char* nonnull base0 = p_text(p);
                                 const char* nonnull lim0 = base0 + p->lx.len;
                                 const char* nonnull close0 =
-                                    scan_skip_group(base0 + pk.start + 1, lim0, '(', ')');
+                                    scan_skip_group(base0 + cur.end + 1, lim0, '(', ')');
                                 int compound =
-                                    !(close0 > base0 + pk.start + 1 &&
+                                    !(close0 > base0 + cur.end + 1 &&
                                       close0[-1] == ')' && close0 < lim0 &&
                                       !strchr(" \t\n;&|<>()", *close0));
                                 if (!compound &&
@@ -3108,7 +3119,7 @@ static command* nonnull parse_simple_command(parser* nonnull p)
                                          * word argument, not an assignment to
                                          * perform now */
                                         size_t wstart = cur.start;
-                                        size_t open = pk.start;
+                                        size_t open = cur.end;
                                         (void)parse_array_assign(p);
                                         const char* nonnull base = p_text(p);
                                         const char* nonnull lim = base + p->lx.len;
