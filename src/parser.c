@@ -3754,19 +3754,37 @@ static int param_op_takes_word(const char* nonnull op)
         return 0;
 }
 
-/* the scanned ref for a substitution at offset OFF of the compiled text.
- * Refs are in text order, so one cursor suffices. */
-static sub_ref* nullable sub_ref_at(cwctx* nonnull c, size_t off, unsigned kind)
+/* the scanned/cached substitution at offset OFF of the compiled text.
+ * Token refs are in text order, so one cursor suffices; when no token ref
+ * matches, look in the scope cache by the source buffer position. */
+static int sub_ref_at(cwctx* nonnull c, size_t off, unsigned kind, size_t* nonnull len_out,
+                      command* nullable* nonnull ast_out)
 {
-        if (c->sub_base == SIZE_MAX || !c->p->subs)
-                return NULL;
-        size_t at = c->sub_base + off;
-        while (c->sub_i < c->nsubs && c->subs[c->sub_i].start < at)
-                c->sub_i++;
-        if (c->sub_i < c->nsubs && c->subs[c->sub_i].start == at &&
-            c->subs[c->sub_i].kind == kind && c->subs[c->sub_i].index < c->p->subs->n)
-                return &c->subs[c->sub_i++];
-        return NULL;
+        parser* nonnull p = c->p;
+        if (c->sub_base != SIZE_MAX && p->subs) {
+                size_t at = c->sub_base + off;
+                while (c->sub_i < c->nsubs && c->subs[c->sub_i].start < at)
+                        c->sub_i++;
+                if (c->sub_i < c->nsubs && c->subs[c->sub_i].start == at &&
+                    c->subs[c->sub_i].kind == kind && c->subs[c->sub_i].index < p->subs->n) {
+                        *len_out = c->subs[c->sub_i].end - c->subs[c->sub_i].start;
+                        *ast_out = p->subs->v[c->subs[c->sub_i].index];
+                        c->sub_i++;
+                        return 1;
+                }
+        }
+        if (c->src_base == SIZE_MAX || !p->subs || !p->lx.src || p->lx.src->id != c->src_id)
+                return 0;
+        size_t si = sub_scope_find_start(p, c->src_id, c->src_base + off, kind);
+        if (si == SIZE_MAX)
+                return 0;
+        const sub_scope* nonnull sc = &p->subs->scopes[si];
+        if (!sc->ast || sc->start != c->src_base + off || sc->end <= sc->start ||
+            sc->end - sc->start > c->wlen - off)
+                return 0;
+        *len_out = sc->end - sc->start;
+        *ast_out = sc->ast;
+        return 1;
 }
 
 static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull s, const char* nonnull end)
@@ -3807,12 +3825,13 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 }
                 size_t close = 0;
                 command* nullable ast = NULL;
-                /* reuse the AST from the boundary scan when possible */
-                sub_ref* nullable ref = sub_ref_at(c, (size_t)(s - c->wbase), 0);
-                if (ref) {
+                /* reuse the AST from the boundary scan / scope cache */
+                size_t rlen = 0;
+                command* nullable rast = NULL;
+                if (sub_ref_at(c, (size_t)(s - c->wbase), 0, &rlen, &rast)) {
                         word_part* nonnull part = cw_emit(c, WE_CMDSUB);
-                        part->u.cmdsub.ast = c->p->subs->v[ref->index];
-                        return s + (ref->end - ref->start);
+                        part->u.cmdsub.ast = rast;
+                        return s + rlen;
                 }
                 int ok = parse_sub_ast(p, s, (size_t)(end - s), 2, &close, 0, &ast);
                 if (ok == SUB_PARSE_OK) {
@@ -3831,15 +3850,16 @@ static const char* nonnull compile_dollar(cwctx* nonnull c, const char* nonnull 
                 size_t inner = s[2] == '|' ? 3 : 2;
                 size_t close = 0;
                 command* nullable ast = NULL;
-                /* reuse the AST from the boundary scan when possible */
-                sub_ref* nullable ref = sub_ref_at(c, (size_t)(s - c->wbase), 3);
-                if (ref) {
+                /* reuse the AST from the boundary scan / scope cache */
+                size_t rlen = 0;
+                command* nullable rast = NULL;
+                if (sub_ref_at(c, (size_t)(s - c->wbase), 3, &rlen, &rast)) {
                         word_part* nonnull part = cw_emit(c, WE_CMDSUB);
-                        part->u.cmdsub.ast = p->subs->v[ref->index];
+                        part->u.cmdsub.ast = rast;
                         part->nofork = 1;
                         if (s[2] == '|')
                                 part->valsub = 1;
-                        return s + (ref->end - ref->start);
+                        return s + rlen;
                 }
                 if (parse_sub_ast_funsub(p, s, (size_t)(end - s), inner, &close, &ast) ==
                     SUB_PARSE_OK) {
@@ -4102,13 +4122,14 @@ static const char* nonnull compile_procsub(cwctx* nonnull c, const char* nonnull
         int dir = *s == '>' ? 1 : 0;
         size_t close = 0;
         command* nullable ast = NULL;
-        /* reuse the AST from the boundary scan when possible */
-        sub_ref* nullable ref = sub_ref_at(c, (size_t)(s - c->wbase), dir ? 2 : 1);
-        if (ref) {
+        /* reuse the AST from the boundary scan / scope cache */
+        size_t rlen = 0;
+        command* nullable rast = NULL;
+        if (sub_ref_at(c, (size_t)(s - c->wbase), dir ? 2 : 1, &rlen, &rast)) {
                 word_part* nonnull part = cw_emit(c, WE_PROCSUB);
                 part->u.procsub.direction = dir;
-                part->u.procsub.ast = c->p->subs->v[ref->index];
-                return s + (ref->end - ref->start);
+                part->u.procsub.ast = rast;
+                return s + rlen;
         }
         int ok = parse_sub_ast(c->p, s, (size_t)(end - s), 2, &close, 0, &ast);
         if (ok == SUB_PARSE_OK) {
@@ -4399,17 +4420,26 @@ static word* nonnull compile_word_impl(parser* nonnull p, const char* nonnull te
             .wbase = text,
             .wlen = len,
             .sub_base = SIZE_MAX,
+            .src_id = 0,
+            .src_base = SIZE_MAX,
         };
-        /* token refs only apply to spans of the token text itself: brace
-         * alternatives, ${...} arguments and heredoc bodies are copies */
-        if (p->tok.text && p->tok.nsubs) {
+        /* token refs/scope entries only apply to spans of the token text
+         * itself: brace alternatives, ${...} arguments and heredoc bodies
+         * are copies */
+        if (p->tok.text) {
                 uintptr_t tb = (uintptr_t)p->tok.text;
                 uintptr_t q = (uintptr_t)text;
                 size_t tl = strlen(p->tok.text);
                 if (q >= tb && q <= tb + tl && len <= tb + tl - q) {
-                        c.subs = p->tok.subs;
-                        c.nsubs = p->tok.nsubs;
-                        c.sub_base = (size_t)(q - tb);
+                        if (p->tok.nsubs) {
+                                c.subs = p->tok.subs;
+                                c.nsubs = p->tok.nsubs;
+                                c.sub_base = (size_t)(q - tb);
+                        }
+                        if (p->lx.src) {
+                                c.src_id = p->lx.src->id;
+                                c.src_base = p->lx.start + p->tok.start + (size_t)(q - tb);
+                        }
                 }
         }
         sb_init(&c.lit);

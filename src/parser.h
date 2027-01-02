@@ -340,6 +340,8 @@ typedef struct cwctx {
         size_t nsubs;
         size_t sub_i;    /* next unconsumed ref */
         size_t sub_base; /* wbase offset inside the token text, SIZE_MAX = none */
+        unsigned src_id; /* parse_input id of the token's source buffer */
+        size_t src_base; /* absolute buffer offset of wbase, SIZE_MAX = unknown */
 } cwctx;
 
 typedef token_mask stopset;
